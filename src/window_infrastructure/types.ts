@@ -205,6 +205,10 @@ export const QueryInvalidationScopeSchema = z.discriminatedUnion("family", [
     appId: z.number().int().positive().optional(),
   }),
   z.object({
+    family: z.literal("test-specs"),
+    appId: z.number().int().positive().optional(),
+  }),
+  z.object({
     family: z.literal("chat"),
     chatId: z.number().int().positive(),
   }),
@@ -280,6 +284,7 @@ export function queryInvalidationScopeKey(
     case "uncommitted-files":
     case "coolify":
     case "workspaces":
+    case "test-specs":
       return `${scope.family}:${scope.appId ?? "*"}`;
     case "chat":
       return `${scope.family}:${scope.chatId}`;

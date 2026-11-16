@@ -159,6 +159,8 @@ A `-t` filter containing an apostrophe (`npm test -- <file> -t "removes a chat's
 
 Pass a per-test timeout as a numeric literal (`}, 15_000);`) or as `describe(name, { timeout }, fn)`. If the trailing `it(...)` argument is an identifier, oxfmt stops hugging the callback and re-indents the whole test body.
 
+On Windows, if that command fails in `scripts/pnpm-install-retry.test.mjs` before Vitest with WSL `execvpe(/bin/bash) failed`, run the targeted suite directly from PowerShell with `.\node_modules\.bin\vitest.cmd run <paths>` and report the Node bootstrap failure separately.
+
 The pinned Vitest version does not support `--repeat`; it fails with `Unknown option '--repeat'`. Stress-run a target by repeating the supported `npm test -- path/to/file.test.ts` command externally.
 
 Loopback-server tests should request OS-selected ports with `listen(0)` instead of fixed high ports, which Windows can reject with `EACCES` in excluded ranges. Wait for listener readiness rather than sleeping before sending requests; keep a conflicting listener bound when testing port-in-use handling.

@@ -32,6 +32,11 @@ import { useSettings } from "@/hooks/useSettings";
 import { useChatMode } from "@/hooks/useChatMode";
 import { ModifiedFilesCard } from "./ModifiedFilesCard";
 import { isCancelledResponseContent } from "@/shared/chatCancellation";
+import {
+  getTurnPrompt,
+  isWorkspaceRepairPrompt,
+  WORKSPACE_REPAIR_HISTORY_REASON,
+} from "@/shared/workspace_repair_turn";
 import { useVersionPreview } from "@/hooks/useVersionPreview";
 import type { PreviewEvent } from "@/version_preview/state";
 import { ExtraCommitsRevertDialog } from "./ExtraCommitsRevertDialog";
@@ -178,6 +183,8 @@ function FooterComponent({ context }: { context?: FooterContext }) {
     ? messages[messages.length - 1]
     : undefined;
   const isLastMessageAssistant = lastMessage?.role === "assistant";
+  const lastUserMessage = getTurnPrompt(messages);
+  const isRepairTurn = isWorkspaceRepairPrompt(lastUserMessage);
   const isCurrentContext = (
     expectedAppId: number,
     expectedChatId: number,
@@ -196,6 +203,7 @@ function FooterComponent({ context }: { context?: FooterContext }) {
     { allowPending = false }: { allowPending?: boolean } = {},
   ) => {
     if (
+      isRepairTurn ||
       actionInFlightRef.current ||
       (!allowPending && pendingRevert !== null) ||
       isAnyVersionMutationPending
@@ -425,9 +433,6 @@ function FooterComponent({ context }: { context?: FooterContext }) {
 
     if (isIsolatedWorkspace) {
       try {
-        const lastUserMessage = [...messages]
-          .reverse()
-          .find((message) => message.role === "user");
         if (!lastUserMessage) {
           console.error("No user message found");
           return;
@@ -460,9 +465,6 @@ function FooterComponent({ context }: { context?: FooterContext }) {
       const freshVersions = restoreTargetBranch
         ? await ipc.version.listVersions({ appId, ref: restoreTargetBranch })
         : ((await refreshVersions()).data ?? []);
-      const lastUserMessage = [...messages]
-        .reverse()
-        .find((message) => message.role === "user");
       if (!lastUserMessage) {
         console.error("No user message found");
         return;
@@ -567,9 +569,13 @@ function FooterComponent({ context }: { context?: FooterContext }) {
   const chatBelongsToSelectedApp = appId != null && chatAppId === appId;
   const chatInOtherApp =
     appId != null && chatAppId != null && chatAppId !== appId;
-  const showModifiedFilesCard = lastTurnHasCommit && chatBelongsToSelectedApp;
+  // Repair turns swap the card for the standalone buttons, which stay disabled
+  // so the merge repair can't be undone or retried from here.
+  const showModifiedFilesCard =
+    !isRepairTurn && lastTurnHasCommit && chatBelongsToSelectedApp;
   const showFallbackButtons =
-    !chatInOtherApp && (!lastTurnHasCommit || appId == null);
+    !chatInOtherApp &&
+    (isRepairTurn || !lastTurnHasCommit || appId == null);
   const currentPendingRevert =
     pendingRevert &&
     isCurrentContext(
@@ -601,7 +607,10 @@ function FooterComponent({ context }: { context?: FooterContext }) {
               variant="outline"
               size="sm"
               disabled={
-                isUndoLoading || isRetryLoading || isAnyVersionMutationPending
+                isRepairTurn ||
+                isUndoLoading ||
+                isRetryLoading ||
+                isAnyVersionMutationPending
               }
               onClick={handleUndo}
             >
@@ -618,6 +627,7 @@ function FooterComponent({ context }: { context?: FooterContext }) {
               variant="outline"
               size="sm"
               disabled={
+                isRepairTurn ||
                 isRetryLoading ||
                 isUndoLoading ||
                 isAnyVersionMutationPending ||
@@ -635,6 +645,11 @@ function FooterComponent({ context }: { context?: FooterContext }) {
             </Button>
           )}
         </div>
+      )}
+      {!isStreaming && isRepairTurn && (
+        <p className="mx-auto mt-1 max-w-3xl text-sm text-muted-foreground">
+          {WORKSPACE_REPAIR_HISTORY_REASON}
+        </p>
       )}
 
       {currentPendingRevert && (

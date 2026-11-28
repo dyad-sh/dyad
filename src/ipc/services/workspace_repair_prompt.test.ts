@@ -15,9 +15,12 @@ vi.mock("@/db", () => ({
 import { apps, chats, messages } from "@/db/schema";
 import { createInMemoryTestDb } from "@/testing/test_db";
 import {
+  isWorkspaceRepairPrompt,
+  WORKSPACE_REPAIR_PROMPT_PREFIX,
+} from "@/shared/workspace_repair_turn";
+import {
   buildConflictDiffSections,
   buildWorkspaceRepairPrompt,
-  WORKSPACE_REPAIR_PROMPT_PREFIX,
 } from "./workspace_repair_prompt";
 
 describe("buildConflictDiffSections", () => {
@@ -157,5 +160,15 @@ describe("buildWorkspaceRepairPrompt", () => {
 
     expect(prompt).toContain('- Chat "Dark mode chat" asked: Add dark mode');
     expect(prompt).not.toContain(`asked: ${WORKSPACE_REPAIR_PROMPT_PREFIX}`);
+    // A fork drops delivery IDs. A user submitting the same text as a new
+    // turn still has their own intent and retains ordinary history actions.
+    const forkedPrompt = { role: "user", content: prompt };
+    expect(isWorkspaceRepairPrompt(forkedPrompt)).toBe(true);
+    expect(
+      isWorkspaceRepairPrompt({
+        ...forkedPrompt,
+        chatTurnIntentId: "ordinary-turn",
+      }),
+    ).toBe(false);
   });
 });

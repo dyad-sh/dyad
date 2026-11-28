@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { chats, messages } from "@/db/schema";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import { blockNewStreamsForChat } from "@/ipc/handlers/chat_stream_handlers";
+import { assertCanUndoChatTurn } from "@/ipc/utils/workspace_repair_history";
 import {
   execGit,
   getCurrentCommitHash,
@@ -114,6 +115,7 @@ export async function undoIsolatedChatTurns({
           workspaceResources: ["repository"],
         },
         async () => {
+          await assertCanUndoChatTurn(chatId, fromUserMessageId);
           const appPath = getWorkspaceAppPath(workspace);
           const health = await inspectRepositoryHealth({ path: appPath });
           if (health.operationInProgress) {

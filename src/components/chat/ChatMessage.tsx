@@ -11,6 +11,7 @@ import {
   XCircle,
   Clock,
   GitCommit,
+  GitFork,
   Copy,
   Check,
   Info,
@@ -56,6 +57,10 @@ import {
 } from "./messageApprovalStatus";
 import { ChatMessageAnnotationLayer } from "./ChatMessageAnnotationLayer";
 import { isChatMessageAnnotatable } from "./chatAnnotationEligibility";
+import {
+  isWorkspaceRepairPrompt,
+  WORKSPACE_REPAIR_HISTORY_REASON,
+} from "@/shared/workspace_repair_turn";
 
 /** Extract <dyad-attachment> tags from message content and return parsed attachment data. */
 function extractAttachments(content: string): {
@@ -123,6 +128,7 @@ const ChatMessage = ({
     send: sendPreviewEvent,
   } = useVersionPreview(appId);
   const canRestoreToMessage = previewProjection.capabilities.canRestore;
+  const isRepairTurn = isWorkspaceRepairPrompt(message);
   const isRestoringToMessage = previewState.type === "restoring";
   const assistantTextContent =
     message.role === "assistant"
@@ -233,7 +239,11 @@ const ChatMessage = ({
     !isCancelled;
 
   const handleRestoreToMessage = (restoreCodebase: boolean) => {
-    if (appId == null || selectedChatId == null) {
+    if (
+      appId == null ||
+      selectedChatId == null ||
+      (restoreCodebase && isRepairTurn)
+    ) {
       return;
     }
     setShowRestoreConfirm(false);
@@ -259,19 +269,23 @@ const ChatMessage = ({
               data-testid="restore-to-message-button"
               onClick={() => setShowRestoreConfirm(true)}
               disabled={!canRestoreToMessage}
-              aria-label="Restore to this point"
+              aria-label={isRepairTurn ? "Fork chat" : "Restore to this point"}
               className="absolute -top-2 -right-2 z-10 flex h-6 w-6 items-center justify-center rounded-full border bg-(--background) text-gray-500 shadow-sm transition-colors duration-200 hover:text-gray-700 disabled:cursor-not-allowed dark:text-gray-400 dark:hover:text-gray-200"
             />
           }
         >
           {isRestoringToMessage ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : isRepairTurn ? (
+            <GitFork className="h-3.5 w-3.5" />
           ) : (
             <Undo2 className="h-3.5 w-3.5" />
           )}
         </TooltipTrigger>
         <TooltipContent>
-          Fork or restore to before this message in a new chat
+          {isRepairTurn
+            ? "Fork the chat before this repair"
+            : "Fork or restore to before this message in a new chat"}
         </TooltipContent>
       </Tooltip>
       <AlertDialog
@@ -280,15 +294,28 @@ const ChatMessage = ({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Restore to this point?</AlertDialogTitle>
+            <AlertDialogTitle>
+              {isRepairTurn
+                ? "Fork before this repair?"
+                : "Restore to this point?"}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              A new chat will be created with the messages up to this point.
-              Your current chat is preserved and won't be changed. Choose
-              "Restore code & fork chat" to also roll the codebase back to how
-              it was before this message, or "Fork chat only" to leave your
-              files untouched.
+              {isRepairTurn ? (
+                <>
+                  {WORKSPACE_REPAIR_HISTORY_REASON} You can fork the
+                  conversation up to this point.
+                </>
+              ) : (
+                <>
+                  A new chat will be created with the messages up to this point.
+                  Your current chat is preserved and won't be changed. Choose
+                  "Restore code & fork chat" to also roll the codebase back to
+                  how it was before this message, or "Fork chat only" to leave
+                  your files untouched.
+                </>
+              )}
             </AlertDialogDescription>
-            {isStreaming && (
+            {isStreaming && !isRepairTurn && (
               <p className="mt-2 text-sm font-medium text-amber-600 dark:text-amber-500">
                 A generation is in progress. "Restore code & fork chat" will
                 stop it first; "Fork chat only" leaves it running.
@@ -299,7 +326,7 @@ const ChatMessage = ({
             <AlertDialogAction
               data-testid="confirm-restore-to-message-button"
               className="w-full"
-              disabled={!canRestoreToMessage}
+              disabled={!canRestoreToMessage || isRepairTurn}
               onClick={() => handleRestoreToMessage(true)}
             >
               Restore code & fork chat

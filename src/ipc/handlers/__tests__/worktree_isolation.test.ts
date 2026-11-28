@@ -711,16 +711,15 @@ describe("worktree isolation (integration)", () => {
     );
 
     // Dyad resumed the originating chat with context from both tasks.
-    const userPrompts = (
-      await harness.db.query.messages.findMany({
-        where: and(
-          eq(messages.chatId, isolatedChatId),
-          eq(messages.role, "user"),
-        ),
-        orderBy: [asc(messages.id)],
-      })
-    ).map((message) => message.content);
-    const repairPrompt = userPrompts.at(-1)!;
+    const userPrompts = await harness.db.query.messages.findMany({
+      where: and(
+        eq(messages.chatId, isolatedChatId),
+        eq(messages.role, "user"),
+      ),
+      orderBy: [asc(messages.id)],
+    });
+    const repairMessage = userPrompts.at(-1)!;
+    const repairPrompt = repairMessage.content;
     expect(repairPrompt).toMatch(/^\[Dyad\] Combine this chat's work/);
     expect(repairPrompt).toContain("- src/shared.ts");
     expect(repairPrompt).toContain(
@@ -728,6 +727,32 @@ describe("worktree isolation (integration)", () => {
     );
     // The other chat's request, found through its durable commit link.
     expect(repairPrompt).toContain("workspace-isolation-slow-shared");
+    const target = {
+      appId: harness.appId,
+      chatId: isolatedChatId,
+      messageId: repairMessage.id,
+    };
+    const workspacePath = getWorkspaceAppPath(
+      getWorkspaceForChat(isolatedChatId)!,
+    );
+    const repairHead = git(["rev-parse", "HEAD"], workspacePath);
+    const reply = await lastAssistant(isolatedChatId);
+    await expect(
+      undoIsolatedChatTurns({
+        chatId: isolatedChatId,
+        fromUserMessageId: repairMessage.id,
+      }),
+    ).rejects.toThrow(/no separate version/);
+    await expect(
+      versionPreviewHandlerService.restoreToMessage(target),
+    ).rejects.toThrow(/no separate version/);
+    const fork = await versionPreviewHandlerService.restoreToMessage({
+      ...target,
+      restoreCodebase: false,
+    });
+    expect(fork.createdChatId).toEqual(expect.any(Number));
+    expect((await lastAssistant(isolatedChatId)).id).toBe(reply.id);
+    expect(git(["rev-parse", "HEAD"], workspacePath)).toBe(repairHead);
 
     // The resolution was completed as a merge in the worktree; main gets the
     // combined result as one squash on top of the other chat's work.
@@ -937,8 +962,7 @@ describe("worktree isolation (integration)", () => {
       chatWorkspaceService.deleteChatWorkspace(conflictChatId),
     ).rejects.toThrow(/no worktree/);
 
-    // Restoring the app to one of that chat's messages would put a worktree
-    // commit (not one of the app's versions) on main: refused.
+    // Removing the workspace doesn't turn its repair into a restorable version.
     const main = git(["rev-parse", targetBranch]);
     const conflictPrompts = await harness.db.query.messages.findMany({
       where: and(
@@ -947,16 +971,25 @@ describe("worktree isolation (integration)", () => {
       ),
       orderBy: [asc(messages.id)],
     });
-    const restore = await versionPreviewHandlerService.restoreToMessage({
-      appId: harness.appId,
-      chatId: conflictChatId,
-      messageId: conflictPrompts.at(-1)!.id,
-      restoreCodebase: true,
-    });
-    expect(restore.repositoryOutcome).toBe("unchanged");
-    expect(restore.notification?.message).toMatch(
-      /only exists in a chat's worktree/,
-    );
+    const repairMessageId = conflictPrompts.at(-1)!.id;
+    await expect(
+      versionPreviewHandlerService.restoreToMessage({
+        appId: harness.appId,
+        chatId: conflictChatId,
+        messageId: repairMessageId,
+        restoreCodebase: true,
+      }),
+    ).rejects.toThrow(/no separate version/);
+    await expect(
+      versionPreviewHandlerService.revertVersion({
+        appId: harness.appId,
+        previousVersionId: main,
+        currentChatMessageId: {
+          chatId: conflictChatId,
+          messageId: repairMessageId,
+        },
+      }),
+    ).rejects.toThrow(/no separate version/);
     expect(git(["rev-parse", targetBranch])).toBe(main);
 
     // A deletion that fails part way keeps the worktree usable, with the

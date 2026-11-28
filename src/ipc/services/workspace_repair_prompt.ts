@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { chats, messages } from "@/db/schema";
 import { execGit } from "@/ipc/utils/git_utils";
 import { toAppRelativePath } from "./chat_workspace_store";
+import { WORKSPACE_REPAIR_PROMPT_PREFIX } from "@/shared/workspace_repair_turn";
 
 const MAX_TARGET_COMMITS = 20;
 const MAX_REQUEST_CHARS = 1_200;
@@ -10,10 +11,6 @@ const MAX_FILE_DIFF_CHARS = 4_000;
 const MAX_TOTAL_DIFF_CHARS = 20_000;
 /** Below this, a file's diffs are left out rather than shown as a stub. */
 const MIN_FILE_DIFF_CHARS = 200;
-
-/** Marks prompts Dyad writes into a chat to resume integration work. */
-export const WORKSPACE_REPAIR_PROMPT_PREFIX =
-  "[Dyad] Combine this chat's work with the latest changes";
 
 function truncate(text: string, limit: number): string {
   return text.length > limit ? `${text.slice(0, limit)}\n…(truncated)` : text;

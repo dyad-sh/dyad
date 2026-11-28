@@ -376,6 +376,11 @@ worktree use the app's original folder.
 
 ## History operations
 
+- Automatic conflict repairs have no independent checkpoint. Disable Undo,
+  code Restore, and the chat Retry action (which starts with Undo) for the
+  repair turn. Forking its conversation and retrying integration are separate
+  operations. Identify repairs from the user message's turn intent ID; forks
+  omit delivery IDs, so use Dyad's generated repair prompt there.
 - Undo/Retry for an isolated chat call `workspace:undo-turns`, which reverts
   only the chat's own first-parent non-merge commits. Restore-to-message with
   a codebase restore refuses for isolated chats, and so does a version

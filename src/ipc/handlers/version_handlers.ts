@@ -1,6 +1,12 @@
 import { db } from "../../db";
 import { supportsSupabaseFunctionDeploys } from "@/supabase_admin/supabase_function_sync_skip";
 import { getActiveWorkspaceForChat } from "@/ipc/services/chat_workspace_store";
+import { assertCanUndoChatTurn } from "@/ipc/utils/workspace_repair_history";
+import {
+  getTurnPrompt,
+  isWorkspaceRepairPrompt,
+  WORKSPACE_REPAIR_HISTORY_REASON,
+} from "@/shared/workspace_repair_turn";
 import { apps, chats, messages, versions } from "../../db/schema";
 import { desc, eq, and, gt, gte, inArray, isNotNull } from "drizzle-orm";
 import {
@@ -1211,18 +1217,19 @@ export function registerVersionHandlers() {
 
           const appPath = getDyadAppPath(app.path);
 
-          // Undo/Retry for a chat in a worktree revert inside it
-          // (`workspace:undo-turns`). Restoring the app's branch for one, as
-          // a renderer that has not loaded the chat's workspace yet would
-          // ask, rolls back other chats' merged work.
-          if (
-            currentChatMessageId &&
-            getActiveWorkspaceForChat(currentChatMessageId.chatId)
-          ) {
-            throw new DyadError(
-              "This chat just started working in its own worktree, so its changes are undone there. Try Undo again once the chat shows its worktree.",
-              DyadErrorKind.Conflict,
+          if (currentChatMessageId) {
+            await assertCanUndoChatTurn(
+              currentChatMessageId.chatId,
+              currentChatMessageId.messageId,
             );
+            // Worktree turns are undone inside the workspace. A renderer that
+            // hasn't loaded it yet must not roll back the app's branch.
+            if (getActiveWorkspaceForChat(currentChatMessageId.chatId)) {
+              throw new DyadError(
+                "This chat just started working in its own worktree, so its changes are undone there. Try Undo again once the chat shows its worktree.",
+                DyadErrorKind.Conflict,
+              );
+            }
           }
 
           if (expectedHeadOid) {
@@ -1463,6 +1470,20 @@ export function registerVersionHandlers() {
           );
         }
 
+        const targetIndex = chat.messages.findIndex((m) => m.id === messageId);
+        if (targetIndex === -1) {
+          throw new DyadError("Message not found", DyadErrorKind.NotFound);
+        }
+        if (
+          restoreCodebase &&
+          isWorkspaceRepairPrompt(getTurnPrompt(chat.messages, targetIndex))
+        ) {
+          throw new DyadError(
+            WORKSPACE_REPAIR_HISTORY_REASON,
+            DyadErrorKind.Precondition,
+          );
+        }
+
         // A chat in an isolated workspace keeps its checkpoints on its own
         // branch. Restoring one of them into the app's main folder would
         // publish unmerged work and roll back other chats' merged changes.
@@ -1471,11 +1492,6 @@ export function registerVersionHandlers() {
             "This chat works in an isolated workspace, so restoring the app to one of its messages isn't available. Use Undo on its latest response, or restore from the Version history.",
             DyadErrorKind.Precondition,
           );
-        }
-
-        const targetIndex = chat.messages.findIndex((m) => m.id === messageId);
-        if (targetIndex === -1) {
-          throw new DyadError("Message not found", DyadErrorKind.NotFound);
         }
 
         const messagesBefore = chat.messages

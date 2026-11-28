@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { WORKSPACE_REPAIR_INTENT_PREFIX } from "@/shared/workspace_repair_turn";
 import { remoteMachineHost } from "@/ipc/services/distributed_machine_actor_host";
 import { deleteChatJournals } from "./chat_journal_cleanup";
 import { computeChatTurnPayloadHash } from "@/ipc/utils/chat_turn_intent_hash";
@@ -356,7 +357,7 @@ export async function dispatchWorkspaceRepairTurn(input: {
   const operationId = randomUUID();
   const withoutHash = {
     schemaVersion: 1 as const,
-    intentId: `workspace-integration:${input.workspaceId}:${operationId}`,
+    intentId: `${WORKSPACE_REPAIR_INTENT_PREFIX}${input.workspaceId}:${operationId}`,
     chatId: input.chatId,
     appId: input.appId,
     invocationRef: {

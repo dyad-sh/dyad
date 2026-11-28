@@ -282,6 +282,11 @@ export async function buildWorkspaceRepairPrompt(
     ...fileSections,
     "",
     "## How to resolve",
+    ...(input.appSubpath
+      ? [
+          "- Paths are relative to the app folder. During this repair, read_file, write_file, search_replace and delete_file can also use the listed paths starting with ../ to reach files elsewhere in this worktree.",
+        ]
+      : []),
     "- Read each conflicted file and edit it in place so it keeps the intended behavior of BOTH this chat's task and the changes already on the target branch. Remove every conflict marker (`<<<<<<<`, `=======`, `>>>>>>>`).",
     "- Re-read any other files you depend on before editing them; they may have changed.",
     "- Do not commit, abort the merge, or run other Git commands that change history. Dyad verifies the files, completes the merge, and checks the combined code after you finish.",

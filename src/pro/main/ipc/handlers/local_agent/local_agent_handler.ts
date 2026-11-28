@@ -1136,6 +1136,7 @@ export async function handleLocalAgentStream(
       appPath,
       dyadMetadataPath,
       onMediaSavedToApp: workspace?.onMediaSavedToApp,
+      repairRepositoryPath: workspace?.repairRepositoryPath,
       runtimeAppId: workspace?.runtimeAppId ?? chat.app.id,
       workspaceCoordinationKey: workspace?.coordinationKey,
       isolatedWorkspace:

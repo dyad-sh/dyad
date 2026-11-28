@@ -321,6 +321,7 @@ export interface ChatStreamExecutionObserver {
 type InternalChatStreamHandler = (
   event: IpcMainInvokeEvent,
   request: ChatStreamParams,
+  observer?: ChatStreamExecutionObserver,
 ) => Promise<number | "error" | undefined>;
 
 let internalChatStreamHandler: InternalChatStreamHandler | undefined;
@@ -434,10 +435,6 @@ export async function executeChatStreamFromActor(
   ) {
     return request.chatId;
   }
-  executionObservers.set(
-    request.intentId ?? request.invocationRef?.operationId ?? "",
-    observer,
-  );
   let terminalObserved = false;
   let deferredTerminal: (() => void) | undefined;
   const isRepair = observer.intent.owner?.kind === "workspace-integration";
@@ -470,6 +467,7 @@ export async function executeChatStreamFromActor(
       (await internalChatStreamHandler(
         { sender: observedSender } as IpcMainInvokeEvent,
         request,
+        observer,
       )) ?? "error";
     if (deferredTerminal) {
       deferredTerminal();
@@ -484,13 +482,9 @@ export async function executeChatStreamFromActor(
     if (request.invocationRef) {
       cancelledActorInvocations.delete(request.invocationRef.operationId);
     }
-    executionObservers.delete(
-      request.intentId ?? request.invocationRef?.operationId ?? "",
-    );
   }
 }
 
-const executionObservers = new Map<string, ChatStreamExecutionObserver>();
 const cancelledActorInvocations = new Set<string>();
 const pendingActorStreamCancellations = new Set<string>();
 
@@ -510,14 +504,6 @@ export function clearPendingActorStreamCancellation(
   invocationRef: ChatStreamInvocationRef,
 ): void {
   pendingActorStreamCancellations.delete(invocationRef.operationId);
-}
-
-function executionObserver(
-  request: ChatStreamParams,
-): ChatStreamExecutionObserver | undefined {
-  return executionObservers.get(
-    request.intentId ?? request.invocationRef?.operationId ?? "",
-  );
 }
 
 // PROTOCOL-GROUNDED REGION: tracking/completion abstraction. Keep in sync with
@@ -1061,6 +1047,7 @@ export function registerChatStreamHandlers() {
   const chatStreamHandler = async (
     event: IpcMainInvokeEvent,
     req: ChatStreamParams,
+    observer?: ChatStreamExecutionObserver,
   ) => {
     let attachmentPaths: string[] = [];
     const abortController = new AbortController();
@@ -1967,7 +1954,7 @@ ${componentSnippet}
                   defaultAiUserPrompt,
                 userInputRequestId: req.userInputRequestId,
                 chatTurnIntentId: req.intentId,
-                chatTurnIntent: executionObserver(req)?.intent,
+                chatTurnIntent: observer?.intent,
                 usingFreeAgentModeQuota: freeAgentQuotaReservationId !== null,
                 redoMessageIds,
               });
@@ -2003,7 +1990,7 @@ ${componentSnippet}
       // concurrent first turns; a loser reloads and uses the winner below.
       mutatedPersistedChat = true;
       if (acceptedTurn.userMessageId !== null) {
-        executionObserver(req)?.onAccepted?.(acceptedTurn.userMessageId);
+        observer?.onAccepted?.(acceptedTurn.userMessageId);
       }
 
       if (acceptedTurn.userMessageId === null) {
@@ -2203,6 +2190,10 @@ ${componentSnippet}
           originalAppPath: getDyadAppPath(updatedChat.app.path),
           writable: turnIsWritable,
           allowIsolation: allowWorkspaceIsolation,
+          repairWorkspaceId:
+            observer?.intent.owner?.kind === "workspace-integration"
+              ? observer.intent.owner.workspaceId
+              : undefined,
           signal: abortController.signal,
           onWaiting: showWorkspaceWait,
         });

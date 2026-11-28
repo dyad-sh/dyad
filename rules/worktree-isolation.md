@@ -341,9 +341,11 @@ worktree use the app's original folder.
   gated on `isClean`, which ignores `pnpm-workspace.yaml`. An
   interrupted merge's attempt targets `MERGE_HEAD`, not the moved target.
 - Conflict resolution stages from the worktree root, since a conflict can be
-  outside the app's subfolder. Repair prompts are for conflicts only (stored
-  validation results belong to an earlier attempt), and other chats' intents
-  come only from this app's chats.
+  outside the app's subfolder. Only the integration queue's repair turn can
+  use app-relative file paths above that subfolder, within its linked worktree.
+  Keep project-specific tool side effects scoped to the app. Repair prompts
+  are for conflicts only (stored validation results belong to an earlier
+  attempt), and other chats' intents come only from this app's chats.
 - A worktree is never deleted while `resolving-conflicts` (a repair turn is
   queued for it). An app deletion that does not go through resumes the
   integration it stopped, for that app only (`resumeIntegrationForApp`):

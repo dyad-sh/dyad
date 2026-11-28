@@ -2301,6 +2301,63 @@ describe("worktree isolation (integration)", () => {
     await discardWorkspace(chatId);
   }, 60_000);
 
+  it.each(["local-agent", "build"] as const)(
+    "automatically repairs a repository-root conflict for a nested app in %s mode",
+    async (chatMode) => {
+      await waitForQuietApp();
+      commitInApp(
+        {
+          "shared.txt": "base\n",
+          "apps/web/shared.txt": "app file\n",
+          "apps/web/package.json": '{"name":"web","private":true}\n',
+        },
+        "Create nested app",
+      );
+      const appPath = path.join(harness.appDir, "apps", "web");
+      const [app] = await harness.db
+        .insert(apps)
+        .values({ name: `web-${chatMode}`, path: appPath })
+        .returning();
+      const [chat] = await harness.db
+        .insert(chats)
+        .values({ appId: app.id, chatMode })
+        .returning();
+      const prepare = (repairWorkspaceId?: number) =>
+        chatWorkspaceService.prepareTurnWorkspace({
+          appId: app.id,
+          chatId: chat.id,
+          originalAppPath: appPath,
+          allowIsolation: true,
+          writable: true,
+          signal: new AbortController().signal,
+          repairWorkspaceId,
+        });
+      const turn = await prepare();
+      try {
+        expect(turn.repairRepositoryPath).toBeUndefined();
+        commitInWorkspace(turn.appPath, "../../shared.txt", "chat\n");
+        commitInApp(
+          { "shared.txt": "target\n" },
+          "Change shared file on target",
+        );
+        turn.outcome.completed = true;
+      } finally {
+        await turn.settle();
+      }
+      await waitForMerged(chat.id);
+      expect(harness.readAppFile("shared.txt")).toBe("chat and target\n");
+      expect(harness.readAppFile("apps/web/shared.txt")).toBe("app file\n");
+      await expect(prepare(turn.workspaceId!)).rejects.toThrow(
+        /no longer in progress/,
+      );
+      await chatWorkspaceService.deleteChatWorkspace(chat.id);
+      await expect(prepare(turn.workspaceId!)).rejects.toThrow(
+        /no longer active/,
+      );
+    },
+    60_000,
+  );
+
   it("pauses an accepted repair cancelled before workspace acquisition", async () => {
     await waitForQuietApp();
     const chatId = await createChat();

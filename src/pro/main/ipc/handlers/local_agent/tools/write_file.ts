@@ -8,7 +8,7 @@ import {
   escapeXmlAttr,
   escapeXmlContent,
 } from "./types";
-import { assertMutationPathAllowed, safeJoin } from "@/ipc/utils/path_utils";
+import { prepareAgentFileMutation } from "./agent_file_path";
 import { deploySupabaseFunction } from "../../../../../../supabase_admin/supabase_management_client";
 import {
   extractFunctionNameFromPath,
@@ -50,14 +50,14 @@ export const writeFileTool: ToolDefinition<z.infer<typeof writeFileSchema>> = {
   },
 
   execute: async (args, ctx: AgentContext) => {
-    const operationPath = await assertMutationPathAllowed({
-      appPath: ctx.appPath,
-      relativePath: args.path,
-    });
-    const fullFilePath = safeJoin(ctx.appPath, operationPath);
+    const {
+      relativePath: operationPath,
+      fullPath: fullFilePath,
+      inApp,
+    } = await prepareAgentFileMutation(ctx, args.path, "write");
 
     // Track if this is a shared module
-    if (isSharedServerModule(operationPath)) {
+    if (inApp && isSharedServerModule(operationPath)) {
       ctx.isSharedModulesChanged = true;
       ctx.sharedServerModulePaths.push(operationPath);
       ctx.onSharedServerModuleChange?.(operationPath);
@@ -71,15 +71,16 @@ export const writeFileTool: ToolDefinition<z.infer<typeof writeFileSchema>> = {
       // Write file content
       fs.writeFileSync(fullFilePath, args.content);
       logger.log(`Successfully wrote file: ${fullFilePath}`);
-      queueCloudSandboxSnapshotSync({
-        // Isolated workspace edits reach the app's sandbox once merged.
-        appId: ctx.runtimeAppId ?? ctx.appId,
-        changedPaths: [operationPath],
-      });
+      if (inApp) {
+        queueCloudSandboxSnapshotSync({
+          appId: ctx.runtimeAppId ?? ctx.appId,
+          changedPaths: [operationPath],
+        });
+      }
     });
 
     // Deploy Supabase function if applicable
-    if (ctx.supabaseProjectId && isServerFunction(operationPath)) {
+    if (inApp && ctx.supabaseProjectId && isServerFunction(operationPath)) {
       let functionName: string;
       try {
         functionName = extractFunctionNameFromPath(operationPath);

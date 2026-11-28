@@ -139,6 +139,8 @@ export interface TurnWorkspace {
    * any wait, since the app can be moved.
    */
   readonly appPath: string;
+  /** File tools may reach this worktree root during its automatic merge repair. */
+  readonly repairRepositoryPath?: string;
   readonly branch: string | null;
   readonly targetBranch: string | null;
   readonly writable: boolean;
@@ -163,6 +165,8 @@ export interface TurnWorkspace {
 }
 
 export interface PrepareTurnWorkspaceInput {
+  /** Workspace named by the integration queue's main-process turn intent. */
+  repairWorkspaceId?: number;
   appId: number;
   chatId: number;
   originalAppPath: string;
@@ -595,6 +599,17 @@ class ChatWorkspaceService {
       while (true) {
         signal.throwIfAborted();
         const existing = getTurnWorkspaceRow(chatId);
+        if (
+          input.repairWorkspaceId !== undefined &&
+          (existing?.id !== input.repairWorkspaceId ||
+            existing.appId !== appId ||
+            existing.status !== "active")
+        ) {
+          throw new DyadError(
+            "The workspace for this merge repair is no longer active.",
+            DyadErrorKind.Precondition,
+          );
+        }
         if (existing && existing.status !== "active") {
           // The chat's previous workspace is still being cleaned up (or set
           // up by an interrupted attempt); a chat has one workspace at most.
@@ -663,6 +678,7 @@ class ChatWorkspaceService {
               );
               const notes = await this.prepareExistingWorkspace(workspace, {
                 synchronize: input.synchronize !== false,
+                requireMerge: input.repairWorkspaceId !== undefined,
               });
               const mirrored = await mirrorIntoWorkspace(
                 input.originalAppPath,
@@ -924,7 +940,10 @@ class ChatWorkspaceService {
    */
   private async prepareExistingWorkspace(
     workspace: ChatWorkspaceRow,
-    { synchronize }: { synchronize: boolean },
+    {
+      synchronize,
+      requireMerge,
+    }: { synchronize: boolean; requireMerge: boolean },
   ): Promise<string[]> {
     const appPath = getWorkspaceAppPath(workspace);
     const health = await inspectRepositoryHealth({ path: appPath });
@@ -939,10 +958,16 @@ class ChatWorkspaceService {
       );
     }
     if (health.operationInProgress === "merge") {
-      const conflicts = await readMergeConflicts(appPath);
+      const conflicts = await readMergeConflicts(workspace.path);
       return [
         `A merge of \`${workspace.targetBranch}\` into this chat's workspace is in progress so this chat's earlier work can be integrated.${conflicts.length > 0 ? ` These files still conflict: ${conflicts.map((file) => toAppRelativePath(workspace, file)).join(", ")}.` : ""} Before starting anything new, finish resolving it: edit each conflicted file so both this chat's task and the changes from \`${workspace.targetBranch}\` keep working, and remove every conflict marker. Do not commit or abort the merge; Dyad completes and checks it after this turn.`,
       ];
+    }
+    if (requireMerge) {
+      throw new DyadError(
+        "The merge for this repair is no longer in progress.",
+        DyadErrorKind.Precondition,
+      );
     }
     if (health.operationInProgress) {
       return [
@@ -1291,6 +1316,10 @@ class ChatWorkspaceService {
       appPath: workspace
         ? getWorkspaceAppPath(workspace)
         : input.originalAppPath,
+      repairRepositoryPath:
+        workspace && input.writable && input.repairWorkspaceId === workspace.id
+          ? workspace.path
+          : undefined,
       branch: workspace?.branch ?? null,
       targetBranch: workspace?.targetBranch ?? null,
       writable: input.writable,
@@ -1852,7 +1881,7 @@ class ChatWorkspaceService {
           return;
         }
         if (isMergeInProgress(appPath)) {
-          const conflicts = await readMergeConflicts(appPath);
+          const conflicts = await readMergeConflicts(workspace.path);
           if (conflicts.length > 0) {
             updateWorkspace(workspace.id, {
               integrationStatus: "paused",

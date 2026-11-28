@@ -659,7 +659,6 @@ export class WorkspaceIntegrationQueue {
   ): Promise<void> {
     const workspace = getWorkspaceById(workspaceId);
     if (!workspace) return;
-    const appPath = getWorkspaceAppPath(workspace);
     let outcome: RepairOutcome;
     let detail: string | undefined;
     if (!turn.completed || turn.stepLimitReached) {
@@ -677,7 +676,7 @@ export class WorkspaceIntegrationQueue {
             appResources: [],
             workspaceResources: ["repository"],
           },
-          () => this.completeResolvedMerge(workspace, appPath),
+          () => this.completeResolvedMerge(workspace),
         );
         outcome = result.outcome;
         detail = result.detail;
@@ -690,23 +689,23 @@ export class WorkspaceIntegrationQueue {
     this.dispatch(workspaceId, { type: "REPAIR_SETTLED", outcome, detail });
   }
 
-  private async completeResolvedMerge(
-    workspace: ChatWorkspaceRow,
-    appPath: string,
-  ): Promise<{
+  private async completeResolvedMerge(workspace: ChatWorkspaceRow): Promise<{
     outcome: RepairOutcome;
     detail?: string;
     filesNeedingAttention: string[];
   }> {
-    if (!isMergeInProgress(appPath)) {
+    if (!isMergeInProgress(workspace.path)) {
       // The merge was finished some other way (for example by hand); the
       // queue's next attempt sees the combined history.
       return { outcome: "resolved", filesNeedingAttention: [] };
     }
     // Git reports paths relative to the repository root, which is the
     // worktree root, not the app's folder when the app lives in a subfolder.
-    const unmerged = await readMergeConflicts(appPath);
-    const changed = await listChangedPaths({ path: appPath, from: "HEAD" });
+    const unmerged = await readMergeConflicts(workspace.path);
+    const changed = await listChangedPaths({
+      path: workspace.path,
+      from: "HEAD",
+    });
     const withMarkers = await findFilesWithConflictMarkers(workspace.path, [
       ...new Set([...unmerged, ...changed]),
     ]);
@@ -725,7 +724,7 @@ export class WorkspaceIntegrationQueue {
     // From the worktree root: a conflict can be outside the app's subfolder
     // (a monorepo's root lockfile), and Git resolved some of those itself.
     await stageAllChanges(workspace.path);
-    const remaining = await readMergeConflicts(appPath);
+    const remaining = await readMergeConflicts(workspace.path);
     if (remaining.length > 0) {
       return {
         outcome: "unresolved",
@@ -733,7 +732,7 @@ export class WorkspaceIntegrationQueue {
         filesNeedingAttention: remaining,
       };
     }
-    await commitInProgressMerge(appPath);
+    await commitInProgressMerge(workspace.path);
     return { outcome: "resolved", filesNeedingAttention: [] };
   }
 
@@ -1006,15 +1005,14 @@ export class WorkspaceIntegrationQueue {
   }
 
   private async mergeTarget(workspace: ChatWorkspaceRow): Promise<StepResult> {
-    const appPath = getWorkspaceAppPath(workspace);
     const targetCommit = workspace.integrationTargetCommit;
     if (!targetCommit) {
       return {
         event: { type: "FAILED", reason: "No target commit captured." },
       };
     }
-    if (isMergeInProgress(appPath)) {
-      const conflicts = await readMergeConflicts(appPath);
+    if (isMergeInProgress(workspace.path)) {
+      const conflicts = await readMergeConflicts(workspace.path);
       if (conflicts.length > 0) {
         return {
           event: { type: "MERGE_CONFLICTED", conflictedFiles: conflicts },
@@ -1028,7 +1026,7 @@ export class WorkspaceIntegrationQueue {
           appResources: [],
           workspaceResources: ["repository"],
         },
-        () => this.completeResolvedMerge(workspace, appPath),
+        () => this.completeResolvedMerge(workspace),
       );
       if (completion.outcome !== "resolved") {
         return {
@@ -1053,7 +1051,7 @@ export class WorkspaceIntegrationQueue {
       },
       () =>
         mergeIntoWorkspace({
-          worktreePath: appPath,
+          worktreePath: workspace.path,
           ref: targetCommit,
           message: buildMergeMessage(workspace, targetCommit),
           allowFastForward: false,

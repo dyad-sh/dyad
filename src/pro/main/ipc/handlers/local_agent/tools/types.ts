@@ -93,6 +93,8 @@ export interface AgentContext {
    * chat's isolated worktree when worktree isolation placed it there.
    */
   appPath: string;
+  /** Worktree root available to file edits and reads during automatic merge repair. */
+  repairRepositoryPath?: string;
   /**
    * Folder whose `.dyad/` holds plans and todos. Always the app's original
    * folder, so removing an isolated workspace never loses them. Defaults to

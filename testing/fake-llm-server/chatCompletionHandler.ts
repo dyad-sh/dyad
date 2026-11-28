@@ -297,13 +297,19 @@ export const createChatCompletionHandler =
     if (
       !localAgentFixture &&
       hasTool(req, "write_file") &&
-      userMessages.some((message: unknown) =>
-        isWorkspaceIntegrationRepairPrompt(getTextContent(message)),
-      ) &&
       (isWorkspaceIntegrationRepairPrompt(userTextContent) ||
         isToolResultMessage(lastUserMessage))
     ) {
-      localAgentFixture = "workspace-integration-repair";
+      const repairMessage = userMessages.findLast((message: unknown) =>
+        isWorkspaceIntegrationRepairPrompt(getTextContent(message)),
+      );
+      if (repairMessage) {
+        localAgentFixture = getTextContent(repairMessage).includes(
+          "\n- ../../shared.txt\n",
+        )
+          ? "workspace-integration-repair-monorepo"
+          : "workspace-integration-repair";
+      }
     }
 
     fakeLlmLog(

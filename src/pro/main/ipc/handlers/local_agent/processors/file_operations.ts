@@ -308,7 +308,6 @@ export async function commitAllChanges(
       >
     >,
   chatSummary?: string,
-  options: { userPrompt?: string } = {},
 ): Promise<{
   commitHash?: string;
 }> {
@@ -339,7 +338,6 @@ export async function commitAllChanges(
           ctx.messageId !== undefined
             ? buildIsolatedTurnCommitMessage({
                 summary: trimmedChatSummary,
-                userPrompt: options.userPrompt,
                 changedFiles: uncommittedFiles,
                 chatId: ctx.chatId,
                 messageId: ctx.messageId,
@@ -395,7 +393,6 @@ export async function commitAllChanges(
   );
 }
 
-const COMMIT_REQUEST_CHARS = 600;
 const COMMIT_LISTED_FILES = 15;
 
 function oneLine(text: string, limit: number): string {
@@ -407,14 +404,12 @@ function oneLine(text: string, limit: number): string {
 
 /**
  * Commit message for a turn in an isolated workspace. The subject stays the
- * chat summary (what the version list shows); the body records what was
- * asked, what changed, which checks ran, and trailers that durably link the
- * commit to its chat and turn. Integration status is stored on the chat's
- * workspace row, never inferred from this prose.
+ * chat summary (what the version list shows). The body records the changed
+ * files, checks, and trailers that link the commit to its chat and turn.
+ * Integration status is stored on the chat's workspace row.
  */
 export function buildIsolatedTurnCommitMessage({
   summary,
-  userPrompt,
   changedFiles,
   chatId,
   messageId,
@@ -425,7 +420,6 @@ export function buildIsolatedTurnCommitMessage({
   preCommitSawFinalEdits = true,
 }: {
   summary?: string;
-  userPrompt?: string;
   changedFiles: readonly string[];
   chatId: number;
   messageId: number;
@@ -461,9 +455,6 @@ export function buildIsolatedTurnCommitMessage({
   return [
     subject,
     "",
-    ...(userPrompt?.trim()
-      ? [`Requested: ${oneLine(userPrompt, COMMIT_REQUEST_CHARS)}`]
-      : []),
     `Changed: ${changedFiles.length > 0 ? `${listed}${more}` : "no files"}`,
     `Checks: ${checks}`,
     "",

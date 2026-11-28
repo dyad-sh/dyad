@@ -574,10 +574,10 @@ describe("worktree isolation (integration)", () => {
       featureChatId = isolatedChatId;
       const initialCommit = git(["rev-parse", targetBranch]);
 
-      const isolatedTurn = await harness.streamChat(
-        "tc=local-agent/workspace-isolation-fast-feature",
-        { chatId: isolatedChatId },
-      );
+      const prompt = "tc=local-agent/workspace-isolation-fast-feature";
+      const isolatedTurn = await harness.streamChat(prompt, {
+        chatId: isolatedChatId,
+      });
       expect(isolatedTurn.event("chat:response:error")).toBeUndefined();
 
       // Each writer got its own branch and folder from committed state.
@@ -607,9 +607,7 @@ describe("worktree isolation (integration)", () => {
       );
       expect(commitMessage).toContain(`Dyad-Chat: ${isolatedChatId}`);
       expect(commitMessage).toContain(`Dyad-Turn: ${isolatedReply.id}`);
-      expect(commitMessage).toContain(
-        "Requested: tc=local-agent/workspace-isolation-fast-feature",
-      );
+      expect(commitMessage).not.toContain(prompt);
 
       // No turn holds the app's folder, so this chat's work lands while the
       // other agent is still running.

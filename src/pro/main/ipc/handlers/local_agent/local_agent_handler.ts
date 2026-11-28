@@ -2551,9 +2551,7 @@ export async function handleLocalAgentStream(
       ctx.isolatedWorkspace !== undefined && isMergeInProgress(appPath);
     if (!readOnly && !planModeOnly && !mergeOwnedByIntegration) {
       // Commit all changes
-      const commitResult = await commitAllChanges(ctx, ctx.chatSummary, {
-        userPrompt: req.prompt,
-      });
+      const commitResult = await commitAllChanges(ctx, ctx.chatSummary);
 
       if (commitResult.commitHash) {
         await db

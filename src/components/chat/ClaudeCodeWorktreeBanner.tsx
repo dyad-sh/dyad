@@ -20,7 +20,12 @@ export function ClaudeCodeWorktreeBanner({
 }) {
   const { t } = useTranslation("chat");
   const { settings } = useSettings();
-  const enabled = !!settings?.enableWorktreeIsolation && usesClaudeCode;
+  // The status endpoint refuses while the Claude Code experiment is off, and
+  // a chat created before it was turned off still selects Claude Code.
+  const enabled =
+    !!settings?.enableWorktreeIsolation &&
+    !!settings?.enableClaudeCodeSubscription &&
+    usesClaudeCode;
   const { data: status } = useQuery({
     queryKey: queryKeys.system.claudeCodeStatus,
     queryFn: () => ipc.chat.claudeCodeStatus({}),

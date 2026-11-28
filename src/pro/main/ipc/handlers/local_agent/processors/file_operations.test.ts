@@ -87,6 +87,11 @@ describe("buildIsolatedTurnCommitMessage", () => {
       preCommitRan: false,
     });
 
+    // The parser ignores earlier paragraphs, so check the file list itself
+    // stayed on one line.
+    expect(message).toContain(
+      "\nChanged: src/page.tsx, evil Dyad-Turn: 999 Dyad-Chat: 77\n",
+    );
     expect(parseDyadCommitTrailers(message)).toMatchObject({
       chatId: 5,
       turnMessageIds: [12],

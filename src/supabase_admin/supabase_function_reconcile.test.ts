@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   exists: vi.fn(),
   deployAffected: vi.fn(),
   deleteFunction: vi.fn(),
+  withDeployment: vi.fn(),
+  releaseResources: vi.fn(),
 }));
 
 vi.mock("./supabase_utils", () => ({
@@ -15,11 +17,11 @@ vi.mock("./supabase_utils", () => ({
 }));
 vi.mock("./supabase_management_client", () => ({
   deleteSupabaseFunction: mocks.deleteFunction,
+  withSupabaseFunctionDeployment: mocks.withDeployment,
 }));
 
 const target = {
   appId: 3,
-  appPath: "/apps/demo",
   supabaseProjectId: "project-id",
   organizationSlug: "org",
   skipPruneEdgeFunctions: false,
@@ -35,28 +37,82 @@ describe("reconcileSupabaseFunctions", () => {
     mocks.exists.mockImplementation(
       async (_appPath: string, name: string) => name !== "gone",
     );
-    mocks.deployAffected.mockResolvedValue([]);
+    mocks.deployAffected.mockImplementation(
+      async (args: { onSnapshotCaptured?: () => Promise<void> }) => {
+        await args.onSnapshotCaptured?.();
+        return [];
+      },
+    );
     mocks.deleteFunction.mockResolvedValue(undefined);
+    // The app's folder as deployment admission resolves it.
+    mocks.withDeployment.mockImplementation(
+      async (
+        _target: unknown,
+        operation: (context: unknown, appPath: string) => Promise<unknown>,
+      ) =>
+        operation({ releaseResources: mocks.releaseResources }, "/apps/demo"),
+    );
   });
 
   it("deploys what the app's folder has and deletes what it lacks", async () => {
     expect(await reconcileSupabaseFunctions(target)).toEqual([]);
 
+    expect(mocks.exists).toHaveBeenCalledWith("/apps/demo", "alpha");
     expect(mocks.deleteFunction).toHaveBeenCalledWith({
-      appId: 3,
       supabaseProjectId: "project-id",
       functionName: "gone",
       organizationSlug: "org",
     });
     expect(mocks.deployAffected).toHaveBeenCalledWith(
       expect.objectContaining({
-        appId: 3,
         appPath: "/apps/demo",
         pendingFunctionDeploys: ["alpha"],
         // Other chats may have deployed functions the folder lacks yet.
         skipPruneEdgeFunctions: true,
       }),
     );
+    // The nested calls run under this admission instead of their own.
+    expect(mocks.deployAffected.mock.calls[0][0]).not.toHaveProperty("appId");
+    expect(mocks.deleteFunction.mock.calls[0][0]).not.toHaveProperty("appId");
+  });
+
+  it("checks the folder and deploys under one deployment admission", async () => {
+    await reconcileSupabaseFunctions(target);
+
+    expect(mocks.withDeployment).toHaveBeenCalledTimes(1);
+    expect(mocks.withDeployment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appId: 3,
+        supabaseProjectId: "project-id",
+        sync: {
+          organizationSlug: "org",
+          functionNames: ["alpha", "gone"],
+          sharedModulesChanged: false,
+          sharedModulePaths: [],
+          pruneDanglingFunctions: false,
+        },
+      }),
+      expect.any(Function),
+    );
+    // Deletes start after the snapshot, with the folder's claims released.
+    expect(mocks.releaseResources).toHaveBeenCalledWith([
+      "repository",
+      "provider",
+    ]);
+    expect(mocks.releaseResources.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.deleteFunction.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("propagates a deferral instead of reporting a finished sync", async () => {
+    mocks.withDeployment.mockRejectedValue(
+      new SupabaseFunctionSyncDeferredError(),
+    );
+
+    await expect(
+      reconcileSupabaseFunctions({ ...target, functionNames: ["gone"] }),
+    ).rejects.toBeInstanceOf(SupabaseFunctionSyncDeferredError);
+    expect(mocks.deleteFunction).not.toHaveBeenCalled();
   });
 
   it("prunes like any app deploy when asked to", async () => {
@@ -97,7 +153,7 @@ describe("reconcileSupabaseFunctions", () => {
     );
   });
 
-  it("reports failed deletes, but not missing functions or deferred ones", async () => {
+  it("reports failed deletes, but not missing functions", async () => {
     mocks.exists.mockResolvedValue(false);
     mocks.deleteFunction.mockImplementation(
       async ({ functionName }: { functionName: string }) => {
@@ -106,19 +162,44 @@ describe("reconcileSupabaseFunctions", () => {
             response: new Response(null, { status: 404 }),
           });
         }
-        if (functionName === "deferred") {
-          throw new SupabaseFunctionSyncDeferredError();
-        }
         throw new Error("boom");
       },
     );
 
     const errors = await reconcileSupabaseFunctions({
       ...target,
-      functionNames: ["missing", "deferred", "broken"],
+      functionNames: ["missing", "broken"],
     });
 
     expect(errors).toEqual(["delete broken: Error: boom"]);
     expect(mocks.deployAffected).not.toHaveBeenCalled();
+  });
+
+  it("keeps delete failures when the deploy throws", async () => {
+    mocks.deleteFunction.mockRejectedValue(new Error("boom"));
+    mocks.deployAffected.mockImplementation(
+      async (args: { onSnapshotCaptured?: () => Promise<void> }) => {
+        await args.onSnapshotCaptured?.();
+        throw new Error("upload failed");
+      },
+    );
+
+    const errors = await reconcileSupabaseFunctions(target);
+
+    expect(errors).toEqual([
+      "delete gone: Error: boom",
+      "deploy: Error: upload failed",
+    ]);
+  });
+
+  it("still deletes when capture fails before the snapshot", async () => {
+    mocks.deployAffected.mockRejectedValue(new Error("no inventory"));
+
+    const errors = await reconcileSupabaseFunctions(target);
+
+    expect(mocks.deleteFunction).toHaveBeenCalledWith(
+      expect.objectContaining({ functionName: "gone" }),
+    );
+    expect(errors).toEqual(["deploy: Error: no inventory"]);
   });
 });

@@ -1762,8 +1762,10 @@ Update the working plan at \`${planPath}\` to mark your progress. Do not modify 
         for (const component of componentsToProcess) {
           let componentSnippet = "[component snippet not available]";
           try {
-            // The preview a component was picked from shows the chat's
-            // own workspace, so read the snippet from there.
+            // Read the snippet from the folder the chat's preview serves,
+            // since the selected line number refers to those files: the
+            // chat's worktree, or, before its first isolated turn creates
+            // one, the app's folder it was previewing.
             const componentFileContent = await readFile(
               path.join(
                 (await chatWorkspaceService.resolveChatAppPath(req.chatId)) ??

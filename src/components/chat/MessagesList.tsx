@@ -789,16 +789,22 @@ export const MessagesList = forwardRef<HTMLDivElement, MessagesListProps>(
       projection: previewProjection,
       sendAndWaitForMutation: sendPreviewMutation,
     } = useVersionPreview(appId);
-    const { data: workspaceStatus, isLoading: isWorkspaceStatusLoading } =
-      useChatWorkspaceStatus(appId, selectedChatId ?? undefined);
+    const { data: workspaceStatus } = useChatWorkspaceStatus(
+      appId,
+      selectedChatId ?? undefined,
+    );
+    // Undo and Retry take a different path for a chat in a worktree, so they
+    // wait until this chat's workspace is known: missing data (the lookup is
+    // in flight, failed, or answered for another app during navigation) is
+    // never read as "the app's folder". (The main process also refuses an
+    // app-branch restore for such a chat.)
+    const isWorkspaceStatusKnown =
+      selectedChatId === null || workspaceStatus?.chatId === selectedChatId;
     const isIsolatedWorkspace =
       workspaceStatus?.chatId === selectedChatId &&
       workspaceStatus.kind === "isolated";
-    // Undo and Retry take a different path for a chat in a worktree, so they
-    // wait until the chat's workspace is known. (The main process also
-    // refuses an app-branch restore for such a chat.)
     const isAnyVersionMutationPending =
-      !previewProjection.capabilities.canRestore || isWorkspaceStatusLoading;
+      !previewProjection.capabilities.canRestore || !isWorkspaceStatusKnown;
     const restoreTargetBranch =
       previewState.type === "previewing" &&
       previewState.session.checkedOutVersionId !== null

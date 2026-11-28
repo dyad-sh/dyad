@@ -13,6 +13,7 @@ import {
   deleteSupabaseFunction,
   deploySupabaseFunction,
   listSupabaseFunctions,
+  withSupabaseFunctionDeployment,
 } from "@/supabase_admin/supabase_management_client";
 import { runSupabaseDependencyAnalysis } from "@/ipc/processors/supabase_dependency_analysis";
 
@@ -32,6 +33,17 @@ vi.mock("@/supabase_admin/supabase_management_client", async () => {
     deleteSupabaseFunction: vi.fn(),
     deploySupabaseFunction: vi.fn(),
     listSupabaseFunctions: vi.fn(),
+    // Admission is covered by its own tests: hand the requested folder back.
+    withSupabaseFunctionDeployment: vi.fn(
+      async (
+        target: { sourceWorkspace?: { appPath: string } },
+        operation: (context: unknown, appPath: string) => Promise<unknown>,
+      ) =>
+        operation(
+          { releaseResources: () => {} },
+          target.sourceWorkspace?.appPath ?? "/apps/main-folder",
+        ),
+    ),
   };
 });
 
@@ -447,6 +459,41 @@ describe("deployAllSupabaseFunctions progress", () => {
         bundleOnly: true,
       }),
     );
+  });
+
+  it("deploys a worktree's own folder and never prunes from it", async () => {
+    vi.mocked(listSupabaseFunctions).mockResolvedValue([
+      { slug: "from-main-folder" } as any,
+    ]);
+
+    await expect(
+      deployAffectedSupabaseFunctions({
+        appId: 4,
+        workspaceKey: 1_000_000_004,
+        appPath,
+        supabaseProjectId: "project-id",
+        supabaseOrganizationSlug: null,
+        skipPruneEdgeFunctions: false,
+        // Falls back to every function the worktree has.
+        sharedModulesChanged: true,
+        changedSharedModulePaths: [],
+        pendingFunctionDeploys: [],
+      }),
+    ).resolves.toEqual([]);
+
+    expect(withSupabaseFunctionDeployment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appId: 4,
+        sourceWorkspace: { coordinationKey: 1_000_000_004, appPath },
+      }),
+      expect.any(Function),
+    );
+    expect(deploySupabaseFunction).toHaveBeenCalledWith(
+      expect.objectContaining({ functionName: "alpha", appPath }),
+    );
+    // The app's folder and other chats' worktrees may need what it lacks.
+    expect(listSupabaseFunctions).not.toHaveBeenCalled();
+    expect(deleteSupabaseFunction).not.toHaveBeenCalled();
   });
 
   it("falls back to all functions when shared paths are missing", async () => {

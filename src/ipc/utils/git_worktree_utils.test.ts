@@ -573,6 +573,32 @@ describe("git worktree helpers", () => {
     expect(fs.existsSync(path.join(worktree, "src/other.ts"))).toBe(true);
   });
 
+  it("puts the files back when the undo commit fails", async () => {
+    await createWorkspace();
+    const own = await commitFile(worktree, "src/feature.ts", "x\n", "feature");
+    await commitFile(worktree, "src/kept.ts", "kept\n", "kept");
+    await fs.promises.writeFile(path.join(worktree, "src/kept.ts"), "edit\n");
+    const head = await git(worktree, ["rev-parse", "HEAD"]);
+
+    // Git refuses an empty commit message after the revert is applied.
+    await expect(
+      revertCommitsAsOne({
+        worktreePath: worktree,
+        commits: [own],
+        message: "",
+      }),
+    ).rejects.toThrow(/Failed to commit the undo:/);
+    expect(await git(worktree, ["rev-parse", "HEAD"])).toBe(head);
+    expect(fs.existsSync(path.join(worktree, "src/feature.ts"))).toBe(true);
+    // An unrelated uncommitted edit survives the abort.
+    expect(fs.readFileSync(path.join(worktree, "src/kept.ts"), "utf8")).toBe(
+      "edit\n",
+    );
+    expect(
+      await git(worktree, ["status", "--porcelain", "--untracked-files=no"]),
+    ).toBe("M src/kept.ts");
+  });
+
   it("writes back tracked files a failed removal deleted, keeping edits", async () => {
     await commitFile(repo, "README.md", "hello\n", "docs");
     await createWorkspace();
@@ -725,6 +751,99 @@ describe("git worktree helpers", () => {
       removeLinkedWorktree({ repositoryPath: repo, worktreePath: standalone }),
     ).rejects.toThrow(/Could not remove the worktree/);
     expect(fs.existsSync(path.join(standalone, ".git"))).toBe(true);
+  });
+
+  it("deletes a workspace's install without following its links", async () => {
+    // Git for Windows deletes through a junction, erasing an npm `file:` or
+    // pnpm `link:` dependency's real files (rules/windows-spawn.md), and
+    // fails on pnpm's links between packages once their targets are gone.
+    await createWorkspace();
+    const outside = path.join(root, "users-local-package");
+    await fs.promises.mkdir(outside);
+    await fs.promises.writeFile(path.join(outside, "precious.txt"), "keep me");
+    const pnpmRoot = path.join(worktree, "node_modules", ".pnpm");
+    const target = path.join(pnpmRoot, "a@1", "node_modules", "a");
+    const dependent = path.join(pnpmRoot, "b@1", "node_modules");
+    await fs.promises.mkdir(target, { recursive: true });
+    await fs.promises.mkdir(dependent, { recursive: true });
+    await fs.promises.writeFile(path.join(target, "index.js"), "a\n");
+    await fs.promises.symlink(target, path.join(dependent, "a"), "junction");
+    await fs.promises.symlink(
+      outside,
+      path.join(worktree, "node_modules", "local-dep"),
+      "junction",
+    );
+
+    await removeLinkedWorktree({
+      repositoryPath: repo,
+      worktreePath: worktree,
+    });
+
+    expect(fs.existsSync(worktree)).toBe(false);
+    expect(fs.readFileSync(path.join(outside, "precious.txt"), "utf8")).toBe(
+      "keep me",
+    );
+    expect(
+      (await listGitWorktrees(repo)).map((entry) => path.normalize(entry.path)),
+    ).toEqual([repo]);
+    // Nothing still has the branch checked out.
+    expect(
+      await forceDeleteBranch({ repositoryPath: repo, branch: "dyad/chat-1" }),
+    ).toBe(true);
+  });
+
+  it("withdraws only its own registration, never the user's stale ones", async () => {
+    // Pruning is repository-wide: a worktree on a drive that is unplugged
+    // right now looks stale too, and is not Dyad's to forget.
+    const usersWorktree = path.join(root, "external-drive-worktree");
+    await git(repo, ["worktree", "add", "--detach", usersWorktree, "HEAD"]);
+    await fs.promises.rm(usersWorktree, { recursive: true, force: true });
+    await createWorkspace();
+    // Git already dropped this workspace's registration (a removal it could
+    // not finish), which is when the folder used to be deleted, then pruned.
+    await fs.promises.rm(resolveGitDirSync(worktree), {
+      recursive: true,
+      force: true,
+    });
+
+    await removeLinkedWorktree({
+      repositoryPath: repo,
+      worktreePath: worktree,
+    });
+
+    expect(fs.existsSync(worktree)).toBe(false);
+    expect(
+      (await listGitWorktrees(repo)).map((entry) => path.normalize(entry.path)),
+    ).toEqual([repo, usersWorktree]);
+  });
+
+  it("keeps a worktree whose .git cannot be inspected", async () => {
+    await createWorkspace();
+    const dotGit = path.join(worktree, ".git");
+    const lstatSync = fs.lstatSync;
+    // Only a definite "not there" means Git dropped the registration.
+    const spy = vi.spyOn(fs, "lstatSync").mockImplementation(((
+      target: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (String(target) === dotGit) {
+        throw Object.assign(new Error("permission denied"), {
+          code: "EACCES",
+        });
+      }
+      return (lstatSync as (...args: unknown[]) => fs.Stats)(target, ...rest);
+    }) as typeof fs.lstatSync);
+    try {
+      await expect(
+        removeLinkedWorktree({ repositoryPath: repo, worktreePath: worktree }),
+      ).rejects.toThrow(/Could not remove the worktree/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.existsSync(path.join(worktree, "src/App.tsx"))).toBe(true);
+    expect(
+      (await listGitWorktrees(repo)).map((entry) => path.normalize(entry.path)),
+    ).toEqual([repo, worktree]);
   });
 
   it("sets aside uncommitted changes to named files in the stash", async () => {

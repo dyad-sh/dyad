@@ -3,7 +3,6 @@ import log from "electron-log";
 import { db } from "@/db";
 import { apps } from "@/db/schema";
 import { readSettings } from "@/main/settings";
-import { getDyadAppPath } from "@/paths/paths";
 import { reconcileSupabaseFunctions } from "@/supabase_admin/supabase_function_reconcile";
 import { isSupabaseFunctionSyncDeferred } from "@/supabase_admin/supabase_recording_deferred_sync";
 import {
@@ -103,7 +102,6 @@ async function resync(
   try {
     const app = await db.query.apps.findFirst({
       columns: {
-        path: true,
         supabaseProjectId: true,
         supabaseOrganizationSlug: true,
       },
@@ -113,9 +111,9 @@ async function resync(
     logger.info(
       `Redeploying Supabase functions from app ${appId}'s main folder (${reason}): ${[...changes.functionNames, ...changes.sharedModulePaths].join(", ")}`,
     );
+    // The folder is resolved under deployment admission, after any rename.
     const errors = await reconcileSupabaseFunctions({
       appId,
-      appPath: getDyadAppPath(app.path),
       supabaseProjectId: app.supabaseProjectId,
       organizationSlug: app.supabaseOrganizationSlug ?? null,
       skipPruneEdgeFunctions: readSettings().skipPruneEdgeFunctions ?? false,

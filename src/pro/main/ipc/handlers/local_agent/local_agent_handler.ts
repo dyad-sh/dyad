@@ -1672,6 +1672,14 @@ export async function handleLocalAgentStream(
                       },
                     );
                   }
+                  // Same for the workspace reminder (isolation, target
+                  // synchronization, unfinished merges).
+                  if (workspace && workspace.promptNotes.length > 0) {
+                    injectWorkspaceReminder(
+                      compactedMessageHistory,
+                      workspace.promptNotes,
+                    );
+                  }
                   if (persistedTodoNotice && hasIncompleteTodos(ctx.todos)) {
                     const userIndex = compactedMessageHistory.findIndex(
                       (message) => message.role === "user",

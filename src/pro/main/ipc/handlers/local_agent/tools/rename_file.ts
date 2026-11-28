@@ -183,6 +183,7 @@ export const renameFileTool: ToolDefinition<z.infer<typeof renameFileSchema>> =
             supabaseProjectId: ctx.supabaseProjectId,
             functionName: functionToDeploy,
             appPath: ctx.appPath,
+            workspaceKey: ctx.workspaceCoordinationKey,
             organizationSlug: ctx.supabaseOrganizationSlug ?? null,
             signal: ctx.abortSignal,
           });

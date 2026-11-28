@@ -521,6 +521,8 @@
     "isolationEnabledToast": "Worktree yalıtımı açık. Her sohbetin sonraki mesajı kendi çalışma alanında başlar.",
     "npmDiskBannerMessage": "Bu uygulama bağımlılıkları npm ile kuruyor; bu yüzden her sohbetin worktree'si node_modules'un tam bir kopyasını alıyor ve worktree'ler birleştirmeden sonra da saklanıyor. Birkaç sohbet çok fazla disk alanı kaplayabilir. Her paketin tek bir kopyasını worktree'ler arasında paylaşan pnpm'e geçin.",
     "npmDiskBannerAction": "pnpm'i edinin",
+    "npmDiskBannerDismiss": "npm disk alanı bildirimini kapat",
+    "npmDiskBannerLinkFailed": "pnpm kurulum yönergeleri açılamadı.",
     "deleteWorktree": "Worktree'yi sil",
     "deleteWorktreeBusy": "Sohbetin ajanı ve birleştirme bittiğinde bu worktree'yi silebilirsiniz.",
     "deleteWorktreeTitle": "Bu sohbetin worktree'si silinsin mi?",

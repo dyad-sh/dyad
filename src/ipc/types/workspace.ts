@@ -1,21 +1,12 @@
 import { z } from "zod";
 import { defineContract, createClient } from "../contracts/core";
+import { INTEGRATION_PHASES } from "@/workspace_integration/state";
 
 // =============================================================================
 // Isolated chat workspace schemas
 // =============================================================================
 
-export const WorkspaceIntegrationPhaseSchema = z.enum([
-  "idle",
-  "queued",
-  "merging",
-  "resolving-conflicts",
-  "validating",
-  "integrating",
-  "merged",
-  "paused",
-  "failed",
-]);
+export const WorkspaceIntegrationPhaseSchema = z.enum(INTEGRATION_PHASES);
 export type WorkspaceIntegrationPhase = z.infer<
   typeof WorkspaceIntegrationPhaseSchema
 >;

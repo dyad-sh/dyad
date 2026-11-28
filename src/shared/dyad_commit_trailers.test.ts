@@ -36,6 +36,14 @@ describe("parseDyadCommitTrailers", () => {
     });
   });
 
+  it("reads trailers after several blank lines", () => {
+    expect(
+      parseDyadCommitTrailers(
+        "Fix\n\n\nBody text\n \n\t\n\nDyad-Chat: 3\nDyad-Turn: 9",
+      ),
+    ).toEqual({ chatId: 3, workspaceBranch: null, turnMessageIds: [9] });
+  });
+
   it("finds nothing in commits made outside a worktree", () => {
     expect(parseDyadCommitTrailers("Init Dyad app")).toEqual({
       chatId: null,

@@ -256,6 +256,9 @@ Add `#skip-bugbot` to the PR description for trivial PRs that won't affect end-u
   the rebase. Inspect `git diff -- package-lock.json` first: when the hunk is
   the file's only change, `git checkout -- package-lock.json` reverts it, but
   that also discards any real dependency change left uncommitted there.
+  Otherwise put the removed `"libc"` lines back by hand (Edit tool) at the
+  places the diff shows. `git checkout -p` would select just that hunk, but
+  it is interactive, and agent shells cannot answer its prompts.
 
 When running GitHub Actions with `pull_request_target` on cross-repo PRs (from forks):
 

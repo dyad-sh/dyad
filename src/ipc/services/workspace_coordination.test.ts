@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { DyadErrorKind } from "@/errors/dyad_error";
 import { workspaceRuntimeId } from "../../../shared/workspace_runtime_id";
 import { appOperationCoordinator } from "./app_operation_coordinator";
-import { runWorkspaceScopedOperation } from "./workspace_coordination";
+import {
+  blockConflictingWorkspaceScopedOperations,
+  runWorkspaceScopedOperation,
+} from "./workspace_coordination";
 
 function deferred() {
   let resolve!: () => void;
@@ -52,6 +55,36 @@ describe("runWorkspaceScopedOperation", () => {
     } finally {
       deletion.release();
     }
+  });
+
+  it("fences app deletion while a workspace-only block awaits recovery", async () => {
+    const appId = 4244;
+    const release = blockConflictingWorkspaceScopedOperations(
+      {
+        appId,
+        workspaceKey: workspaceRuntimeId(9),
+        operation: "unsettled workspace shell",
+        appResources: [],
+        workspaceResources: ["repository-worktree"],
+      },
+      "Shell shutdown could not be confirmed",
+    );
+    try {
+      // The empty app block conflicts with no ordinary operation...
+      await expect(
+        appOperationCoordinator.run(
+          { appId, operation: "rename app", resources: ["app-path"] },
+          async () => "renamed",
+        ),
+      ).resolves.toBe("renamed");
+      // ...but deletion refuses until recovery releases it.
+      expect(() => appOperationCoordinator.beginAppDeletion(appId)).toThrow(
+        "Shell shutdown could not be confirmed",
+      );
+    } finally {
+      release();
+    }
+    appOperationCoordinator.beginAppDeletion(appId).release();
   });
 
   it("releases app-wide and workspace claims from a workspace-scoped operation", async () => {

@@ -410,8 +410,15 @@ export function registerTemplateHandlers() {
 
     // A chat in an isolated workspace previews its worktree, not the app's
     // folder, so bring its (idle, fully merged) workspace onto the new
-    // template too. This runs after the app's claims are released: it takes
-    // the workspace's own claims, and one app's claims are never nested.
+    // template too. This runs after the app's claims are released (one app's
+    // claims are never nested); the sync takes the workspace's claims and is
+    // admitted on the app id itself, so app deletion refuses or drains it.
+    //
+    // For such a chat the app folder's dev server, if it was stopped above,
+    // is deliberately not restarted here: the chat does not preview it, and
+    // the template removed its `node_modules` anyway. The preview panel
+    // starts it on demand (with a fresh install) the next time anything
+    // previews the app's folder.
     const workspace =
       result.applied && chatId ? getActiveWorkspaceForChat(chatId) : undefined;
     if (!workspace || !chatId) return { ...result, runtimeAppId: appId };

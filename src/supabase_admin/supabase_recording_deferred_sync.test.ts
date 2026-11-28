@@ -113,7 +113,6 @@ describe("Supabase function sync during a recording", () => {
     await vi.waitFor(() =>
       expect(mocks.reconcile).toHaveBeenCalledWith({
         appId: 5,
-        appPath: "/apps/demo",
         supabaseProjectId: "project-id",
         organizationSlug: null,
         skipPruneEdgeFunctions: false,
@@ -125,6 +124,86 @@ describe("Supabase function sync during a recording", () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mocks.sendToWindow).not.toHaveBeenCalled();
+  });
+
+  it("keeps a deferred worktree resync from pruning other chats' functions", async () => {
+    const endRecording = startRecording(11);
+
+    // A worktree resync asks not to prune; an ordinary deploy defers too.
+    for (const deferred of [
+      { ...sync, pruneDanglingFunctions: false },
+      { organizationSlug: null, functionNames: ["beta"] },
+    ]) {
+      await expect(
+        withSupabaseFunctionDeployment(
+          { appId: 11, supabaseProjectId: "project-id", sync: deferred },
+          vi.fn(),
+        ),
+      ).rejects.toSatisfy(isSupabaseFunctionSyncDeferred);
+    }
+    endRecording();
+
+    await vi.waitFor(() =>
+      expect(mocks.reconcile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          functionNames: ["alpha", "gone", "beta"],
+          pruneDanglingFunctions: false,
+        }),
+      ),
+    );
+  });
+
+  it("does not prune on a deferred whole-set deploy when a resync asked not to", async () => {
+    const endRecording = startRecording(12);
+
+    for (const deferred of [
+      { organizationSlug: null },
+      { ...sync, pruneDanglingFunctions: false },
+    ]) {
+      await expect(
+        withSupabaseFunctionDeployment(
+          { appId: 12, supabaseProjectId: "project-id", sync: deferred },
+          vi.fn(),
+        ),
+      ).rejects.toSatisfy(isSupabaseFunctionSyncDeferred);
+    }
+    endRecording();
+
+    await vi.waitFor(() =>
+      expect(mocks.deployAll).toHaveBeenCalledWith(
+        expect.objectContaining({ appId: 12, skipPruneEdgeFunctions: true }),
+      ),
+    );
+  });
+
+  it("refuses a worktree deploy during a recording instead of deferring it", async () => {
+    const endRecording = startRecording(13);
+    const operation = vi.fn();
+
+    // The deferred sync would reconcile from the app's folder, which does not
+    // have the chat's version of the function yet.
+    const error = await withSupabaseFunctionDeployment(
+      {
+        appId: 13,
+        supabaseProjectId: "project-id",
+        sync,
+        sourceWorkspace: {
+          coordinationKey: 1_000_000_013,
+          appPath: "/worktrees/chat-1",
+        },
+      },
+      operation,
+    ).catch((caught: unknown) => caught);
+
+    expect(isSupabaseFunctionSyncDeferred(error)).toBe(false);
+    expect(error).toMatchObject({
+      kind: DyadErrorKind.Precondition,
+      message: expect.stringContaining("Stop the recording session"),
+    });
+    expect(operation).not.toHaveBeenCalled();
+    endRecording();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mocks.reconcile).not.toHaveBeenCalled();
   });
 
   it("shows an error toast when the deferred deploy reports errors", async () => {
@@ -216,6 +295,49 @@ describe("Supabase function sync during a recording", () => {
     expect(mocks.reconcile).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();
     expect(mocks.sendToWindow).not.toHaveBeenCalled();
+  });
+});
+
+describe("withSupabaseFunctionDeployment from a chat worktree", () => {
+  beforeEach(() => {
+    mocks.findApp.mockResolvedValue({
+      supabaseProjectId: "project-id",
+      path: "/apps/demo",
+    });
+  });
+
+  it("deploys the worktree's folder, claimed on the worktree's key", async () => {
+    const workspaceKey = 1_000_000_021;
+    let seen: { appPath: string; workspaceBusy: boolean; appBusy: boolean };
+
+    await withSupabaseFunctionDeployment(
+      {
+        appId: 21,
+        supabaseProjectId: "project-id",
+        sync: { organizationSlug: null, functionNames: ["alpha"] },
+        sourceWorkspace: {
+          coordinationKey: workspaceKey,
+          appPath: "/worktrees/chat-1",
+        },
+      },
+      async (_context, appPath) => {
+        seen = {
+          appPath,
+          // A writer of the worktree's files waits for the capture.
+          workspaceBusy: appOperationCoordinator.isBusy(workspaceKey, [
+            "repository-worktree",
+          ]),
+          // Project ownership stays on the app.
+          appBusy: appOperationCoordinator.isBusy(21, ["supabase-functions"]),
+        };
+      },
+    );
+
+    expect(seen!).toEqual({
+      appPath: "/worktrees/chat-1",
+      workspaceBusy: true,
+      appBusy: true,
+    });
   });
 });
 

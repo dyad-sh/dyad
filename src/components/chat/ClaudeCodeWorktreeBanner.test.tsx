@@ -16,7 +16,10 @@ import {
 } from "./ClaudeCodeWorktreeBanner";
 
 const mocks = vi.hoisted(() => ({
-  settings: null as { enableWorktreeIsolation?: boolean } | null,
+  settings: null as {
+    enableWorktreeIsolation?: boolean;
+    enableClaudeCodeSubscription?: boolean;
+  } | null,
   status: vi.fn(),
   openExternalUrl: vi.fn(),
   showError: vi.fn(),
@@ -70,8 +73,13 @@ function setup() {
   return { client, tree };
 }
 
+const enabledSettings = {
+  enableWorktreeIsolation: true,
+  enableClaudeCodeSubscription: true,
+};
+
 beforeEach(() => {
-  mocks.settings = { enableWorktreeIsolation: true };
+  mocks.settings = { ...enabledSettings };
   mocks.status.mockReset().mockResolvedValue(status("2.1.18"));
   mocks.openExternalUrl.mockReset().mockResolvedValue(undefined);
   mocks.showError.mockReset();
@@ -94,7 +102,10 @@ it.each(["2.1.19", "2.1.20", "2.1.281", "3.0.0", null, "unknown"])(
     mocks.status.mockResolvedValue(status(version));
     const { client, tree } = setup();
     render(tree());
-    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await waitFor(() => {
+      expect(mocks.status).toHaveBeenCalled();
+      expect(client.isFetching()).toBe(0);
+    });
     expect(screen.queryByTestId("claude-code-worktree-banner")).toBeNull();
   },
 );
@@ -117,13 +128,13 @@ it("hides cached warnings when isolation is off, settings are loading, or anothe
   const { tree } = setup();
   const view = render(tree());
   await screen.findByTestId("claude-code-worktree-banner");
-  mocks.settings = { enableWorktreeIsolation: false };
+  mocks.settings = { ...enabledSettings, enableWorktreeIsolation: false };
   view.rerender(tree());
   expect(screen.queryByTestId("claude-code-worktree-banner")).toBeNull();
   mocks.settings = null;
   view.rerender(tree());
   expect(screen.queryByTestId("claude-code-worktree-banner")).toBeNull();
-  mocks.settings = { enableWorktreeIsolation: true };
+  mocks.settings = { ...enabledSettings };
   view.rerender(tree(false));
   expect(screen.queryByTestId("claude-code-worktree-banner")).toBeNull();
 });
@@ -132,6 +143,16 @@ it("does not probe the CLI for chats using another backend", () => {
   const { tree } = setup();
   render(tree(false));
   expect(mocks.status).not.toHaveBeenCalled();
+});
+
+it("does not probe the CLI while the Claude Code experiment is off", () => {
+  // A chat created before the experiment was turned off still selects
+  // Claude Code, but the status endpoint refuses while it is off.
+  mocks.settings = { ...enabledSettings, enableClaudeCodeSubscription: false };
+  const { tree } = setup();
+  render(tree());
+  expect(mocks.status).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("claude-code-worktree-banner")).toBeNull();
 });
 
 it("keeps dismissal across remounts for the same version", async () => {

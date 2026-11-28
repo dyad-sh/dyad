@@ -57,6 +57,7 @@ import {
 } from "./messageApprovalStatus";
 import { ChatMessageAnnotationLayer } from "./ChatMessageAnnotationLayer";
 import { isChatMessageAnnotatable } from "./chatAnnotationEligibility";
+import { findVersionIndexForMessage } from "./version_lookup";
 import {
   isWorkspaceRepairPrompt,
   WORKSPACE_REPAIR_HISTORY_REASON,
@@ -166,31 +167,23 @@ const ChatMessage = ({
       message.role === "assistant" ? assistantTextContent : message.content,
     );
   };
-  // Find the version on the app's branch that holds this message's turn
-  const messageVersion = useMemo(() => {
-    if (message.role !== "assistant" || !liveVersions.length) return null;
-    const commitHash = message.commitHash;
-    if (commitHash) {
-      const byCommit = liveVersions.find(
-        (version) => version.oid.slice(0, 7) === commitHash.slice(0, 7),
-      );
-      if (byCommit) return byCommit;
-    }
-    // A worktree's work lands as one squash that names the turns it holds.
-    return (
-      liveVersions.find((version) =>
-        version.turnMessageIds?.includes(message.id),
-      ) ?? null
-    );
-  }, [message.commitHash, message.id, message.role, liveVersions]);
-
-  // Calculate version number (sequential: oldest = 1, newest = liveVersions.length)
-  const versionNumber = useMemo(() => {
-    if (messageVersion && liveVersions.length) {
-      return liveVersions.length - liveVersions.indexOf(messageVersion);
-    }
-    return null;
-  }, [messageVersion, liveVersions]);
+  // The version on the app's branch that holds this message's turn, found
+  // the same way Undo, Retry, and Restore find it.
+  const messageVersionIndex = useMemo(
+    () =>
+      message.role === "assistant"
+        ? findVersionIndexForMessage(liveVersions, {
+            id: message.id,
+            commitHash: message.commitHash,
+          })
+        : -1,
+    [message.commitHash, message.id, message.role, liveVersions],
+  );
+  const messageVersion =
+    messageVersionIndex >= 0 ? liveVersions[messageVersionIndex] : null;
+  // Sequential: oldest = 1, newest = liveVersions.length
+  const versionNumber =
+    messageVersionIndex >= 0 ? liveVersions.length - messageVersionIndex : null;
 
   // handle copy request id
   const [copiedRequestId, setCopiedRequestId] = useState(false);

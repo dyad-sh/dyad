@@ -3984,6 +3984,87 @@ describe("handleLocalAgentStream", () => {
       },
     );
 
+    it("keeps the workspace reminder on the history rebuilt after mid-turn compaction", async () => {
+      const { event } = createFakeEvent();
+      mockSettings = buildTestSettings({ enableDyadPro: true });
+      mockChatData = buildTestChat({
+        messages: [
+          { id: 3, role: "user", content: "current task" },
+          { id: 10, role: "assistant", content: "" }, // placeholder
+        ],
+      });
+      mockIsChatPendingCompaction
+        .mockResolvedValueOnce(false) // pre-turn check
+        .mockResolvedValueOnce(true) // mid-turn check
+        .mockResolvedValue(false);
+      mockCheckAndMarkForCompaction.mockResolvedValue(true);
+      mockPerformCompaction.mockImplementation(async () => ({
+        success: true,
+        summary: "mid-turn summary",
+        backupPath: ".dyad/chats/1/compaction-test.md",
+      }));
+
+      let secondStepPreparedMessages: any[] | undefined;
+      mockStreamTextImpl = (options) => ({
+        fullStream: (async function* () {
+          const firstStepMessages = [{ role: "user", content: "current task" }];
+          await options.prepareStep?.({
+            messages: firstStepMessages,
+            stepNumber: 0,
+            steps: [],
+            model: {},
+            experimental_context: undefined,
+          });
+          await options.onStepFinish?.({
+            usage: { totalTokens: 200_000 },
+            toolCalls: [{}],
+          });
+          const prepared = await options.prepareStep?.({
+            messages: firstStepMessages,
+            stepNumber: 1,
+            steps: [],
+            model: {},
+            experimental_context: undefined,
+          });
+          secondStepPreparedMessages = prepared?.messages;
+          yield { type: "text-delta", text: "done" };
+        })(),
+        response: Promise.resolve({ messages: [] }),
+        steps: Promise.resolve([]),
+      });
+
+      await handleLocalAgentStream(
+        event,
+        { chatId: 1, prompt: "test" },
+        new AbortController(),
+        {
+          placeholderMessageId: 10,
+          systemPrompt: "You are helpful",
+          dyadRequestId,
+          workspace: {
+            appId: 1,
+            chatId: 1,
+            kind: "original",
+            workspaceId: null,
+            appPath: "/mock/apps/test-app-path",
+            branch: null,
+            targetBranch: null,
+            writable: true,
+            runtimeAppId: 1,
+            coordinationKey: undefined,
+            promptNotes: ["WORKSPACE-NOTE: this chat works in a worktree."],
+            outcome: { completed: false, stepLimitReached: false },
+            settle: async () => {},
+          },
+        },
+      );
+
+      expect(mockPerformCompaction).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(secondStepPreparedMessages ?? [])).toContain(
+        "WORKSPACE-NOTE: this chat works in a worktree.",
+      );
+    });
+
     it("compacts before the next step when a tool error projects usage over the threshold", async () => {
       const { event } = createFakeEvent();
       mockSettings = buildTestSettings({ enableDyadPro: true });

@@ -76,6 +76,10 @@ vi.mock("@/hooks/useRunApp", () => ({
   },
 }));
 
+vi.mock("@/hooks/useVersionPreview", () => ({
+  useVersionPreviewOwnsCheckout: () => false,
+}));
+
 vi.mock("@/hooks/useAppRun", () => ({
   // Only the owner app (id 1) reports the configured phase, so reading a
   // workspace runtime's state instead would not pass as the owner's.
@@ -403,7 +407,7 @@ describe("PackageManagerWarningBanner", () => {
     expect(restartAppMock).toHaveBeenCalledTimes(1);
     expect(restartAppMock).toHaveBeenCalledWith({ appId: 1 });
     const successMessage =
-      "pnpm migration applied to the app. This chat's workspace picks it up with its next turn.";
+      "pnpm migration applied to the app. This chat's workspace gets it on its next turn if all its work is merged, otherwise when its work is merged.";
     screen.getByText(successMessage);
 
     // The explanation stays until the user closes it.
@@ -451,7 +455,7 @@ describe("PackageManagerWarningBanner", () => {
     // app's runtime is not started just because its folder was migrated.
     expect(restartAppMock).not.toHaveBeenCalled();
     screen.getByText(
-      "pnpm migration applied to the app. This chat's workspace picks it up with its next turn.",
+      "pnpm migration applied to the app. This chat's workspace gets it on its next turn if all its work is merged, otherwise when its work is merged.",
     );
   });
 

@@ -188,7 +188,7 @@ function PackageManagerWarningBannerContent({
   const displayMessage = isSuccess
     ? isPnpmMigrationWarning
       ? isWorkspaceWarning
-        ? "pnpm migration applied to the app. This chat's workspace picks it up with its next turn."
+        ? "pnpm migration applied to the app. This chat's workspace gets it on its next turn if all its work is merged, otherwise when its work is merged."
         : "pnpm migration applied. Restarting preview..."
       : "pnpm installed. Rebuilding preview..."
     : isError

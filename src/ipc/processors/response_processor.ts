@@ -192,6 +192,9 @@ export async function processFullResponseActions(
   }
 
   const appPath = workspaceAppPath ?? getDyadAppPath(chatWithApp.app.path);
+  // Edge-function deploys capture the worktree's files, not the app folder's.
+  const supabaseWorkspaceKey =
+    workspaceAppPath === undefined ? undefined : workspaceCoordinationKey;
   // Links an isolated workspace's commits to their chat and turn; the
   // workspace's work reaches the target branch as one squash.
   const withCommitTrailers = (subject: string) =>
@@ -558,6 +561,7 @@ export async function processFullResponseActions(
               supabaseProjectId: chatWithApp.app.supabaseProjectId!,
               functionName,
               appPath,
+              workspaceKey: supabaseWorkspaceKey,
               organizationSlug:
                 chatWithApp.app.supabaseOrganizationSlug ?? null,
             });
@@ -615,6 +619,7 @@ export async function processFullResponseActions(
                 supabaseProjectId: chatWithApp.app.supabaseProjectId!,
                 functionName,
                 appPath,
+                workspaceKey: supabaseWorkspaceKey,
                 organizationSlug:
                   chatWithApp.app.supabaseOrganizationSlug ?? null,
               });
@@ -719,6 +724,7 @@ export async function processFullResponseActions(
               supabaseProjectId: chatWithApp.app.supabaseProjectId!,
               functionName,
               appPath,
+              workspaceKey: supabaseWorkspaceKey,
               organizationSlug:
                 chatWithApp.app.supabaseOrganizationSlug ?? null,
             });
@@ -745,6 +751,7 @@ export async function processFullResponseActions(
           appId: chatWithApp.app.id,
           signal,
           appPath,
+          workspaceKey: supabaseWorkspaceKey,
           supabaseProjectId: chatWithApp.app.supabaseProjectId,
           supabaseOrganizationSlug:
             chatWithApp.app.supabaseOrganizationSlug ?? null,

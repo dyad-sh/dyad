@@ -47,6 +47,7 @@ import {
   readAppResource,
   type AppOperationContext,
 } from "@/ipc/services/app_operation_coordinator";
+import { runWorkspaceScopedOperation } from "@/ipc/services/workspace_coordination";
 import { getDyadAppPath } from "@/paths/paths";
 import {
   SUPABASE_LOGS_MAX_WINDOW_MS,
@@ -90,6 +91,17 @@ function deploymentSignal(signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
+/**
+ * The chat worktree a deployment captures its function files from, instead
+ * of the app's own folder.
+ */
+export interface SupabaseDeploymentSourceWorkspace {
+  /** `workspaceRuntimeId(workspaceId)`: the worktree's coordination key. */
+  coordinationKey: number;
+  /** The worktree's app folder. It never moves while the worktree exists. */
+  appPath: string;
+}
+
 /** Retain deployment ownership after callers release their snapshot preparation claims. */
 export async function withSupabaseFunctionDeployment<T>(
   target: {
@@ -103,13 +115,24 @@ export async function withSupabaseFunctionDeployment<T>(
      * ends and `SupabaseFunctionSyncDeferredError` is thrown instead.
      */
     sync: Omit<DeferredSupabaseFunctionSync, "supabaseProjectId">;
+    /**
+     * Set when the files come from a chat's isolated worktree. The callback
+     * then receives the worktree's folder, read-claimed on the worktree's
+     * key, while project ownership (`provider`, `supabase-functions`) stays
+     * on the app. Such a deployment is refused during a recording instead of
+     * deferred: the deferred sync reconciles from the app's folder, which
+     * does not have the chat's version yet.
+     */
+    sourceWorkspace?: SupabaseDeploymentSourceWorkspace;
   },
   operation: (context: AppOperationContext, appPath: string) => Promise<T>,
 ): Promise<T> {
   assertSupabaseFunctionDeploysSupported(target.supabaseProjectId);
+  const { sourceWorkspace } = target;
   // Same synchronous step as admission below, so a recording cannot start
   // between this check and the coordinator's own recording refusal.
   if (
+    !sourceWorkspace &&
     deferSupabaseFunctionSyncForRecording(target.appId, {
       ...target.sync,
       supabaseProjectId: target.supabaseProjectId,
@@ -117,49 +140,71 @@ export async function withSupabaseFunctionDeployment<T>(
   ) {
     throw new SupabaseFunctionSyncDeferredError();
   }
-  return appOperationCoordinator
-    .run(
-      {
-        appId: target.appId,
-        operation: target.operation ?? "deploy app Supabase functions",
-        resources: [
-          readAppResource("app-path"),
-          readAppResource("provider"),
-          readAppResource("repository"),
-          "supabase-functions",
-        ],
-        signal: target.signal,
-        allowCompatibleQueueBypass: true,
-        refuseWhenRecording: "deploy Supabase functions",
-      },
-      async (context) => {
-        const { db } = await import("@/db");
-        const { apps } = await import("@/db/schema");
-        const { eq } = await import("drizzle-orm");
-        const app = await db.query.apps.findFirst({
-          where: eq(apps.id, target.appId),
-        });
-        if (!app || app.supabaseProjectId !== target.supabaseProjectId) {
-          throw new DyadError(
-            "This app's Supabase project changed before deployment. Run the request again against the current project.",
-            DyadErrorKind.Precondition,
-          );
-        }
-        return operation(context, getDyadAppPath(app.path));
-      },
-    )
-    .catch((error: unknown) => {
-      // Aborted fetches, backoffs and throwIfAborted() raise DOMExceptions;
-      // report a user cancel as one rather than as a product exception.
-      if (target.signal?.aborted && !isDyadError(error)) {
-        throw new DyadError(
-          "Supabase function deployment was cancelled.",
-          DyadErrorKind.UserCancelled,
-          { cause: error },
-        );
-      }
-      throw error;
+  const name = target.operation ?? "deploy app Supabase functions";
+  const deploy = async (context: AppOperationContext) => {
+    const { db } = await import("@/db");
+    const { apps } = await import("@/db/schema");
+    const { eq } = await import("drizzle-orm");
+    const app = await db.query.apps.findFirst({
+      where: eq(apps.id, target.appId),
     });
+    if (!app || app.supabaseProjectId !== target.supabaseProjectId) {
+      throw new DyadError(
+        "This app's Supabase project changed before deployment. Run the request again against the current project.",
+        DyadErrorKind.Precondition,
+      );
+    }
+    return operation(
+      context,
+      sourceWorkspace?.appPath ?? getDyadAppPath(app.path),
+    );
+  };
+  const admitted = sourceWorkspace
+    ? runWorkspaceScopedOperation(
+        {
+          appId: target.appId,
+          workspaceKey: sourceWorkspace.coordinationKey,
+          operation: name,
+          appResources: [
+            readAppResource("app-path"),
+            readAppResource("provider"),
+            "supabase-functions",
+          ],
+          workspaceResources: [readAppResource("repository")],
+          signal: target.signal,
+          allowCompatibleQueueBypass: true,
+          refuseWhenRecording: "deploy this chat's Supabase function changes",
+        },
+        deploy,
+      )
+    : appOperationCoordinator.run(
+        {
+          appId: target.appId,
+          operation: name,
+          resources: [
+            readAppResource("app-path"),
+            readAppResource("provider"),
+            readAppResource("repository"),
+            "supabase-functions",
+          ],
+          signal: target.signal,
+          allowCompatibleQueueBypass: true,
+          refuseWhenRecording: "deploy Supabase functions",
+        },
+        deploy,
+      );
+  return admitted.catch((error: unknown) => {
+    // Aborted fetches, backoffs and throwIfAborted() raise DOMExceptions;
+    // report a user cancel as one rather than as a product exception.
+    if (target.signal?.aborted && !isDyadError(error)) {
+      throw new DyadError(
+        "Supabase function deployment was cancelled.",
+        DyadErrorKind.UserCancelled,
+        { cause: error },
+      );
+    }
+    throw error;
+  });
 }
 
 interface ZipFileEntry {
@@ -1529,6 +1574,7 @@ export async function deploySupabaseFunction({
   organizationSlug,
   snapshot,
   signal,
+  workspaceKey,
 }: {
   appId?: number;
   supabaseProjectId: string;
@@ -1538,6 +1584,11 @@ export async function deploySupabaseFunction({
   organizationSlug: string | null;
   snapshot?: SupabaseFunctionSnapshot;
   signal?: AbortSignal;
+  /**
+   * With `appId`: the coordination key of the isolated worktree `appPath`
+   * is. The function is captured from `appPath` instead of the app's folder.
+   */
+  workspaceKey?: number;
 }): Promise<DeployedFunctionResponse> {
   assertSupabaseFunctionDeploysSupported(supabaseProjectId);
   if (appId !== undefined) {
@@ -1547,6 +1598,10 @@ export async function deploySupabaseFunction({
         supabaseProjectId,
         signal,
         sync: { organizationSlug, functionNames: [functionName] },
+        sourceWorkspace:
+          workspaceKey === undefined
+            ? undefined
+            : { coordinationKey: workspaceKey, appPath },
       },
       async (context, currentAppPath) => {
         const captured =

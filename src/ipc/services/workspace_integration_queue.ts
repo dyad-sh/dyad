@@ -1255,9 +1255,20 @@ export class WorkspaceIntegrationQueue {
       })
     ) {
       // The target already has every file as the workspace has it (for
-      // example after undoing work that was never merged).
+      // example after undoing work that was never merged). The chat's own
+      // commits may still have deployed or deleted functions on the way
+      // (a `delete_file` that was then undone), so resync what they touched
+      // before the checkpoint moves past them.
+      const supabaseFunctions = await this.mergedSupabaseFunctionChanges(
+        workspace,
+        workspaceHead,
+        null,
+      );
       updateWorkspace(workspace.id, { lastIntegratedCommit: workspaceHead });
-      return { event: { type: "NOTHING_TO_INTEGRATE" } };
+      return {
+        event: { type: "NOTHING_TO_INTEGRATE" },
+        ...(supabaseFunctions ? { supabaseFunctions } : {}),
+      };
     }
     // Only the files that passed validation may land. A turn can commit
     // while an attempt is between steps (it yielded, or Dyad restarted while

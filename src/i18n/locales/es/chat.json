@@ -519,6 +519,8 @@
     "isolationEnabledToast": "El aislamiento con worktrees está activado. El siguiente mensaje de cada chat empieza en su propio espacio de trabajo.",
     "npmDiskBannerMessage": "Esta app instala las dependencias con npm, así que el worktree de cada chat tiene su propia copia completa de node_modules, y los worktrees se conservan después de fusionarse. Varios chats pueden ocupar mucho espacio en disco. Cambia a pnpm, que comparte una sola copia de cada paquete entre worktrees.",
     "npmDiskBannerAction": "Obtener pnpm",
+    "npmDiskBannerDismiss": "Descartar el aviso de espacio en disco de npm",
+    "npmDiskBannerLinkFailed": "No se pudieron abrir las instrucciones para instalar pnpm.",
     "deleteWorktree": "Eliminar worktree",
     "deleteWorktreeBusy": "Podrás eliminar este worktree cuando terminen el agente del chat y la fusión.",
     "deleteWorktreeTitle": "¿Eliminar el worktree de este chat?",

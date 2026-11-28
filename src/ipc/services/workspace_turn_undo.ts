@@ -27,6 +27,7 @@ import { chatWorkspaceService } from "./chat_workspace_service";
 import {
   getActiveWorkspaceForChat,
   getWorkspaceAppPath,
+  getWorkspaceForChat,
   isWorkspaceIntegrated,
 } from "./chat_workspace_store";
 import { publishWorkspaceChanged } from "./workspace_events";
@@ -87,6 +88,17 @@ export async function undoIsolatedChatTurns({
   await chatWorkspaceService.waitForRecovery();
   const workspace = getActiveWorkspaceForChat(chatId);
   if (!workspace) {
+    // The chat shows an unavailable worktree as its workspace, so say why
+    // nothing can be undone there and how to recover, rather than that it
+    // has none.
+    const unavailable = getWorkspaceForChat(chatId);
+    if (unavailable?.status === "unavailable") {
+      throw new DyadError(
+        unavailable.integrationDetail ??
+          "This chat's worktree is unavailable. Choose Delete worktree, then continue in this chat.",
+        DyadErrorKind.Precondition,
+      );
+    }
     throw new DyadError(
       "This chat doesn't have an isolated workspace",
       DyadErrorKind.NotFound,
@@ -158,36 +170,37 @@ export async function undoIsolatedChatTurns({
               }),
             );
           }
-          const undone = await db.query.messages.findMany({
-            columns: {
-              id: true,
-              sourceCommitHash: true,
-              commitHash: true,
-            },
-            where: and(
-              eq(messages.chatId, chatId),
-              eq(messages.role, "assistant"),
-              gt(messages.id, fromUserMessageId),
-            ),
-            orderBy: desc(messages.id),
-          });
-          for (const turn of undone) {
-            if (!turn.commitHash) continue;
-            const own = turn.sourceCommitHash
-              ? await listCommitsNotIn({
-                  path: appPath,
-                  from: turn.commitHash,
-                  exclude: turn.sourceCommitHash,
-                  firstParent: true,
-                  noMerges: true,
-                })
-              : [turn.commitHash];
-            for (const commit of own) {
-              if (!commits.includes(commit)) commits.push(commit);
-            }
-          }
           let undoCommit: string | null;
           try {
+            const undone = await db.query.messages.findMany({
+              columns: {
+                id: true,
+                sourceCommitHash: true,
+                commitHash: true,
+              },
+              where: and(
+                eq(messages.chatId, chatId),
+                eq(messages.role, "assistant"),
+                gt(messages.id, fromUserMessageId),
+              ),
+              orderBy: desc(messages.id),
+            });
+            for (const turn of undone) {
+              if (!turn.commitHash) continue;
+              const own = turn.sourceCommitHash
+                ? await listCommitsNotIn({
+                    path: appPath,
+                    from: turn.commitHash,
+                    exclude: turn.sourceCommitHash,
+                    firstParent: true,
+                    noMerges: true,
+                  })
+                : [turn.commitHash];
+              for (const commit of own) {
+                if (!commits.includes(commit)) commits.push(commit);
+              }
+            }
+            // On failure the revert leaves the files as they were before it.
             undoCommit = await revertCommitsAsOne({
               worktreePath: appPath,
               commits,
@@ -201,9 +214,20 @@ export async function undoIsolatedChatTurns({
               ].join("\n"),
             });
           } catch (error) {
-            // Nothing was undone: put the interrupted edits back as they were
-            // (uncommitted), so they never get merged as finished work.
-            await execGit(["reset", "--mixed", headBeforeUndo], appPath);
+            if (hasTurnLeftovers) {
+              // Nothing was undone: put the interrupted edits back as they
+              // were (uncommitted), so they never get merged as finished work.
+              const reset = await execGit(
+                ["reset", "--mixed", headBeforeUndo],
+                appPath,
+              );
+              if (reset.exitCode !== 0) {
+                throw new DyadError(
+                  `Undo failed, and Dyad couldn't turn the interrupted response's saved edits back into uncommitted changes, so they are still in the "[Interrupted] Saved partial changes" commit on this chat's worktree branch. Undo error: ${error instanceof Error ? error.message : String(error)}. Reset error: ${reset.stderr.trim()}`,
+                  DyadErrorKind.External,
+                );
+              }
+            }
             throw error;
           }
           db.transaction((tx) => {
@@ -240,10 +264,14 @@ export async function undoIsolatedChatTurns({
         },
       ).then(({ undoCommit, requestIntegration }) => {
         if (!integrateNow && undoCommit) {
+          // This pause outlasts a replacement turn that is cancelled, fails,
+          // or never starts, so its reason must not claim a turn is running:
+          // the next finished turn requests integration, and the paused
+          // status offers Retry merge.
           workspaceIntegrationQueue.dispatch(workspace.id, {
             type: "PAUSE_PENDING_WORK",
             reason:
-              "Waiting for the replacement turn before merging this undo.",
+              "The previous response was undone in this worktree. Dyad merges that with the next response that finishes in this chat, or retry the merge to merge it now.",
           });
         }
         if (requestIntegration) {

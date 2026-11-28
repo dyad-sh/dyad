@@ -4,7 +4,10 @@ import { remoteMachineHost } from "@/ipc/services/distributed_machine_actor_host
 import { deleteChatJournals } from "./chat_journal_cleanup";
 import { computeChatTurnPayloadHash } from "@/ipc/utils/chat_turn_intent_hash";
 import { chatStreamDefinition } from "@/chat_stream/definition";
-import { getIntentAcceptance } from "@/chat_stream/persistence";
+import {
+  awaitWorkspaceRepairIntent,
+  getIntentAcceptance,
+} from "@/chat_stream/persistence";
 import { canCancelChatStreamPhase } from "@/chat_stream/transition";
 import {
   chatStreamKey,
@@ -373,14 +376,21 @@ export async function dispatchWorkspaceRepairTurn(input: {
       workspaceId: input.workspaceId,
     },
   };
-  await dispatchChatIntentAndWait(
-    {
-      ...withoutHash,
-      payloadHash: computeChatTurnPayloadHash(withoutHash),
-    },
-    input.signal,
-    "completion",
-  );
+  // Only while Dyad waits for it: once the repair is released (the signal
+  // aborts), a turn still queued behind a paused queue can be removed.
+  const release = awaitWorkspaceRepairIntent(withoutHash.intentId);
+  try {
+    await dispatchChatIntentAndWait(
+      {
+        ...withoutHash,
+        payloadHash: computeChatTurnPayloadHash(withoutHash),
+      },
+      input.signal,
+      "completion",
+    );
+  } finally {
+    release();
+  }
 }
 
 export async function dispatchUserInputFollowUp(input: {

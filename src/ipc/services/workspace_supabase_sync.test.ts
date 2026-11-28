@@ -76,7 +76,6 @@ describe("resyncSupabaseFunctionsFromApp", () => {
 
     expect(mocks.reconcile).toHaveBeenCalledWith({
       appId: 4,
-      appPath: "/apps/demo",
       supabaseProjectId: "project-id",
       organizationSlug: "org",
       skipPruneEdgeFunctions: true,

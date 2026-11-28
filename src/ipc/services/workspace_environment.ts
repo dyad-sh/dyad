@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { promises as fsPromises } from "node:fs";
 import path from "node:path";
@@ -9,41 +10,36 @@ const logger = log.scope("workspace_environment");
 const ENVIRONMENT_PATHSPEC = ":(glob).env*";
 
 /**
- * Copies `source` over `destination` only while `destination` is a plain
- * file of its own, checked on the opened file itself so nothing swapped in
- * after an earlier check is written through: the open refuses a symlink
- * (`O_NOFOLLOW`; Windows has no such flag), and a hard link to some other
- * file (more than one link) is left alone. Returns whether it copied.
+ * Replaces `destination` with a copy of `source` without ever opening the
+ * destination: the content goes to a new temporary file (exclusive create,
+ * so it never follows anything already there) and is renamed over it.
+ * Renaming replaces the directory entry itself, so a symlink or a hard link
+ * swapped in after an earlier check is replaced, never written through, on
+ * every platform; and a failed write leaves the old file whole. The temporary
+ * file lives in the workspace's `.dyad/`, which Git ignores there, so one
+ * left behind by a crash is never committed by the chat.
  */
-async function copyIntoRegularFile(
+async function replaceWithCopy(
   source: string,
   destination: string,
   mode: number,
-): Promise<boolean> {
+): Promise<void> {
   const content = await fsPromises.readFile(source);
-  let handle: fsPromises.FileHandle;
+  const temporaryDirectory = path.join(path.dirname(destination), ".dyad");
+  await fsPromises.mkdir(temporaryDirectory, { recursive: true });
+  const temporary = path.join(
+    temporaryDirectory,
+    `env-sync-${process.pid}-${randomUUID()}.tmp`,
+  );
   try {
-    handle = await fsPromises.open(
-      destination,
-      fs.constants.O_WRONLY |
-        fs.constants.O_CREAT |
-        (fs.constants.O_NOFOLLOW ?? 0),
-      mode & 0o777,
-    );
+    await fsPromises.writeFile(temporary, content, {
+      flag: "wx",
+      mode: mode & 0o777,
+    });
+    await fsPromises.rename(temporary, destination);
   } catch (error) {
-    // ELOOP: a symlink is there.
-    if ((error as NodeJS.ErrnoException).code === "ELOOP") return false;
+    await fsPromises.rm(temporary, { force: true }).catch(() => {});
     throw error;
-  }
-  try {
-    const opened = await handle.stat();
-    if (!opened.isFile() || opened.nlink > 1) return false;
-    await handle.truncate(0);
-    // A fresh handle writes from the start of the file.
-    await handle.writeFile(content);
-    return true;
-  } finally {
-    await handle.close();
   }
 }
 
@@ -187,11 +183,7 @@ export async function syncEnvironmentFiles(
       if (destinationStat && destinationStat.mtimeMs >= sourceStat.mtimeMs) {
         continue;
       }
-      if (!(await copyIntoRegularFile(source, destination, sourceStat.mode))) {
-        logger.warn(
-          `Not copying ${entry.name} into the workspace: the workspace's entry there is not a plain file`,
-        );
-      }
+      await replaceWithCopy(source, destination, sourceStat.mode);
     } catch (error) {
       logger.warn(`Failed to copy ${entry.name} into the workspace`, error);
     }

@@ -5,6 +5,7 @@ import { SkippableBanner } from "@/components/chat/SkippableBanner";
 import { dismissedNpmWorktreeBannerAppIdsAtom } from "@/atoms/workspaceAtoms";
 import { useChatWorkspaceStatus } from "@/hooks/useChatWorkspace";
 import { ipc } from "@/ipc/types";
+import { showError } from "@/lib/toast";
 import { shouldShowNpmWorktreeBanner } from "./workspace_status";
 
 export const PNPM_INSTALL_URL = "https://pnpm.io/installation";
@@ -38,8 +39,11 @@ export function NpmWorktreeDiskBanner({
       data-testid="npm-worktree-disk-banner"
       message={t("workspace.npmDiskBannerMessage")}
       enableLabel={t("workspace.npmDiskBannerAction")}
+      dismissLabel={t("workspace.npmDiskBannerDismiss")}
       onEnable={() => {
-        void ipc.system.openExternalUrl(PNPM_INSTALL_URL);
+        void ipc.system.openExternalUrl(PNPM_INSTALL_URL).catch(() => {
+          showError(t("workspace.npmDiskBannerLinkFailed"));
+        });
       }}
       onSkip={() => {
         if (appId === null) return;

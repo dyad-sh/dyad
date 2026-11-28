@@ -6,8 +6,11 @@ import { ConcurrentChatBanner } from "./ConcurrentChatBanner";
 
 const state = vi.hoisted(() => ({
   overview: undefined as AppWorkspaceOverview | undefined,
-  // `null` while the settings query has not resolved, as `useSettings` returns.
+  // `null` while the settings query has no data (still loading, or the read
+  // failed), as `useSettings` returns.
   settings: null as { enableWorktreeIsolation?: boolean } | null,
+  settingsLoading: false,
+  settingsError: null as Error | null,
   update: vi.fn(),
   showSuccess: vi.fn(),
   showError: vi.fn(),
@@ -31,6 +34,8 @@ vi.mock("@/hooks/useChatWorkspace", () => ({
 vi.mock("@/hooks/useSettings", () => ({
   useSettings: () => ({
     settings: state.settings,
+    settingsLoading: state.settingsLoading,
+    error: state.settingsError,
     updateSettings: state.update,
   }),
 }));
@@ -61,6 +66,8 @@ describe("ConcurrentChatBanner", () => {
       workspaces: [],
     };
     state.settings = { enableWorktreeIsolation: false };
+    state.settingsLoading = false;
+    state.settingsError = null;
     state.update.mockReset();
     state.showSuccess.mockReset();
     state.showError.mockReset();
@@ -81,8 +88,22 @@ describe("ConcurrentChatBanner", () => {
     );
   });
 
+  it("stays hidden, offering nothing to enable, when the settings read fails", () => {
+    // The banner is an optional nudge: with the stored value unknown it
+    // cannot say whether isolation is already on. The Settings page switch
+    // reports the failure and offers a retry.
+    state.settings = null;
+    state.settingsLoading = false;
+    state.settingsError = new Error("settings file unreadable");
+    renderBanner();
+    expect(screen.queryByTestId("concurrent-chat-banner")).toBeNull();
+    expect(screen.queryByText("Enable")).toBeNull();
+    expect(state.update).not.toHaveBeenCalled();
+  });
+
   it("waits for settings before warning or offering to enable", () => {
     state.settings = null;
+    state.settingsLoading = true;
     const { rerender } = renderBanner();
     // Isolation may already be on; the stored value is not known yet.
     expect(screen.queryByTestId("concurrent-chat-banner")).toBeNull();

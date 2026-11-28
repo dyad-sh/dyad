@@ -100,6 +100,7 @@ export const writeFileTool: ToolDefinition<z.infer<typeof writeFileSchema>> = {
             supabaseProjectId: ctx.supabaseProjectId,
             functionName,
             appPath: ctx.appPath,
+            workspaceKey: ctx.workspaceCoordinationKey,
             organizationSlug: ctx.supabaseOrganizationSlug ?? null,
             signal: ctx.abortSignal,
           });

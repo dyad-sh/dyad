@@ -14,6 +14,13 @@ export interface DeferredSupabaseFunctionSync {
   functionNames?: readonly string[];
   sharedModulesChanged?: boolean;
   sharedModulePaths?: readonly string[];
+  /**
+   * Whether the sync may delete deployed functions the app's folder lacks
+   * beyond the named ones (subject to the user's keep-extra-functions
+   * setting). Defaults to true. False when other chats' worktrees may have
+   * deployed functions the folder does not have yet.
+   */
+  pruneDanglingFunctions?: boolean;
 }
 
 interface PendingSync {
@@ -23,6 +30,8 @@ interface PendingSync {
   functionNames: Set<string>;
   sharedModulesChanged: boolean;
   sharedModulePaths: Set<string>;
+  /** False once any deferred sync asked not to prune. */
+  pruneDanglingFunctions: boolean;
 }
 
 const pendingByApp = new Map<number, PendingSync>();
@@ -73,6 +82,7 @@ export function deferSupabaseFunctionSyncForRecording(
       functionNames: new Set(),
       sharedModulesChanged: false,
       sharedModulePaths: new Set(),
+      pruneDanglingFunctions: true,
     };
     pendingByApp.set(appId, pending);
     // `done` settles after the session releases its coordinator claims.
@@ -86,6 +96,11 @@ export function deferSupabaseFunctionSyncForRecording(
   if (sync.sharedModulesChanged) pending.sharedModulesChanged = true;
   for (const modulePath of sync.sharedModulePaths ?? []) {
     pending.sharedModulePaths.add(modulePath);
+  }
+  // A merged sync prunes only if every deferred caller allowed it: one that
+  // did not (a worktree resync) knows other chats may need those functions.
+  if (sync.pruneDanglingFunctions === false) {
+    pending.pruneDanglingFunctions = false;
   }
   logger.info(
     `Deferred Supabase function sync for app ${appId} until its recording ends`,
@@ -121,22 +136,21 @@ export async function flushDeferredSupabaseFunctionSync(
     const appPath = getDyadAppPath(app.path);
     const skipPruneEdgeFunctions =
       readSettings().skipPruneEdgeFunctions ?? false;
-    const target = {
-      appId,
-      appPath,
-      supabaseProjectId: pending.supabaseProjectId,
-      supabaseOrganizationSlug: pending.organizationSlug,
-      skipPruneEdgeFunctions,
-    };
     const errors = pending.allFunctions
-      ? await utils.deployAllSupabaseFunctions(target)
-      : await reconcileSupabaseFunctions({
+      ? await utils.deployAllSupabaseFunctions({
           appId,
           appPath,
           supabaseProjectId: pending.supabaseProjectId,
+          supabaseOrganizationSlug: pending.organizationSlug,
+          skipPruneEdgeFunctions:
+            skipPruneEdgeFunctions || !pending.pruneDanglingFunctions,
+        })
+      : await reconcileSupabaseFunctions({
+          appId,
+          supabaseProjectId: pending.supabaseProjectId,
           organizationSlug: pending.organizationSlug,
           skipPruneEdgeFunctions,
-          pruneDanglingFunctions: true,
+          pruneDanglingFunctions: pending.pruneDanglingFunctions,
           functionNames: [...pending.functionNames],
           sharedModulesChanged: pending.sharedModulesChanged,
           sharedModulePaths: [...pending.sharedModulePaths],

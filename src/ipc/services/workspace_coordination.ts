@@ -65,14 +65,13 @@ export function blockConflictingWorkspaceScopedOperations(
       { appId: workspaceKey, operation, resources: workspaceResources },
       reason,
     ),
-    ...(appResources.length > 0
-      ? [
-          appOperationCoordinator.blockConflictingOperations(
-            { appId, operation, resources: appResources },
-            reason,
-          ),
-        ]
-      : []),
+    // Always blocked on the app too, even with no app claims: an empty block
+    // conflicts with no ordinary operation, but app deletion refuses while
+    // any block exists, so it cannot remove the worktree before recovery.
+    appOperationCoordinator.blockConflictingOperations(
+      { appId, operation, resources: appResources },
+      reason,
+    ),
   ];
   return () => {
     for (const release of releases) release();

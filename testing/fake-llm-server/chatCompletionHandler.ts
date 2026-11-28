@@ -84,6 +84,16 @@ function isWorkspaceIntegrationRepairPrompt(content: string): boolean {
   );
 }
 
+/** Local-agent fixture that resolves a repair prompt's conflicts, if any. */
+export function workspaceIntegrationRepairFixture(
+  content: string,
+): string | null {
+  if (!isWorkspaceIntegrationRepairPrompt(content)) return null;
+  return content.includes("\n- ../../shared.txt\n")
+    ? "workspace-integration-repair-monorepo"
+    : "workspace-integration-repair";
+}
+
 function hasTool(req: Request, toolName: string): boolean {
   return (
     Array.isArray(req.body.tools) &&
@@ -304,11 +314,9 @@ export const createChatCompletionHandler =
         isWorkspaceIntegrationRepairPrompt(getTextContent(message)),
       );
       if (repairMessage) {
-        localAgentFixture = getTextContent(repairMessage).includes(
-          "\n- ../../shared.txt\n",
-        )
-          ? "workspace-integration-repair-monorepo"
-          : "workspace-integration-repair";
+        localAgentFixture = workspaceIntegrationRepairFixture(
+          getTextContent(repairMessage),
+        );
       }
     }
 

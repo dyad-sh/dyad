@@ -159,6 +159,13 @@ export interface TurnWorkspace {
   readonly outcome: {
     completed: boolean;
     stepLimitReached: boolean;
+    /**
+     * Work that can fail without being interrupted (a proposal approval
+     * whose actions could not be applied): when it does not complete,
+     * settlement leaves the workspace's merge state as it was instead of
+     * pausing it as an interrupted turn.
+     */
+    leaveIntegrationOnFailure?: boolean;
   };
   /** Runs the settlement hook once and releases the workspace. */
   settle(): Promise<void>;
@@ -246,10 +253,26 @@ async function unmergedSupabaseFunctionChanges(
 /**
  * Drops a worktree's ownership marker once its folder is gone. While the
  * folder survives, the marker is what lets the startup orphan sweep find
- * and remove it: only marked folders are ever deleted.
+ * and remove it: only marked folders are ever deleted. Only a definite
+ * "not there" counts as gone: a folder that cannot be inspected (permission
+ * denied, I/O error) may still exist, so its marker stays for the sweep.
  */
-async function removeMarkerIfFolderGone(worktreeRoot: string): Promise<void> {
-  if (fs.existsSync(worktreeRoot)) return;
+export async function removeMarkerIfFolderGone(
+  worktreeRoot: string,
+): Promise<void> {
+  try {
+    await fsPromises.lstat(worktreeRoot);
+    return;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") {
+      logger.warn(
+        `Kept the ownership marker of ${worktreeRoot}: its folder could not be inspected`,
+        error,
+      );
+      return;
+    }
+  }
   await fsPromises
     .rm(markerPath(worktreeRoot), { force: true })
     .catch(() => undefined);
@@ -487,8 +510,24 @@ async function mirrorWorkingPlanBack(
     .catch(() => null);
   if (content === null || content === baseline) return;
   const toDir = planDirForAppPath(toAppPath);
+  const destination = path.join(toDir, name);
+  // The app's copy changed after it was mirrored in (`write_plan` and
+  // `exit_plan` write there during the turn, and the plan can be edited
+  // from the app): it is newer than the one this turn started from, so
+  // copying the workspace's over it would silently drop that edit.
+  const current = await fsPromises
+    .readFile(destination, "utf8")
+    .catch(() => null);
+  if (current !== baseline) {
+    if (current !== content) {
+      logger.warn(
+        `Kept the app's copy of plan ${name}: it changed in the app's folder during the turn`,
+      );
+    }
+    return;
+  }
   await fsPromises.mkdir(toDir, { recursive: true });
-  await fsPromises.writeFile(path.join(toDir, name), content, "utf8");
+  await fsPromises.writeFile(destination, content, "utf8");
 }
 
 /** What a turn's settlement compares against to copy back only its own changes. */
@@ -1014,9 +1053,14 @@ class ChatWorkspaceService {
    * fast-forward). Callers own the workspace: a turn reservation or an
    * exclusive registry claim. The workspace stays integrated, so its new HEAD
    * becomes the integrated head.
+   *
+   * `repositoryClaimHeld`: the caller already runs inside a workspace-scoped
+   * operation holding the workspace's `repository` claim, so the merge must
+   * not take it again (one key's claims are never nested).
    */
   private async synchronizeWithTarget(
     workspace: ChatWorkspaceRow,
+    { repositoryClaimHeld = false }: { repositoryClaimHeld?: boolean } = {},
   ): Promise<
     | { kind: "unchanged" }
     | { kind: "updated"; changed: string[] }
@@ -1024,24 +1068,27 @@ class ChatWorkspaceService {
   > {
     const appPath = getWorkspaceAppPath(workspace);
     const before = await getCurrentCommitHash({ path: appPath });
+    const merge = () =>
+      mergeIntoWorkspace({
+        worktreePath: appPath,
+        ref: `refs/heads/${workspace.targetBranch}`,
+        allowFastForward: true,
+        message: `Synchronize ${workspace.branch} with ${workspace.targetBranch}\n\nDyad-Chat: ${workspace.chatId}\nDyad-Workspace: ${workspace.branch}`,
+      });
     let result: Awaited<ReturnType<typeof mergeIntoWorkspace>>;
     try {
-      result = await runWorkspaceScopedOperation(
-        {
-          appId: workspace.appId,
-          workspaceKey: workspaceRuntimeId(workspace.id),
-          operation: "synchronize chat workspace",
-          appResources: [],
-          workspaceResources: ["repository"],
-        },
-        () =>
-          mergeIntoWorkspace({
-            worktreePath: appPath,
-            ref: `refs/heads/${workspace.targetBranch}`,
-            allowFastForward: true,
-            message: `Synchronize ${workspace.branch} with ${workspace.targetBranch}\n\nDyad-Chat: ${workspace.chatId}\nDyad-Workspace: ${workspace.branch}`,
-          }),
-      );
+      result = repositoryClaimHeld
+        ? await merge()
+        : await runWorkspaceScopedOperation(
+            {
+              appId: workspace.appId,
+              workspaceKey: workspaceRuntimeId(workspace.id),
+              operation: "synchronize chat workspace",
+              appResources: [],
+              workspaceResources: ["repository"],
+            },
+            merge,
+          );
     } catch (error) {
       logger.warn(`Failed to synchronize workspace ${workspace.id}`, error);
       return { kind: "failed" };
@@ -1085,15 +1132,34 @@ class ChatWorkspaceService {
     );
     if (!release) return null;
     try {
+      // Admitted on its own (app-path read), so it stays outside the
+      // operation below rather than nesting a second claim on the app.
       await this.ensureLinked(workspace);
-      const appPath = getWorkspaceAppPath(workspace);
-      const health = await inspectRepositoryHealth({ path: appPath });
-      if (health.operationInProgress || !health.isClean) return null;
-      if (!(await isWorkspaceIntegrated(workspace))) return null;
-      const result = await this.synchronizeWithTarget(workspace);
-      return result.kind === "updated"
-        ? workspaceRuntimeId(workspace.id)
-        : null;
+      // Callers run this after their own app claims are released, so the
+      // whole check-then-merge is admitted on the app id too: app deletion
+      // refuses new syncs and drains a running one before removing the
+      // worktree, instead of deleting the folder between its Git commands.
+      return await runWorkspaceScopedOperation(
+        {
+          appId: workspace.appId,
+          workspaceKey: workspaceRuntimeId(workspace.id),
+          operation: "synchronize idle chat workspace",
+          appResources: [],
+          workspaceResources: ["repository"],
+        },
+        async () => {
+          const appPath = getWorkspaceAppPath(workspace);
+          const health = await inspectRepositoryHealth({ path: appPath });
+          if (health.operationInProgress || !health.isClean) return null;
+          if (!(await isWorkspaceIntegrated(workspace))) return null;
+          const result = await this.synchronizeWithTarget(workspace, {
+            repositoryClaimHeld: true,
+          });
+          return result.kind === "updated"
+            ? workspaceRuntimeId(workspace.id)
+            : null;
+        },
+      );
     } catch (error) {
       logger.warn(`Failed to update workspace ${workspace.id}`, error);
       return null;
@@ -1245,6 +1311,7 @@ class ChatWorkspaceService {
       // failed turn waits for the next one.
       if (!outcome.completed) {
         if (
+          !outcome.leaveIntegrationOnFailure &&
           (workspace.integrationStatus === "idle" ||
             workspace.integrationStatus === "queued" ||
             workspace.integrationStatus === "merged") &&
@@ -1554,11 +1621,14 @@ class ChatWorkspaceService {
     workspace: ChatWorkspaceRow,
   ): Promise<void> {
     // Work reaches the target as a squash, so Git never sees the branch as
-    // merged; delete it only when its HEAD is the integrated one.
+    // merged; delete it only when its HEAD is the integrated one. Decided
+    // from the folder, not the status: a removal resumed after a restart
+    // ("removing") or retried after a partial one ("unavailable") still has
+    // a trustworthy HEAD while the checkout links back to this repository
+    // on its branch (HEAD and the index live in the repository's Git dir).
     const current = getWorkspaceById(workspace.id) ?? workspace;
     const original = await getOriginalAppPath(current.appId);
     const verified =
-      current.status === "active" &&
       original !== null &&
       isLinkedWorktreeOf(current.path, original) &&
       (await gitCurrentBranch({ path: current.path }).catch(() => null)) ===

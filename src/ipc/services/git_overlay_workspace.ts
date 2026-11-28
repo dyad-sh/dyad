@@ -1540,8 +1540,13 @@ export function isGitOverlayWorkspaceActive(worktreePath: string): boolean {
  * than Git here. Its retries restart from whatever is left, so they cover a
  * handle that briefly outlives a killed process, or a scanner passing through,
  * at the cost of the wait alone. The delays grow linearly, about 4s in total.
+ *
+ * Chat workspaces (`removeLinkedWorktree`) delete their folders through here
+ * too, after checking the folder is theirs to delete.
  */
-async function removeWorkspaceDirectory(directoryPath: string): Promise<void> {
+export async function removeWorkspaceDirectory(
+  directoryPath: string,
+): Promise<void> {
   await fs.rm(directoryPath, {
     recursive: true,
     force: true,
@@ -1565,8 +1570,9 @@ async function removeWorkspaceDirectory(directoryPath: string): Promise<void> {
  *
  * `--force` twice because a single one refuses a locked entry, and `worktree add`
  * holds that lock while it initializes, so a Stop during setup leaves one behind.
+ * Callers that must respect a user's lock check it before deleting the folder.
  */
-async function withdrawWorktreeRegistration(
+export async function withdrawWorktreeRegistration(
   repoPath: string,
   worktreePath: string,
 ): Promise<void> {

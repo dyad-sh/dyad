@@ -191,6 +191,37 @@ describe("syncEnvironmentFiles", () => {
     },
   );
 
+  it("keeps the worktree's file whole when writing the copy fails", async () => {
+    await write(path.join(app, ".env.local"), "KEY=new\n", 0);
+    const destination = path.join(worktree, ".env.local");
+    await write(destination, "KEY=old\n", 60);
+    const before = await fs.promises.stat(destination);
+    const writeFile = fs.promises.writeFile;
+    const spy = vi
+      .spyOn(fs.promises, "writeFile")
+      .mockImplementation(async (file, data, options) => {
+        if (String(file).includes("env-sync-")) {
+          // A partial write, then the failure.
+          await writeFile(file, "KEY=n", options);
+          throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+        }
+        return writeFile(file, data, options);
+      });
+    try {
+      await syncEnvironmentFiles(app, worktree);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(await fs.promises.readFile(destination, "utf8")).toBe("KEY=old\n");
+    // Still older than the app's copy, so the next sync retries it.
+    expect((await fs.promises.stat(destination)).mtimeMs).toBe(before.mtimeMs);
+    expect(await fs.promises.readdir(path.join(worktree, ".dyad"))).toEqual([]);
+
+    await syncEnvironmentFiles(app, worktree);
+    expect(await fs.promises.readFile(destination, "utf8")).toBe("KEY=new\n");
+  });
+
   it("never writes through a hard link to another file", async () => {
     const outside = path.join(root, "outside.txt");
     await write(outside, "OUTSIDE\n", 60);

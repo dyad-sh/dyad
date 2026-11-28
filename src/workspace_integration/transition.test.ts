@@ -269,6 +269,89 @@ describe("workspace integration transitions", () => {
     }
   });
 
+  it("pauses pending work only before an attempt starts", () => {
+    for (const phase of INTEGRATION_PHASES) {
+      const result = transitionIntegration(stateIn(phase), {
+        type: "PAUSE_PENDING_WORK",
+        reason: "Unfinished work",
+      });
+      if (phase === "idle" || phase === "merged" || phase === "queued") {
+        expect(result).toMatchObject({
+          kind: "applied",
+          state: { phase: "paused", detail: "Unfinished work" },
+          commands: [],
+        });
+      } else {
+        expect(result).toMatchObject({
+          kind: "ignored",
+          reason: "invalid-in-current-state",
+        });
+      }
+    }
+  });
+
+  it("marks identical trees merged only from merging or integrating", () => {
+    for (const phase of INTEGRATION_PHASES) {
+      const result = transitionIntegration(
+        stateIn(phase, { repairAttempts: 1, detail: "earlier" }),
+        { type: "NOTHING_TO_INTEGRATE" },
+      );
+      if (phase === "merging" || phase === "integrating") {
+        expect(result).toMatchObject({
+          kind: "applied",
+          state: {
+            phase: "merged",
+            detail: null,
+            targetCommit: null,
+            repairAttempts: 0,
+          },
+          commands: [],
+        });
+      } else {
+        expect(result).toMatchObject({
+          kind: "ignored",
+          reason: "stale-operation",
+        });
+      }
+    }
+  });
+
+  it("fails only an attempt in progress", () => {
+    const active = new Set([
+      "queued",
+      "merging",
+      "resolving-conflicts",
+      "validating",
+      "integrating",
+    ]);
+    for (const phase of INTEGRATION_PHASES) {
+      const result = transitionIntegration(stateIn(phase), {
+        type: "FAILED",
+        reason: "boom",
+      });
+      if (active.has(phase)) {
+        expect(result).toMatchObject({
+          kind: "applied",
+          state: { phase: "failed", detail: "boom" },
+          commands: [],
+        });
+      } else {
+        expect(result).toMatchObject({
+          kind: "ignored",
+          reason: "invalid-in-current-state",
+        });
+      }
+    }
+  });
+
+  it("never integrates a validation without a captured target", () => {
+    expect(
+      transitionIntegration(stateIn("validating", { targetCommit: null }), {
+        type: "VALIDATION_PASSED",
+      }),
+    ).toMatchObject({ kind: "ignored", reason: "stale-operation" });
+  });
+
   it("reaches only the declared phases", () => {
     const graph = exploreReachableStates({
       initialState: IDLE_INTEGRATION_STATE,

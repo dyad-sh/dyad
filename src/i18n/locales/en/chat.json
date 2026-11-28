@@ -521,6 +521,8 @@
     "isolationEnabledToast": "Worktree isolation is on. Each chat's next message starts in its own workspace.",
     "npmDiskBannerMessage": "This app installs dependencies with npm, so every chat's worktree gets its own full copy of node_modules, and worktrees are kept after merging. Several chats can take up a lot of disk space. Switch to pnpm, which shares one copy of each package between worktrees.",
     "npmDiskBannerAction": "Get pnpm",
+    "npmDiskBannerDismiss": "Dismiss npm disk space notice",
+    "npmDiskBannerLinkFailed": "Couldn't open the pnpm installation instructions.",
     "deleteWorktree": "Delete worktree",
     "deleteWorktreeBusy": "You can delete this worktree once the chat's agent and merge finish.",
     "deleteWorktreeTitle": "Delete this chat's worktree?",

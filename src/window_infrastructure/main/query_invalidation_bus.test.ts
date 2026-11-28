@@ -77,12 +77,17 @@ describe("QueryInvalidationBus", () => {
       { family: "test-specs", appId: 2 },
     ]);
 
-    expect(
-      bus.synchronize(bus.currentEpoch() - 1).invalidations[0].scopes,
-    ).toEqual([
-      { family: "test-specs", appId: 1 },
-      { family: "test-specs", appId: 2 },
-    ]);
+    // Scopes are a set keyed by `queryInvalidationScopeKey`: order is not
+    // part of the contract.
+    const scopes = bus.synchronize(bus.currentEpoch() - 1).invalidations[0]
+      .scopes;
+    expect(scopes).toHaveLength(2);
+    expect(scopes).toEqual(
+      expect.arrayContaining([
+        { family: "test-specs", appId: 1 },
+        { family: "test-specs", appId: 2 },
+      ]),
+    );
 
     expect(bus.synchronize(0).recoveryScopes).toEqual([
       { family: "apps" },

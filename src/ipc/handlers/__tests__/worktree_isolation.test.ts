@@ -60,7 +60,11 @@ import {
 } from "@/db/schema";
 import { undoIsolatedChatTurns } from "@/ipc/services/workspace_turn_undo";
 import { chatWorkspaceRegistry } from "@/ipc/services/chat_workspace_registry";
-import { chatWorkspaceService } from "@/ipc/services/chat_workspace_service";
+import { appOperationCoordinator } from "@/ipc/services/app_operation_coordinator";
+import {
+  chatWorkspaceService,
+  removeMarkerIfFolderGone,
+} from "@/ipc/services/chat_workspace_service";
 import {
   getWorkspaceAppPath,
   getWorkspaceForChat,
@@ -486,6 +490,21 @@ describe("worktree isolation (integration)", () => {
       fs.existsSync(path.join(workspacePath, "src/template-marker.ts")),
     ).toBe(false);
     fs.rmSync(path.join(workspacePath, "notes.txt"));
+
+    // The sync runs after the template's app claims are released, so it is
+    // admitted on the app itself: a deletion in progress refuses it before
+    // it touches the worktree.
+    const deletion = appOperationCoordinator.beginAppDeletion(harness.appId);
+    try {
+      expect(await chatWorkspaceService.synchronizeIdleWorkspace(chatId)).toBe(
+        null,
+      );
+    } finally {
+      deletion.release();
+    }
+    expect(
+      fs.existsSync(path.join(workspacePath, "src/template-marker.ts")),
+    ).toBe(false);
 
     // The returned runtime is what the blueprint card restarts.
     expect(await chatWorkspaceService.synchronizeIdleWorkspace(chatId)).toBe(
@@ -1259,6 +1278,64 @@ describe("worktree isolation (integration)", () => {
       await turn.settle();
     }
   }, 60_000);
+  it("leaves the merge state alone when an approval fails", async () => {
+    await waitForQuietApp();
+    const workspace = getWorkspaceForChat(buildChatId)!;
+    const workspacePath = getWorkspaceAppPath(workspace);
+    const head = git(["rev-parse", "HEAD"], workspacePath);
+    const phase = workspace.integrationStatus;
+    // Settles a writable reservation that left an unmerged commit behind
+    // without completing, then puts the worktree back.
+    const settleIncomplete = async (failedApproval: boolean) => {
+      const handle = await chatWorkspaceService.prepareTurnWorkspace({
+        appId: harness.appId,
+        chatId: buildChatId,
+        originalAppPath: harness.appDir,
+        writable: true,
+        allowIsolation: true,
+        synchronize: false,
+        signal: new AbortController().signal,
+      });
+      try {
+        if (failedApproval) handle.outcome.leaveIntegrationOnFailure = true;
+        fs.writeFileSync(path.join(workspacePath, "src/partial.ts"), "x\n");
+        git(["add", "-A"], workspacePath);
+        git(
+          [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "Partial",
+          ],
+          workspacePath,
+        );
+      } finally {
+        await handle.settle();
+      }
+      const settled = getWorkspaceForChat(buildChatId)!;
+      git(["reset", "-q", "--hard", head], workspacePath);
+      return settled;
+    };
+    try {
+      expect(await settleIncomplete(true)).toMatchObject({
+        integrationStatus: phase,
+      });
+      // The same leftovers from an interrupted turn wait for the next one.
+      expect(await settleIncomplete(false)).toMatchObject({
+        integrationStatus: "paused",
+        integrationDetail: expect.stringContaining("interrupted"),
+      });
+    } finally {
+      harness.db
+        .update(chatWorkspaces)
+        .set({ integrationStatus: phase, integrationDetail: null })
+        .where(eq(chatWorkspaces.id, workspace.id))
+        .run();
+    }
+  }, 60_000);
   it("refuses to approve into a merge that started while approval waited", async () => {
     await waitForQuietApp();
     const workspacePath = getWorkspaceAppPath(
@@ -1405,6 +1482,17 @@ describe("worktree isolation (integration)", () => {
     expect(fs.readFileSync(originalPlan, "utf8")).toBe(
       "- [x] step one\n- [ ] step two\n",
     );
+
+    // Nor does a turn that changed its copy after the app's copy changed
+    // too (`write_plan` writes the app's copy during the turn).
+    turn = await prepare();
+    try {
+      fs.writeFileSync(workspacePlan, "- [x] step one\n- [x] step two\n");
+      fs.writeFileSync(originalPlan, "# Rewritten plan\n");
+    } finally {
+      await turn.settle();
+    }
+    expect(fs.readFileSync(originalPlan, "utf8")).toBe("# Rewritten plan\n");
   }, 60_000);
 
   it("creates and integrates a held workspace checkpoint after another writer lands", async () => {
@@ -2131,6 +2219,166 @@ describe("worktree isolation (integration)", () => {
     }
   }, 60_000);
 
+  it("resyncs a function a chat deleted and restored before anything merged", async () => {
+    await waitForQuietApp();
+    commitInApp(
+      { "supabase/functions/keep/index.ts": "export {};\n" },
+      "Add the keep function",
+    );
+    const setSupabaseProject = (supabaseProjectId: string | null) =>
+      harness.db
+        .update(apps)
+        .set({ supabaseProjectId })
+        .where(eq(apps.id, harness.appId))
+        .run();
+    const resync = vi
+      .spyOn(workspaceSupabaseSync, "resyncSupabaseFunctionsFromApp")
+      .mockImplementation(() => undefined);
+    setSupabaseProject("test-project");
+    const commit = (cwd: string, message: string) => {
+      git(["add", "-A"], cwd);
+      git(
+        [
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com",
+          "commit",
+          "-m",
+          message,
+        ],
+        cwd,
+      );
+    };
+    try {
+      const chatId = await createChat();
+      const turn = await chatWorkspaceService.prepareTurnWorkspace({
+        appId: harness.appId,
+        chatId,
+        originalAppPath: harness.appDir,
+        writable: true,
+        allowIsolation: true,
+        signal: new AbortController().signal,
+      });
+      try {
+        // `delete_file` removed the deployed function right away; a later
+        // commit (an Undo) put the file back, so the tree matches the target.
+        const fn = path.join(turn.appPath, "supabase/functions/keep/index.ts");
+        fs.rmSync(fn);
+        commit(turn.appPath, "Delete the keep function");
+        fs.mkdirSync(path.dirname(fn), { recursive: true });
+        fs.writeFileSync(fn, "export {};\n");
+        commit(turn.appPath, "Restore the keep function");
+        turn.outcome.completed = true;
+      } finally {
+        await turn.settle();
+      }
+      await vi.waitFor(
+        () =>
+          expect(resync).toHaveBeenCalledWith({
+            appId: harness.appId,
+            changes: { functionNames: ["keep"], sharedModulePaths: [] },
+            reason: "merged",
+          }),
+        { timeout: 30_000, interval: 50 },
+      );
+      const workspace = getWorkspaceForChat(chatId)!;
+      expect(workspace.lastIntegratedCommit).toBe(
+        git(["rev-parse", "HEAD"], workspace.path),
+      );
+      await discardWorkspace(chatId);
+    } finally {
+      resync.mockRestore();
+      setSupabaseProject(null);
+    }
+  }, 60_000);
+
+  it("keeps a worktree's ownership marker while its folder cannot be inspected", async () => {
+    const folder = path.join(
+      path.dirname(harness.appDir),
+      `marker-probe-${Date.now()}`,
+    );
+    const marker = `${folder}.owner.json`;
+    fs.writeFileSync(marker, "{}");
+    const denied = Object.assign(new Error("EACCES: permission denied"), {
+      code: "EACCES",
+    });
+    const lstat = vi.spyOn(fs.promises, "lstat").mockRejectedValueOnce(denied);
+    try {
+      await removeMarkerIfFolderGone(folder);
+    } finally {
+      lstat.mockRestore();
+    }
+    expect(fs.existsSync(marker)).toBe(true);
+    // A folder that is definitely gone drops it.
+    await removeMarkerIfFolderGone(folder);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("finishes a resumed or retried removal like a first one", async () => {
+    await waitForQuietApp();
+    const setStatus = (chatId: number, status: "removing" | "unavailable") =>
+      harness.db
+        .update(chatWorkspaces)
+        .set({ status })
+        .where(eq(chatWorkspaces.chatId, chatId))
+        .run();
+    const hasBranch = (branch: string) =>
+      git(["for-each-ref", "--format=%(refname)", `refs/heads/${branch}`]) !==
+      "";
+
+    // A removal interrupted by a restart still deletes a merged branch.
+    const resumedChatId = await createChat();
+    await landTurn(resumedChatId, { "resumed.txt": "merged\n" });
+    await waitForMerged(resumedChatId);
+    const resumed = getWorkspaceForChat(resumedChatId)!;
+    setStatus(resumedChatId, "removing");
+    await chatWorkspaceService.recover();
+    expect(getWorkspaceForChat(resumedChatId)).toBeUndefined();
+    expect(fs.existsSync(resumed.path)).toBe(false);
+    expect(hasBranch(resumed.branch)).toBe(false);
+
+    // Retrying a removal that failed part way still resyncs the functions
+    // the worktree's unmerged edits deployed.
+    const resync = vi
+      .spyOn(workspaceSupabaseSync, "resyncSupabaseFunctionsFromApp")
+      .mockImplementation(() => undefined);
+    harness.db
+      .update(apps)
+      .set({ supabaseProjectId: "test-project" })
+      .where(eq(apps.id, harness.appId))
+      .run();
+    try {
+      const retriedChatId = await createChat();
+      await landTurn(retriedChatId, { "retried.txt": "merged\n" });
+      await waitForMerged(retriedChatId);
+      const retried = getWorkspaceForChat(retriedChatId)!;
+      const edit = path.join(
+        getWorkspaceAppPath(retried),
+        "supabase/functions/retried/index.ts",
+      );
+      fs.mkdirSync(path.dirname(edit), { recursive: true });
+      fs.writeFileSync(edit, "export {};\n");
+      setStatus(retriedChatId, "unavailable");
+      resync.mockClear();
+      await chatWorkspaceService.deleteChatWorkspace(retriedChatId);
+      expect(getWorkspaceForChat(retriedChatId)).toBeUndefined();
+      expect(hasBranch(retried.branch)).toBe(false);
+      expect(resync).toHaveBeenCalledWith({
+        appId: harness.appId,
+        changes: { functionNames: ["retried"], sharedModulePaths: [] },
+        reason: "worktree-deleted",
+      });
+    } finally {
+      resync.mockRestore();
+      harness.db
+        .update(apps)
+        .set({ supabaseProjectId: null })
+        .where(eq(apps.id, harness.appId))
+        .run();
+    }
+  }, 60_000);
+
   it("refreshes a cached test list after a worktree spec reaches the main folder", async () => {
     await waitForQuietApp();
     const chatId = await createChat();
@@ -2273,6 +2521,11 @@ describe("worktree isolation (integration)", () => {
       canRetry: false,
     });
     await expect(prepareWritable(chatId)).rejects.toThrow(/Delete worktree/);
+    // Undo and Retry point at the same recovery instead of saying the chat
+    // has no worktree.
+    await expect(
+      undoIsolatedChatTurns({ chatId, fromUserMessageId: 1 }),
+    ).rejects.toThrow(/Delete worktree/);
     expect(fs.readFileSync(note, "utf8")).toBe("uncommitted notes");
     await chatWorkspaceService.deleteChatWorkspace(chatId);
     expect(getWorkspaceForChat(chatId)).toBeUndefined();

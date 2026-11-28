@@ -80,11 +80,14 @@ export function queryKeysForInvalidationScope(
           : queryKeys.workspaces.byApp({ appId: scope.appId }),
       ];
     case "test-specs":
-      return [
-        scope.appId === undefined
-          ? queryKeys.tests.lists
-          : queryKeys.tests.list({ appId: scope.appId }),
-      ];
+      // The spec list and the legacy `tests/` detection both read spec
+      // files, which a merge can add, move, or remove.
+      return scope.appId === undefined
+        ? [queryKeys.tests.lists, queryKeys.tests.legacyAll]
+        : [
+            queryKeys.tests.list({ appId: scope.appId }),
+            queryKeys.tests.legacy({ appId: scope.appId }),
+          ];
     case "chat":
       return [queryKeys.chats.detail({ chatId: scope.chatId })];
     case "provider-status":

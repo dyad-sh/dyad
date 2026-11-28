@@ -214,4 +214,21 @@ describe("ensureDyadGitignored in a Git repository", () => {
       await fs.promises.rm(linked, { recursive: true, force: true });
     }
   });
+
+  it("falls back to .gitignore when the repository's exclude file can't be read", async () => {
+    readSettings.mockReturnValue({ enableWorktreeIsolation: true });
+    // Reading a directory fails with EISDIR, not ENOENT.
+    await fs.promises.rm(path.join(appPath, ".git", "info", "exclude"), {
+      force: true,
+    });
+    await fs.promises.mkdir(path.join(appPath, ".git", "info", "exclude"), {
+      recursive: true,
+    });
+
+    await ensureDyadGitignored(appPath);
+
+    expect(
+      await fs.promises.readFile(path.join(appPath, ".gitignore"), "utf8"),
+    ).toBe("dist\n.dyad/\n");
+  });
 });

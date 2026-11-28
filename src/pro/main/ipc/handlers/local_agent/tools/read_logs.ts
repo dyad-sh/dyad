@@ -177,15 +177,27 @@ ${escapeXmlContent(summary)}
 
     // An isolated workspace runs its own preview, so its logs live under the
     // workspace's runtime id rather than the app id.
-    const appId =
+    const runtimeId =
       ctx.runtimeAppId !== undefined && ctx.appId === chat.app.id
         ? ctx.runtimeAppId
         : chat.app.id;
     const inWindow = (log: ConsoleEntry) =>
       log.timestamp >= window.start && log.timestamp <= window.end;
 
-    // Local logs from the central log store (no UI coupling)
-    const localLogs = getLogs(appId).filter(inWindow);
+    // Local logs from the central log store (no UI coupling). Edge functions
+    // run in the app's one shared Supabase project, so their logs are stored
+    // under the app id even for an isolated chat; the app's other entries
+    // belong to its main-folder preview, not this chat's.
+    const localLogs = (
+      runtimeId === chat.app.id
+        ? getLogs(runtimeId)
+        : [
+            ...getLogs(runtimeId),
+            ...getLogs(chat.app.id).filter(
+              (log) => log.type === "edge-function",
+            ),
+          ]
+    ).filter(inWindow);
 
     // Supabase Edge Function logs, fetched on demand for the linked project.
     // Apps without a Supabase project keep local logs only.

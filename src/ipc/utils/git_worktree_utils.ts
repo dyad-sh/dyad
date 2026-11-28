@@ -4,6 +4,10 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import log from "electron-log";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
+import {
+  removeWorkspaceDirectory,
+  withdrawWorktreeRegistration,
+} from "@/ipc/services/git_overlay_workspace";
 import { normalizePath } from "../../../shared/normalizePath";
 import {
   findCheckoutRootSync,
@@ -168,9 +172,15 @@ export async function checkoutBranchWorktree({
 }
 
 /**
- * Unregisters and deletes a linked worktree. When Git cannot remove it, the
- * folder is deleted by hand only if Git no longer has it registered (see
- * {@link canDeleteAfterFailedWorktreeRemove}); otherwise this throws.
+ * Deletes a linked worktree and withdraws its registration.
+ *
+ * The folder is deleted with `fs.rm`, never by `git worktree remove` on the
+ * populated tree: Git for Windows deletes through the junctions an install
+ * creates, erasing an npm `file:` or pnpm `link:` dependency's real files
+ * (rules/windows-spawn.md). So this first decides from the folder whether it
+ * is ours to delete ({@link whyWorktreeFolderIsKept}), then removes only this
+ * worktree's registration, which Git does without touching any file once the
+ * folder is gone.
  */
 export async function removeLinkedWorktree({
   repositoryPath,
@@ -179,59 +189,79 @@ export async function removeLinkedWorktree({
   repositoryPath: string;
   worktreePath: string;
 }): Promise<void> {
-  const result = await execGit(
-    ["worktree", "remove", "--force", worktreePath],
-    repositoryPath,
-  );
-  if (result.exitCode === 0) return;
-  if (!canDeleteAfterFailedWorktreeRemove(worktreePath)) {
+  const keptBecause = whyWorktreeFolderIsKept(repositoryPath, worktreePath);
+  if (keptBecause) {
     throw new DyadError(
-      `Could not remove the worktree at ${worktreePath}: ${describeFailure(result)}`,
+      `Could not remove the worktree at ${worktreePath}: ${keptBecause}`,
       DyadErrorKind.Conflict,
     );
   }
-  logger.warn(
-    `git worktree remove failed for ${worktreePath}; deleting the unregistered folder`,
-    describeFailure(result),
-  );
-  await fsPromises.rm(worktreePath, {
-    recursive: true,
-    force: true,
-    maxRetries: 3,
-    retryDelay: 100,
-  });
-  await pruneGitWorktrees(repositoryPath);
+  await removeWorkspaceDirectory(worktreePath);
+  await withdrawWorktreeRegistration(repositoryPath, worktreePath);
 }
 
 /**
- * Whether a folder `git worktree remove` refused may be deleted by hand:
- * it is already gone, or Git no longer has it registered (it was
- * unregistered, or Git dropped the registration after deleting part of it,
- * as on Windows when a file is still open). A folder with a `.git`
- * directory is a repository of its own, and a worktree whose Git directory
- * still exists is one Git refused on purpose (locked, or failing its
- * validation, such as a `.git` that no longer points back): neither is
- * deleted. Git's messages are localized, so this looks at the folder.
+ * How an entry the deletion depends on looks: only a definite "not there"
+ * counts as missing. Any other failure (permissions, I/O) leaves it unknown,
+ * which never allows a deletion.
  */
-function canDeleteAfterFailedWorktreeRemove(worktreePath: string): boolean {
-  if (!fs.existsSync(worktreePath)) return true;
-  let dotGit: fs.Stats;
+function lstatOrMissing(entryPath: string): fs.Stats | "missing" | "unknown" {
   try {
-    dotGit = fs.lstatSync(path.join(worktreePath, ".git"));
-  } catch {
-    return true;
+    return fs.lstatSync(entryPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "unknown";
   }
-  if (!dotGit.isFile()) return false;
-  return !fs.existsSync(resolveGitDirSync(worktreePath));
 }
 
-/** Verify both directions of a linked checkout before using its index or HEAD. */
-export function isLinkedWorktreeOf(
+/**
+ * Why a worktree folder must be left in place, or null when it may be
+ * deleted: it is already gone, it is an unlocked worktree Git has registered
+ * with this repository, or Git no longer has it registered (it was
+ * unregistered, or Git dropped the registration after deleting part of it,
+ * as on Windows when a file is still open). Everything else is kept: a folder
+ * with a `.git` directory is a repository of its own, and a locked worktree or
+ * one failing Git's validation (a `.git` that no longer points back, or one of
+ * another repository) is one Git itself would refuse. Git's messages are
+ * localized, so this looks at the folder.
+ */
+function whyWorktreeFolderIsKept(
+  repositoryPath: string,
   worktreePath: string,
-  originalAppPath: string,
+): string | null {
+  const dotGitPath = path.join(worktreePath, ".git");
+  const dotGit = lstatOrMissing(dotGitPath);
+  if (dotGit === "missing") return null;
+  if (dotGit === "unknown") return "its .git could not be inspected";
+  if (!dotGit.isFile()) return "it is a repository of its own";
+  const gitDir = resolveGitDirSync(worktreePath);
+  // An unreadable `.git` file resolves to itself.
+  if (gitDir === dotGitPath) return "its .git file could not be read";
+  const registration = lstatOrMissing(gitDir);
+  if (registration === "missing") return null;
+  if (registration === "unknown") {
+    return "its Git directory could not be inspected";
+  }
+  const lock = lstatOrMissing(path.join(gitDir, "locked"));
+  if (lock === "unknown") return "its lock could not be inspected";
+  if (lock !== "missing") return "it is locked";
+  if (!isRegisteredWorktreeOf(worktreePath, repositoryPath)) {
+    return "it is not a worktree of this repository";
+  }
+  return null;
+}
+
+/**
+ * Both directions of a linked checkout: its `.git` file names a Git
+ * directory that points back at it, in the repository containing
+ * `repositoryPath`.
+ */
+function isRegisteredWorktreeOf(
+  worktreePath: string,
+  repositoryPath: string,
 ): boolean {
   try {
-    const root = findCheckoutRootSync(originalAppPath);
+    const root = findCheckoutRootSync(repositoryPath);
     if (!root) return false;
     const dotGit = path.join(worktreePath, ".git");
     if (!fs.lstatSync(dotGit).isFile()) return false;
@@ -245,8 +275,22 @@ export function isLinkedWorktreeOf(
     return (
       realpath(path.resolve(gitDir, backlink)) === realpath(dotGit) &&
       realpath(resolveGitCommonDirSync(root)) ===
-        realpath(resolveGitCommonDirSync(worktreePath)) &&
-      fs.statSync(path.join(gitDir, "index")).isFile()
+        realpath(resolveGitCommonDirSync(worktreePath))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Verify both directions of a linked checkout before using its index or HEAD. */
+export function isLinkedWorktreeOf(
+  worktreePath: string,
+  originalAppPath: string,
+): boolean {
+  try {
+    return (
+      isRegisteredWorktreeOf(worktreePath, originalAppPath) &&
+      fs.statSync(path.join(resolveGitDirSync(worktreePath), "index")).isFile()
     );
   } catch {
     return false;
@@ -1188,8 +1232,9 @@ export async function stagePaths(
 }
 
 /**
- * Reverts `commits` (newest first) as one new commit. Conflicts abort the
- * revert and leave the worktree untouched.
+ * Reverts `commits` (newest first) as one new commit. A conflict or a failed
+ * commit aborts the revert and leaves the worktree untouched (other
+ * uncommitted edits included).
  */
 export async function revertCommitsAsOne({
   worktreePath,
@@ -1225,7 +1270,18 @@ export async function revertCommitsAsOne({
       "-m",
       message,
     ]);
-    await runOrThrow(args, worktreePath, "Failed to commit the undo");
+    const commit = await execGit(args, worktreePath);
+    if (commit.exitCode !== 0) {
+      // The inverse is applied but not committed: take it back out, so a
+      // failed undo never leaves the reverted files in the worktree.
+      const abort = await execGit(["revert", "--abort"], worktreePath);
+      throw new DyadError(
+        abort.exitCode === 0
+          ? `Failed to commit the undo: ${describeFailure(commit)}`
+          : `Failed to commit the undo, and its changes are still applied in the worktree: ${describeFailure(commit)}; ${describeFailure(abort)}`,
+        DyadErrorKind.External,
+      );
+    }
     const head = await runOrThrow(
       ["rev-parse", "HEAD"],
       worktreePath,

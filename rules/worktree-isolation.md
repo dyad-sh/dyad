@@ -26,7 +26,9 @@ worktree use the app's original folder.
   turn start. Generated images are saved to the app immediately. Other new
   media files are mirrored back at settlement. The chat's plan files are
   mirrored in too (`/implement-plan` edits the working plan with ordinary
-  file tools). The working plan is copied back only if the turn changed it.
+  file tools). The working plan is copied back only if the turn changed it
+  and the app's copy is unchanged since it was mirrored in (`write_plan`,
+  `exit_plan`, and the plan editor write the app's copy directly).
 - Mirrored files must never look like work: `excludeDyadMetadata` adds
   `.dyad/` to the repository's `info/exclude` (shared by its worktrees)
   because the branch a workspace starts from may predate the app's
@@ -80,10 +82,15 @@ worktree use the app's original folder.
 - Agent runtime tools (`read_logs`, lifecycle, `run_build`, `run_shell`) use
   `ctx.runtimeAppId`. The renderer's preview, console, and `useRunApp` default
   follow `usePreviewRuntime()`; app-level features stay keyed by the app.
-- Workspace runtimes use their own port bands and always `localhost`; cloud
-  runtime refuses them, visual editing and screenshots are off for them, and
-  E2E `run_tests` snapshots the turn's worktree and serves that snapshot on its
-  own port. It requires host runtime with isolated test servers enabled; never
+- Workspace runtimes use their own port bands (30100..32099, below the app
+  band) and always `localhost`. Never put a fixed dev-server band in the
+  Windows/macOS dynamic range (49152+): preview start force-kills the port's
+  holder, Windows `kill-port` also matches outbound sockets the OS gave that
+  local port, and Hyper-V/WSL2 reserve blocks there (EACCES on a fixed
+  `--port`). E2E shards split the workspace bands instead of narrowing the
+  apps' block ranges. Cloud runtime refuses workspace runtimes, visual
+  editing and screenshots are off for them, and E2E `run_tests` snapshots
+  the turn's worktree and serves that snapshot on its own port. It requires host runtime with isolated test servers enabled; never
   fall back to the main app's preview for a worktree run. Pass the same
   `sourceWorkspace` through queue admission and execution so branch/revision
   checks and file claims describe the code being tested. The invoking turn
@@ -97,12 +104,21 @@ worktree use the app's original folder.
   in the app's folder, so the chat's own preview can call them. The agent
   prompt (`SUPABASE_SHARED_EDGE_FUNCTIONS_RULE`,
   `SHARED_DATABASE_MIGRATION_GUIDANCE`) and the worktree tooltip say so.
+- Deploy helpers take `appId` for project ownership, which resolves the
+  app's own folder: an isolated turn (agent tools, `copy_file`, Build mode,
+  turn finalization) also passes `workspaceKey` / `sourceWorkspace` so the
+  capture reads the worktree (read-claimed on its key) and never prunes
+  functions the worktree lacks. Such a deploy is refused during a recording
+  instead of deferred, since the deferred sync reconciles from the app's
+  folder.
 - To bring the deployed functions back in line with the app's folder,
   `resyncSupabaseFunctionsFromApp` redeploys from the main folder after a
   merge lands (what the squash changed plus every file the chat's own
   commits touched since the last integration, so a function an Undo
-  reverted counts) and after Delete worktree or chat deletion removes
-  unmerged work (own commits, the diff since the last integration, and
+  reverted counts; also when the tree already matches the target and the
+  attempt ends as `NOTHING_TO_INTEGRATE`) and after Delete worktree or chat
+  deletion removes unmerged work (own commits, the diff since the last
+  integration, and
   uncommitted files, read before the files go). It runs in the background
   after the step's claims are released and never prunes: another chat's
   worktree may have deployed a function the main folder lacks yet. A named
@@ -144,17 +160,30 @@ worktree use the app's original folder.
 - Deleting stops the workspace runtime, removes the worktree (uncommitted
   changes go with it), and deletes the branch only when the workspace is
   integrated (`isWorkspaceIntegrated`), so unmerged commits stay reachable.
-  The chat's next writable turn creates a new workspace.
-- `removeLinkedWorktree` deletes a folder by hand only when Git no longer
-  has it registered (it was unregistered, or Git dropped the registration
-  after deleting part of it). A folder whose `.git` is a directory, or a
-  worktree Git still has registered (locked, or failing Git's validation),
-  is left in place and the removal throws. This is decided from the folder,
-  not from Git's (localized) stderr.
+  That check, and the Supabase functions to resync, are read from the
+  folder whenever it still links back to the repository on its branch,
+  whatever the row's status: a removal resumed at startup (`removing`) or
+  retried after a partial one (`unavailable`) must not keep a merged
+  branch or skip the resync. The chat's next writable turn creates a new
+  workspace.
+- `removeLinkedWorktree` never lets Git delete the folder: a worktree's
+  install has junctions Git for Windows deletes through
+  (`rules/windows-spawn.md`). It first decides from the folder, not from
+  Git's (localized) stderr, whether the folder is ours: an unlocked worktree
+  of this repository, or one Git no longer has registered (it was
+  unregistered, or Git dropped the registration after deleting part of it).
+  A folder whose `.git` is a directory, a locked worktree, one failing Git's
+  validation, or one whose `.git` cannot be inspected (only `ENOENT` /
+  `ENOTDIR` mean "gone") is left in place and the removal throws. Otherwise
+  it deletes with `removeWorkspaceDirectory` (`fs.rm`), then withdraws only
+  this worktree's registration (`withdrawWorktreeRegistration`), never
+  `git worktree prune`.
 - Cleanup that cannot remove a worktree folder (failed creation, an
   interrupted "creating" row, the orphan sweep) keeps its ownership marker
   while the folder survives, so the next startup's orphan sweep retries
-  through the marker's `sourceRepoPath`.
+  through the marker's `sourceRepoPath`. Only `ENOENT`/`ENOTDIR` counts as
+  gone (`removeMarkerIfFolderGone`); never `existsSync`, which also returns
+  false when the folder cannot be inspected.
 - Every deletion of a chat that may have run a turn calls
   `prepareChatDeletion` before deleting the row, after the chat's turns are
   cancelled and drained (`afterDrain`), or the runtime, worktree, and queue
@@ -189,10 +218,12 @@ worktree use the app's original folder.
   images already saved to the app, so deleting either from the library sticks.
   Other files created in the worktree's media folder are copied at settlement.
   `copy_file` / `<dyad-copy>` look in both folders during the turn. Undo
-  that fails after committing interrupted edits resets them to uncommitted.
+  that fails after committing interrupted edits resets them to uncommitted
+  (checking the reset's exit code); `revertCommitsAsOne` aborts its revert
+  when the commit fails, so the reset never keeps the reverted files.
 - New workspace ids skip any port slot (`id % workspacePortSlotCount()`) a
   kept workspace holds (`pickWorkspaceId`), so previews share ports only
-  once every slot (1,000; 500 in E2E) is held by a kept workspace; then the
+  once every slot (1,000; 50 per E2E shard) is held by a kept workspace; then the
   next id is used anyway. After a partial removal, return to `active` only
   when the checkout belongs to the expected repository and branch and its
   missing tracked files were restored. Otherwise keep it `unavailable` so
@@ -234,11 +265,13 @@ worktree use the app's original folder.
   either checkout tracks or has staged (a staged deletion included) are
   skipped (an uncommitted edit in the app's folder would be committed by the
   chat), nothing is copied when Git cannot tell, and a worktree entry that is
-  not a plain file is never written. Check that on the opened file, not with
-  an earlier `lstat` (an entry swapped in between is written through, and
-  `lstat().isFile()` is true for a hard link to a file outside the
-  worktree): `copyIntoRegularFile` opens with `O_NOFOLLOW` and refuses
-  `nlink > 1`. Compaction keeps its transcript
+  not a plain file is never written. Never open the destination to write it:
+  an entry swapped in after an `lstat` is written through, `lstat().isFile()`
+  is true for a hard link to a file outside the worktree, and Windows has no
+  `O_NOFOLLOW`. `replaceWithCopy` writes a new file in the worktree's
+  `.dyad/` (exclusive create; Git ignores it there, so a crash leftover is
+  never committed) and renames it over the destination, which replaces the
+  entry itself and keeps the old file whole if the write fails. Compaction keeps its transcript
   backup in the app's folder too (`durableAppPath`), and turns mirror the
   chat's `.dyad/chats/<id>/` backups in.
 - Use `waitForChange(signal, { timeoutMs })` to poll; racing it against a
@@ -283,6 +316,9 @@ worktree use the app's original folder.
   Local Agent turn nor a Build-mode response commits (the resolution stays
   staged); `settleMergeTurn` checks markers and unmerged entries before
   completing the merge. Approving a proposal is refused until then.
+  While the integration queue waits for the repair turn, it cannot be
+  removed from the chat's queue (`awaitWorkspaceRepairIntent`); once the
+  repair is released, a leftover entry is removable like any other.
 - Use `isMergeInProgress` (looks up the checkout from an app subfolder) or
   `inspectRepositoryHealth` for workspace paths: an app can live in a
   subfolder of its repository, so `<appPath>/.git` may not exist.
@@ -362,7 +398,9 @@ worktree use the app's original folder.
 - Proposal approval passes `refuseWhileMerging`: the merge check must happen
   under the reservation, because a merge can start (and conflict) while the
   approval waits. Never release such a reservation through `settle()`, which
-  would report an interrupted conflict repair.
+  would report an interrupted conflict repair. A failed approval sets
+  `outcome.leaveIntegrationOnFailure`: it is not an interrupted turn, so its
+  settlement leaves the merge state as it was instead of pausing it.
 - Startup and writable turn preparation check idle/merged workspaces for clean
   commits ahead of the integration checkpoint and request normal validation.
   Interrupted work and intentionally deferred Undo commits stay paused.

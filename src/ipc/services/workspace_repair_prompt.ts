@@ -12,8 +12,13 @@ const MAX_TOTAL_DIFF_CHARS = 20_000;
 /** Below this, a file's diffs are left out rather than shown as a stub. */
 const MIN_FILE_DIFF_CHARS = 200;
 
+const TRUNCATION_SUFFIX = "\n…(truncated)";
+
+/** At most `limit` characters, the truncation note included. */
 function truncate(text: string, limit: number): string {
-  return text.length > limit ? `${text.slice(0, limit)}\n…(truncated)` : text;
+  return text.length > limit
+    ? `${text.slice(0, Math.max(0, limit - TRUNCATION_SUFFIX.length))}${TRUNCATION_SUFFIX}`
+    : text;
 }
 
 async function git(args: string[], cwd: string): Promise<string> {

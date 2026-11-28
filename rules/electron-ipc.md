@@ -402,9 +402,13 @@ When creating hooks/components that call IPC handlers:
   of that contract performs the matching local cache update/invalidation.
 - A tab-scoped event subscription must refresh its IPC snapshot on remount (`staleTime: 0`), since events may be missed while the tab is closed. Apply complete event snapshots directly and prevent an older in-flight bootstrap from overwriting them.
 - Wrap reads in `useQuery`, using keys from `queryKeys` factory (see above), async `queryFn` that calls the relevant domain client (e.g., `appClient.getApp(...)`) or unified `ipc` namespace, and conditionally use `enabled`/`initialData`/`meta` as needed.
-- To keep a control disabled until a query answers, gate on `isLoading`
-  (first fetch in flight), not `isPending`: a query disabled by `enabled:
-false` stays `isPending` forever. A `select` that filters the result out
+- For a first-fetch loading indicator, use `isLoading` (pending and
+  fetching), not `isPending`: a query disabled by `enabled: false` stays
+  `isPending` forever, so UI gated on it never settles. `isLoading` is also
+  `false` while the query is disabled and after its first fetch fails, so it
+  does not keep a control disabled until the query answers: a control that
+  must not act on unknown data gates on `isSuccess` (or the data itself) and
+  offers a retry when `isError`. A `select` that filters the result out
   by returning `undefined` (an entity of another app during navigation)
   leaves `data` undefined with `isSuccess` true, so check `isSuccess` before
   treating missing data as "not loaded yet". (A `select` that throws puts the

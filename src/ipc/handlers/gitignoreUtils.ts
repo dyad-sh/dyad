@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import log from "electron-log";
 import { isInsideChatWorkspace } from "@/paths/chat_workspaces";
 import {
   findCheckoutRootSync,
@@ -7,6 +8,8 @@ import {
 } from "@/ipc/utils/git_dir";
 import { excludeDyadMetadata } from "@/ipc/utils/git_worktree_utils";
 import { readSettings } from "@/main/settings";
+
+const logger = log.scope("gitignore_utils");
 
 /**
  * Ensures the given entries are listed in the project's `.gitignore`.
@@ -81,7 +84,14 @@ export async function ensureDyadGitignored(appPath: string): Promise<void> {
   if (
     readSettings().enableWorktreeIsolation === true &&
     checkoutRoot &&
-    (await excludeDyadMetadata(checkoutRoot))
+    (await excludeDyadMetadata(checkoutRoot).catch((error) => {
+      // An unreadable or unwritable info/exclude falls back the same way.
+      logger.warn(
+        `Could not exclude .dyad/ through ${checkoutRoot}'s info/exclude; adding it to .gitignore`,
+        error,
+      );
+      return false;
+    }))
   ) {
     return;
   }

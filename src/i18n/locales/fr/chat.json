@@ -521,6 +521,8 @@
     "isolationEnabledToast": "L'isolation par worktree est activée. Le prochain message de chaque chat démarre dans son propre espace de travail.",
     "npmDiskBannerMessage": "Cette application installe ses dépendances avec npm\u00a0: le worktree de chaque chat reçoit donc sa propre copie complète de node_modules, et les worktrees sont conservés après la fusion. Plusieurs chats peuvent occuper beaucoup d'espace disque. Passez à pnpm, qui partage une seule copie de chaque paquet entre les worktrees.",
     "npmDiskBannerAction": "Obtenir pnpm",
+    "npmDiskBannerDismiss": "Ignorer l'avis sur l'espace disque utilisé par npm",
+    "npmDiskBannerLinkFailed": "Impossible d'ouvrir les instructions d'installation de pnpm.",
     "deleteWorktree": "Supprimer le worktree",
     "deleteWorktreeBusy": "Vous pourrez supprimer ce worktree une fois l'agent du chat et la fusion terminés.",
     "deleteWorktreeTitle": "Supprimer le worktree de ce chat\u00a0?",

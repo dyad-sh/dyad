@@ -75,15 +75,33 @@ export function isDyadMetadataExcludedSync(repositoryPath: string): boolean {
 }
 
 /**
+ * Whether a `.git` entry makes its folder a checkout, as in Git's own
+ * discovery: a linked worktree's `.git` file always does, but a `.git`
+ * directory only when it is a Git directory (it has a `HEAD`). Git skips an
+ * empty or stray `.git` folder and keeps searching upward, so it must not hide
+ * the real checkout here either.
+ */
+function isCheckoutDotGit(dotGit: string): boolean {
+  try {
+    return (
+      !fs.statSync(dotGit).isDirectory() ||
+      fs.existsSync(path.join(dotGit, "HEAD"))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The checkout containing `startPath`: the nearest folder, from `startPath`
- * up, with a `.git` entry (a directory, or a linked worktree's file). An app
- * can live in a subfolder of its repository, so `<appPath>/.git` need not
+ * up, with a `.git` entry (a Git directory, or a linked worktree's file). An
+ * app can live in a subfolder of its repository, so `<appPath>/.git` need not
  * exist. Returns null outside any checkout.
  */
 export function findCheckoutRootSync(startPath: string): string | null {
   let candidate = path.resolve(startPath);
   while (true) {
-    if (fs.existsSync(path.join(candidate, ".git"))) return candidate;
+    if (isCheckoutDotGit(path.join(candidate, ".git"))) return candidate;
     const parent = path.dirname(candidate);
     if (parent === candidate) return null;
     candidate = parent;

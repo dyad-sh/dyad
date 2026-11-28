@@ -39,6 +39,8 @@ import { getDyadAppPath } from "@/paths/paths";
 import {
   getActiveWorkspaceForChat,
   getWorkspaceAppPath,
+  getWorkspaceForChat,
+  type ChatWorkspaceRow,
 } from "@/ipc/services/chat_workspace_store";
 import { runWorkspaceScopedOperation } from "@/ipc/services/workspace_coordination";
 import { workspaceRuntimeId } from "../../../../../../../shared/workspace_runtime_id";
@@ -2264,6 +2266,28 @@ async function reconstructReviewerRunner(
   return run;
 }
 
+/**
+ * A chat working in an isolated workspace is reviewed there: its commits and
+ * uncommitted edits are not in the app's original folder. Returns undefined
+ * for a chat without a worktree, and refuses one whose worktree is being
+ * created or deleted, is unavailable, or is missing on disk: the app's folder
+ * is not that chat's work, so it is never reviewed instead.
+ */
+export function resolveReviewWorkspace(
+  chatId: number,
+): ChatWorkspaceRow | undefined {
+  const workspace = getActiveWorkspaceForChat(chatId);
+  if (workspace) return workspace;
+  const record = getWorkspaceForChat(chatId);
+  if (!record) return undefined;
+  throw new DyadError(
+    record.status === "unavailable" && record.integrationDetail
+      ? `Reviewer cannot read this chat's worktree. ${record.integrationDetail}`
+      : "Reviewer cannot read this chat's worktree right now. Try again once it is ready, or delete the worktree from the chat.",
+    DyadErrorKind.Precondition,
+  );
+}
+
 async function buildCoordinatedReviewTarget(params: {
   chatId: number;
   baseCommit?: string | null;
@@ -2276,9 +2300,7 @@ async function buildCoordinatedReviewTarget(params: {
   if (!initial?.app) {
     throw new DyadError("Chat app not found.", DyadErrorKind.NotFound);
   }
-  // A chat working in an isolated workspace is reviewed there: its commits
-  // and uncommitted edits are not in the app's original folder.
-  const workspace = getActiveWorkspaceForChat(params.chatId);
+  const workspace = resolveReviewWorkspace(params.chatId);
   return runWorkspaceScopedOperation(
     {
       appId: initial.app.id,

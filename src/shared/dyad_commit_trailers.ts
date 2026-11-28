@@ -28,7 +28,8 @@ export function parseDyadCommitTrailers(message: string): DyadCommitOrigin {
   const paragraphs = message
     .replace(/\r\n/g, "\n")
     .trim()
-    .split(/\n[ \t]*\n/);
+    // Any run of blank lines separates two paragraphs.
+    .split(/\n(?:[ \t]*\n)+/);
   const last = paragraphs.length > 1 ? paragraphs.at(-1)! : "";
   const trailers = last
     .split("\n")

@@ -197,6 +197,8 @@ export const queryKeys = {
       ["tests", appId, "recent-runs"] as const,
     list: ({ appId }: { appId: number | null }) =>
       ["tests", "list", appId] as const,
+    /** Prefix of every app's legacy `tests/` detection. */
+    legacyAll: ["tests", "legacy"] as const,
     legacy: ({ appId }: { appId: number | null }) =>
       ["tests", "legacy", appId] as const,
   },

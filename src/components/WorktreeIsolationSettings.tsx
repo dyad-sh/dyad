@@ -1,10 +1,15 @@
+import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useSettings } from "@/hooks/useSettings";
 
 export function WorktreeIsolationSettings() {
-  const { settings, updateSettings } = useSettings();
+  const { settings, settingsLoading, updateSettings, refreshSettings } =
+    useSettings();
   const enabled = !!settings?.enableWorktreeIsolation;
+  // The read finished without settings: the switch stays disabled (its
+  // stored value is unknown), so say why and offer to read them again.
+  const settingsUnavailable = !settings && !settingsLoading;
 
   return (
     <div className="space-y-1.5">
@@ -25,6 +30,21 @@ export function WorktreeIsolationSettings() {
         />
         <Label htmlFor="enable-worktree-isolation">Worktree isolation</Label>
       </div>
+      {settingsUnavailable && (
+        <div className="flex items-center gap-2">
+          <p role="status" className="text-xs text-muted-foreground">
+            Dyad couldn&apos;t load your settings, so this switch is
+            unavailable.
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void refreshSettings().catch(() => {})}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
       <p className="text-[13px] leading-relaxed text-muted-foreground">
         Give each chat that edits code its own Git branch and working directory,
         including a new app&apos;s first chat. Dyad merges each chat&apos;s

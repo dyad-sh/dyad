@@ -459,6 +459,11 @@ const approveProposalHandler = async (
   // 3. Process the actions defined in the message content
   const chatSummary = getDyadChatSummaryTag(messageToApprove.content);
   let processResult: Awaited<ReturnType<typeof processFullResponseActions>>;
+  // A failed approval is reported to the user here, and it is not an
+  // interrupted turn: pausing the chat's merge would hold back its earlier
+  // finished work behind a misleading reason. Anything it left uncommitted
+  // makes integration wait with its own explanation.
+  workspace.outcome.leaveIntegrationOnFailure = true;
   try {
     processResult = await processFullResponseActions(
       messageToApprove.content,

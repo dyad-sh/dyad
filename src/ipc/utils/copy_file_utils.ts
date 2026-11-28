@@ -212,6 +212,8 @@ export async function executeCopyFile({
             supabaseProjectId,
             functionName,
             appPath,
+            // Captures the copy from the chat's worktree, not the app's folder.
+            workspaceKey: workspace?.coordinationKey,
             organizationSlug: supabaseOrganizationSlug ?? null,
             signal,
           };

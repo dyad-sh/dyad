@@ -1,4 +1,5 @@
 import { INFERENCE_SOURCES } from "@/shared/inference_source";
+import { INTEGRATION_PHASES } from "@/workspace_integration/state";
 import { sql } from "drizzle-orm";
 import {
   index,
@@ -551,17 +552,7 @@ export const versions = sqliteTable(
  * Integration progress for an isolated chat workspace. "queued" is shown as
  * "Waiting to merge"; "paused" and "failed" carry an explanation in `detail`.
  */
-export const WORKSPACE_INTEGRATION_STATUSES = [
-  "idle",
-  "queued",
-  "merging",
-  "resolving-conflicts",
-  "validating",
-  "integrating",
-  "merged",
-  "paused",
-  "failed",
-] as const;
+export const WORKSPACE_INTEGRATION_STATUSES = INTEGRATION_PHASES;
 export type WorkspaceIntegrationStatus =
   (typeof WORKSPACE_INTEGRATION_STATUSES)[number];
 

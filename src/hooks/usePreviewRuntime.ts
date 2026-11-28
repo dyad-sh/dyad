@@ -6,6 +6,7 @@ import {
   useAppWorkspaceOverview,
   useChatWorkspaceStatus,
 } from "@/hooks/useChatWorkspace";
+import { useVersionPreviewOwnsCheckout } from "@/hooks/useVersionPreview";
 import { workspaceRuntimeId } from "../../shared/workspace_runtime_id";
 
 export interface PreviewRuntime {
@@ -27,12 +28,14 @@ export interface PreviewRuntime {
  * The preview follows the selected chat's workspace: a chat in the app's
  * original folder previews that folder; an isolated chat previews its
  * worktree. Switching chats switches the preview without touching any
- * runtime an agent is using.
+ * runtime an agent is using. While Version History has an older version
+ * checked out (always in the app's folder), the preview shows that folder.
  */
 export function usePreviewRuntime(): PreviewRuntime {
   const appId = useAtomValue(selectedAppIdAtom);
   const chatId = useAtomValue(selectedChatIdAtom);
   const nativeViewAppId = useAtomValue(previewNativeViewAppIdAtom);
+  const versionCheckedOut = useVersionPreviewOwnsCheckout(appId);
   const {
     data: status,
     isSuccess: statusKnown,
@@ -51,6 +54,10 @@ export function usePreviewRuntime(): PreviewRuntime {
   // A preview-driven test run drives the app's own runtime in the native
   // view, whichever chat is selected.
   if (nativeViewAppId === appId) return appFolder;
+  // Version History checks out (and restarts) the app's own runtime; an
+  // isolated chat's worktree keeps its current files, so previewing it would
+  // hide the selected version.
+  if (versionCheckedOut) return appFolder;
   if (chatId === null) return appFolder;
   if (statusKnown) {
     // No status means the chat belongs to another app, which can be selected

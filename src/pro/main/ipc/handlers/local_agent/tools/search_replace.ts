@@ -171,6 +171,7 @@ CRITICAL REQUIREMENTS FOR USING THIS TOOL:
             supabaseProjectId: ctx.supabaseProjectId,
             functionName,
             appPath: ctx.appPath,
+            workspaceKey: ctx.workspaceCoordinationKey,
             organizationSlug: ctx.supabaseOrganizationSlug ?? null,
             signal: ctx.abortSignal,
           });

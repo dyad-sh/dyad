@@ -9,13 +9,20 @@ import { previewNativeViewAppIdAtom } from "@/atoms/previewAtoms";
 import type { AppWorkspaceOverview, ChatWorkspaceStatus } from "@/ipc/types";
 import { queryKeys } from "@/lib/queryKeys";
 
-const { getChatWorkspaceStatus, getAppWorkspaceOverview } = vi.hoisted(() => ({
-  getChatWorkspaceStatus: vi.fn(),
-  getAppWorkspaceOverview: vi.fn(),
-}));
+const { getChatWorkspaceStatus, getAppWorkspaceOverview, versionPreview } =
+  vi.hoisted(() => ({
+    getChatWorkspaceStatus: vi.fn(),
+    getAppWorkspaceOverview: vi.fn(),
+    versionPreview: { checkedOutAppId: null as number | null },
+  }));
 
 vi.mock("@/ipc/types", () => ({
   ipc: { workspace: { getChatWorkspaceStatus, getAppWorkspaceOverview } },
+}));
+
+vi.mock("@/hooks/useVersionPreview", () => ({
+  useVersionPreviewOwnsCheckout: (appId: number | null) =>
+    appId !== null && versionPreview.checkedOutAppId === appId,
 }));
 
 import { usePreviewRuntime } from "./usePreviewRuntime";
@@ -77,6 +84,40 @@ describe("usePreviewRuntime", () => {
   beforeEach(() => {
     getChatWorkspaceStatus.mockReset();
     getAppWorkspaceOverview.mockReset();
+    versionPreview.checkedOutAppId = null;
+  });
+
+  it("previews the app's folder while Version History has an older version checked out", async () => {
+    getChatWorkspaceStatus.mockResolvedValue(ISOLATED_STATUS);
+    getAppWorkspaceOverview.mockImplementation(never);
+    const { result, rerender } = setup();
+    await waitFor(() => expect(result.current.isWorkspace).toBe(true));
+
+    // The checkout (and its restart) happens in the app's folder; the
+    // worktree still has the chat's current files.
+    versionPreview.checkedOutAppId = 1;
+    rerender();
+    expect(result.current).toEqual({
+      runtimeAppId: 1,
+      appId: 1,
+      resolved: true,
+      isWorkspace: false,
+    });
+
+    // Closing Version History returns the preview to the chat's worktree.
+    versionPreview.checkedOutAppId = null;
+    rerender();
+    expect(result.current.runtimeAppId).toBe(1_000_000_003);
+  });
+
+  it("ignores another app's version checkout", async () => {
+    versionPreview.checkedOutAppId = 2;
+    getChatWorkspaceStatus.mockResolvedValue(ISOLATED_STATUS);
+    getAppWorkspaceOverview.mockImplementation(never);
+    const { result } = setup();
+    await waitFor(() =>
+      expect(result.current.runtimeAppId).toBe(1_000_000_003),
+    );
   });
 
   it("previews an isolated chat's workspace runtime once it is known", async () => {

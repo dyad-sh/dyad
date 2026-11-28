@@ -126,7 +126,8 @@ export async function deployAllFunctionsIfNeeded(
     | "onXmlStream"
     | "onXmlComplete"
     | "abortSignal"
-  >,
+  > &
+    Partial<Pick<AgentContext, "workspaceCoordinationKey">>,
 ): Promise<FileOperationResult> {
   if (
     !ctx.supabaseProjectId ||
@@ -154,6 +155,14 @@ export async function deployAllFunctionsIfNeeded(
           sharedModulesChanged: ctx.isSharedModulesChanged,
           sharedModulePaths: ctx.sharedServerModulePaths,
         },
+        // An isolated turn deploys its own worktree's functions.
+        sourceWorkspace:
+          ctx.workspaceCoordinationKey === undefined
+            ? undefined
+            : {
+                coordinationKey: ctx.workspaceCoordinationKey,
+                appPath: ctx.appPath,
+              },
       },
       async (operation, appPath) => {
         try {
@@ -204,8 +213,11 @@ export async function deployAllFunctionsIfNeeded(
                 appPath,
                 supabaseProjectId,
                 supabaseOrganizationSlug: ctx.supabaseOrganizationSlug ?? null,
+                // A worktree never prunes what it lacks: the app's folder and
+                // other chats' worktrees may have deployed those functions.
                 skipPruneEdgeFunctions:
-                  settings.skipPruneEdgeFunctions ?? false,
+                  (settings.skipPruneEdgeFunctions ?? false) ||
+                  ctx.workspaceCoordinationKey !== undefined,
                 sharedModulesChanged: ctx.isSharedModulesChanged,
                 changedSharedModulePaths: ctx.sharedServerModulePaths,
                 pendingFunctionDeploys: deferred.deploys,

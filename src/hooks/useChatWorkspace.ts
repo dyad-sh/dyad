@@ -25,7 +25,8 @@ export function useChatWorkspaceStatus(
     enabled: appId !== null && chatId !== undefined,
     select: selectForApp,
     // A local lookup that fails (for example for a deleted chat) fails the
-    // same way again; callers fall back to the app's own folder instead.
+    // same way again. Display callers fall back to the app's own folder;
+    // Undo and Retry stay disabled until the lookup answers for this chat.
     retry: false,
   });
 }

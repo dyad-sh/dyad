@@ -44,10 +44,15 @@ describe("buildConflictDiffSections", () => {
     const note = sections.at(-1)!;
     const diffSections = sections.slice(0, -1);
     expect(diffSections.join("").length).toBeLessThanOrEqual(20_000);
-    // Each shown section still closes its code blocks.
+    // Each shown section still closes its code blocks, and a truncated diff
+    // fits its limit with the truncation note included.
     for (const section of diffSections) {
       expect(section.endsWith("```")).toBe(true);
       expect(section.match(/```/g)).toHaveLength(4);
+      for (const [, diff] of section.matchAll(/```diff\n([\s\S]*?)\n```/g)) {
+        expect(diff.endsWith("…(truncated)")).toBe(true);
+        expect(diff.length).toBeLessThanOrEqual(4_000);
+      }
     }
     // Files that did not fit are named, and their diffs are never read.
     expect(note).toContain("src/file7.ts");

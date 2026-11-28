@@ -121,6 +121,37 @@ describe.runIf(process.platform !== "win32")(
       );
     });
 
+    it("deploys a function copied into a workspace from that workspace", async () => {
+      const workspacePath = await fs.mkdtemp(
+        path.join(os.tmpdir(), "dyad-copy-workspace-"),
+      );
+      try {
+        await fs.writeFile(path.join(workspacePath, "source.txt"), "copied");
+        await executeCopyFile({
+          from: "source.txt",
+          to: "supabase/functions/hello-world/index.ts",
+          appId: 987654,
+          workspace: {
+            appPath: workspacePath,
+            mediaAppPath: appPath,
+            coordinationKey: 1_000_000_007,
+          },
+        });
+
+        // The app-scoped deploy captures the worktree, not the app's folder.
+        expect(deploySupabaseFunction).toHaveBeenCalledWith(
+          expect.objectContaining({
+            appId: 987654,
+            functionName: "hello-world",
+            appPath: workspacePath,
+            workspaceKey: 1_000_000_007,
+          }),
+        );
+      } finally {
+        await fs.rm(workspacePath, { recursive: true, force: true });
+      }
+    });
+
     it("copies media from the app folder, or from the workspace when this turn made it", async () => {
       const workspacePath = await fs.mkdtemp(
         path.join(os.tmpdir(), "dyad-copy-workspace-"),

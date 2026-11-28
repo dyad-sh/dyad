@@ -116,7 +116,9 @@ unless you ask for `pageInfo`/`totalCount`, so a single-page query reads as a
 clean PR.
 
 Name the cursor variable `$endCursor` and include `pageInfo { hasNextPage
-endCursor }`, then let `gh` walk it. Note `--paginate` emits one JSON document
+endCursor }`, then let `gh` walk it. Any other name (e.g. `$after`) is never
+filled in, so `--paginate` re-fetches page 1 forever and the command just hangs
+until the tool timeout. Note `--paginate` emits one JSON document
 per page, so apply `--jq` per page rather than expecting one combined array.
 `gh api --slurp` would combine them, but this environment's `gh` is 2.45, which
 predates that flag and fails with `unknown flag: --slurp`:

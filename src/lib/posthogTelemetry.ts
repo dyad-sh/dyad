@@ -85,6 +85,7 @@ export type InitialLoadTelemetryInput = {
   codexSubscriptionEnabled: boolean | null;
   appVersion: string;
   platform: string | null;
+  osVersion?: string | null;
   isFirstSession: boolean;
   previousSessionAppSize?: AppSizeTelemetry | null;
   pagefile?: PagefileSettings | null;
@@ -158,6 +159,7 @@ export function getInitialLoadTelemetryProperties({
   codexSubscriptionEnabled,
   appVersion,
   platform,
+  osVersion,
   isFirstSession,
   previousSessionAppSize,
   pagefile,
@@ -168,6 +170,7 @@ export function getInitialLoadTelemetryProperties({
     claudeSubscriptionEnabled: settings.enableClaudeCodeSubscription ?? false,
     appVersion,
     platform,
+    osVersion: osVersion ?? null,
     releaseChannel: settings.releaseChannel,
     isFirstSession,
     modelProvider: settings.selectedModel.provider,

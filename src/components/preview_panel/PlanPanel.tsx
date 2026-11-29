@@ -25,7 +25,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useChatMode } from "@/hooks/useChatMode";
-import { usePlanDocument } from "@/hooks/usePlanDocument";
+import { useLoadedPlanFile, usePlanDocument } from "@/hooks/usePlanDocument";
 import { showError } from "@/lib/toast";
 import { sha256Hex } from "@/lib/browser_hash";
 import { serializePlanDocument } from "@/plan_handoff/transport";
@@ -45,6 +45,7 @@ export const PlanPanel: React.FC = () => {
   const chatId = useAtomValue(selectedChatIdAtom);
   const appId = useAtomValue(selectedAppIdAtom);
   const planData = usePlanDocument(chatId);
+  const loadedPlanFile = useLoadedPlanFile(chatId);
   const handoff = usePlanHandoffState(chatId);
   const document = planData ? serializePlanDocument(planData) : null;
   const [version, setVersion] = useState<{
@@ -275,7 +276,12 @@ export const PlanPanel: React.FC = () => {
                       Plan #{chatId}
                     </TooltipTrigger>
                     <TooltipContent>
-                      {planFileName(chatId, savedPlan ?? null, currentPlan)}
+                      {planFileName(
+                        chatId,
+                        savedPlan ?? null,
+                        currentPlan,
+                        loadedPlanFile,
+                      )}
                     </TooltipContent>
                   </Tooltip>
                 )}

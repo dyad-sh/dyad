@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useSetAtom, useAtomValue } from "jotai";
 import { useQuery } from "@tanstack/react-query";
 import { selectedAppIdAtom } from "@/atoms/appAtoms";
-import { planStateAtom } from "@/atoms/planAtoms";
+import { planStateAtom, savedPlanFileByChatIdAtom } from "@/atoms/planAtoms";
 import { selectedChatIdAtom } from "@/atoms/chatAtoms";
 import { planClient } from "@/ipc/types/plan";
 import { queryKeys } from "@/lib/queryKeys";
@@ -18,6 +18,7 @@ export function usePlan({ enabled = true }: { enabled?: boolean } = {}) {
   const appId = useAtomValue(selectedAppIdAtom);
   const planDocument = usePlanDocument(chatId);
   const setPlanState = useSetAtom(planStateAtom);
+  const setSavedPlanFiles = useSetAtom(savedPlanFileByChatIdAtom);
 
   const hasPlanInMemory = planDocument !== undefined;
 
@@ -49,8 +50,15 @@ export function usePlan({ enabled = true }: { enabled?: boolean } = {}) {
           plansByChatId: nextPlans,
         };
       });
+      setSavedPlanFiles((prev) =>
+        new Map(prev).set(chatId, {
+          id: savedPlan.id,
+          chatId: savedPlan.chatId,
+          content: savedPlan.content,
+        }),
+      );
     }
-  }, [savedPlan, chatId, hasPlanInMemory, setPlanState]);
+  }, [savedPlan, chatId, hasPlanInMemory, setPlanState, setSavedPlanFiles]);
 
   return {
     savedPlan,

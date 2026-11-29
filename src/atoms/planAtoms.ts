@@ -14,6 +14,21 @@ export interface PlanState {
   acceptedChatIds: Set<number>;
 }
 
+/** The saved plan file that a plan in memory was loaded from. */
+export interface SavedPlanFile {
+  id: string;
+  chatId: number | null;
+  content: string;
+}
+
+// The saved plan file for each chat whose plan was loaded from disk. It keeps
+// the file's slug for the plan in memory, also after the query cache drops the
+// saved plan. It is not part of PlanData, because the plan document schema is
+// strict.
+export const savedPlanFileByChatIdAtom = atom<Map<number, SavedPlanFile>>(
+  new Map(),
+);
+
 export const planStateAtom = atom<PlanState>({
   plansByChatId: new Map(),
   acceptedChatIds: new Set<number>(),

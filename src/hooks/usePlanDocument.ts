@@ -5,8 +5,10 @@ import { selectAtom } from "jotai/utils";
 
 import {
   planStateAtom,
+  savedPlanFileByChatIdAtom,
   type PlanData,
   type PlanState,
+  type SavedPlanFile,
 } from "@/atoms/planAtoms";
 
 type JotaiStore = ReturnType<typeof createStore>;
@@ -29,6 +31,21 @@ export function usePlanDocument(
           (state: PlanState) =>
             chatId == null ? undefined : state.plansByChatId.get(chatId),
           Object.is,
+        ),
+      [chatId],
+    ),
+  );
+}
+
+/** The saved plan file that the chat's plan in memory was loaded from. */
+export function useLoadedPlanFile(
+  chatId: number | null | undefined,
+): SavedPlanFile | undefined {
+  return useAtomValue(
+    useMemo(
+      () =>
+        selectAtom(savedPlanFileByChatIdAtom, (files) =>
+          chatId == null ? undefined : files.get(chatId),
         ),
       [chatId],
     ),

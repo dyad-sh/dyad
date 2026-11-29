@@ -29,4 +29,18 @@ describe("planFileName", () => {
       ),
     ).toBe("chat-7-plan.md");
   });
+
+  it("keeps the saved slug after the query cache drops the saved plan", () => {
+    // usePlan does not refetch while the plan is in memory, so only the file
+    // that the plan was loaded from still has the legacy slug.
+    expect(planFileName(1, null, "Implementation steps", legacyPlan)).toBe(
+      "chat-1-20260101.md",
+    );
+    expect(planFileName(1, null, "Newer steps", legacyPlan)).toBe(
+      "chat-1-plan.md",
+    );
+    expect(planFileName(2, null, "Implementation steps", legacyPlan)).toBe(
+      "chat-2-plan.md",
+    );
+  });
 });

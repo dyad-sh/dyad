@@ -6,7 +6,7 @@ import { previewModeAtom } from "@/atoms/appAtoms";
 import { isPreviewOpenAtom } from "@/atoms/viewAtoms";
 import { CustomTagState } from "./stateTypes";
 import { usePlan } from "@/hooks/usePlan";
-import { usePlanDocument } from "@/hooks/usePlanDocument";
+import { useLoadedPlanFile, usePlanDocument } from "@/hooks/usePlanDocument";
 import { planFileName } from "@/lib/planFileName";
 import {
   Tooltip,
@@ -38,6 +38,7 @@ export const DyadWritePlan: React.FC<DyadWritePlanProps> = ({ node }) => {
 
   const { savedPlan, hasPlanInMemory } = usePlan({ enabled: !isInProgress });
   const planDocument = usePlanDocument(chatId);
+  const loadedPlanFile = useLoadedPlanFile(chatId);
 
   const hasPlan = hasPlanInMemory || !!savedPlan;
 
@@ -65,6 +66,7 @@ export const DyadWritePlan: React.FC<DyadWritePlanProps> = ({ node }) => {
                     chatId,
                     isInProgress ? null : (savedPlan ?? null),
                     planDocument?.content,
+                    isInProgress ? null : loadedPlanFile,
                   )}
                 </TooltipContent>
               </Tooltip>

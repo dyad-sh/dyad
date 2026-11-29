@@ -54,6 +54,8 @@ export function usePlan({ enabled = true }: { enabled?: boolean } = {}) {
         new Map(prev).set(chatId, {
           id: savedPlan.id,
           chatId: savedPlan.chatId,
+          title: savedPlan.title,
+          summary: savedPlan.summary,
           content: savedPlan.content,
         }),
       );

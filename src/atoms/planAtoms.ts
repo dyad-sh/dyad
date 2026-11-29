@@ -18,6 +18,8 @@ export interface PlanState {
 export interface SavedPlanFile {
   id: string;
   chatId: number | null;
+  title: string;
+  summary: string | null;
   content: string;
 }
 

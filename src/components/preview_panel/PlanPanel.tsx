@@ -279,7 +279,7 @@ export const PlanPanel: React.FC = () => {
                       {planFileName(
                         chatId,
                         savedPlan ?? null,
-                        currentPlan,
+                        planData,
                         loadedPlanFile,
                       )}
                     </TooltipContent>

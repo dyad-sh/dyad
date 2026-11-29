@@ -65,7 +65,7 @@ export const DyadWritePlan: React.FC<DyadWritePlanProps> = ({ node }) => {
                   {planFileName(
                     chatId,
                     isInProgress ? null : (savedPlan ?? null),
-                    planDocument?.content,
+                    planDocument,
                     isInProgress ? null : loadedPlanFile,
                   )}
                 </TooltipContent>

@@ -14,8 +14,18 @@ const mocks = vi.hoisted(() => ({
     chatId: number;
     status: string;
     title: string;
+    summary: string | null;
     content: string;
   },
+  loadedPlanFile: undefined as
+    | undefined
+    | {
+        id: string;
+        chatId: number;
+        title: string;
+        summary: string | null;
+        content: string;
+      },
   showError: vi.fn(),
   document: {
     title: "Plan",
@@ -77,6 +87,7 @@ vi.mock("@/hooks/useChatMode", () => ({
 }));
 vi.mock("@/hooks/usePlanDocument", () => ({
   usePlanDocument: () => mocks.document,
+  useLoadedPlanFile: () => mocks.loadedPlanFile,
 }));
 vi.mock("@/plan_handoff/usePlanHandoff", () => ({
   usePlanHandoff: () => ({ acceptPlan: mocks.acceptPlan }),
@@ -116,6 +127,7 @@ describe("PlanPanel", () => {
   beforeEach(() => {
     mocks.chatId = 7;
     mocks.savedPlan = null;
+    mocks.loadedPlanFile = undefined;
     mocks.acceptPlan.mockReset();
     mocks.showError.mockReset();
     mocks.handoffState.phase = "idle";
@@ -140,12 +152,29 @@ describe("PlanPanel", () => {
       chatId: 7,
       status: "draft",
       title: "Plan",
+      summary: null,
       content: "Implementation steps",
     };
     const { rerender } = render(<PlanPanel />);
     expect(await planFileTooltip("Plan #7")).toBe("chat-7-20260101.md");
 
     mocks.savedPlan = { ...mocks.savedPlan, content: "Older steps" };
+    rerender(<PlanPanel />);
+    expect(await planFileTooltip("Plan #7")).toBe("chat-7-plan.md");
+  });
+
+  it("names a legacy plan by its loaded file until a new plan changes its title", async () => {
+    mocks.loadedPlanFile = {
+      id: "chat-7-20260101",
+      chatId: 7,
+      title: "Plan",
+      summary: null,
+      content: "Implementation steps",
+    };
+    const { rerender } = render(<PlanPanel />);
+    expect(await planFileTooltip("Plan #7")).toBe("chat-7-20260101.md");
+
+    mocks.loadedPlanFile = { ...mocks.loadedPlanFile, title: "Older plan" };
     rerender(<PlanPanel />);
     expect(await planFileTooltip("Plan #7")).toBe("chat-7-plan.md");
   });

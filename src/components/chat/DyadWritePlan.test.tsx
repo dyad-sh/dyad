@@ -22,7 +22,8 @@ const mocks = vi.hoisted(() => ({
   planContent: undefined as string | undefined,
 }));
 
-vi.mock("jotai", () => ({
+vi.mock("jotai", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("jotai")>()),
   useAtomValue: () => mocks.chatId,
   useSetAtom: () => vi.fn(),
 }));

@@ -9,8 +9,8 @@ import { CatalogBadge } from "./CatalogBadge";
 import { PluginIcon } from "./PluginIcon";
 import type { ConnectFeedback } from "./usePluginConnect";
 
-// Only set while the app-scoped plugins experiment is in use for this
-// plugin; otherwise the card reads exactly as before.
+// Empty for a plugin whose default serves every app and that has no
+// app-specific configurations.
 function appScopeSummary(s: McpServer): string[] {
   const parts: string[] = [];
   // "Selected" with no apps chosen serves no app either.

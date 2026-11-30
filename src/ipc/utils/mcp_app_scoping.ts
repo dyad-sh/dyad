@@ -6,7 +6,6 @@ import {
   mcpServerDefaultApps,
   mcpServers,
 } from "../../db/schema";
-import { isAppScopedPluginsEnabled } from "./mcp_app_scoped_experiment";
 import {
   getRemoteMcpCatalog,
   peekRemoteMcpCatalog,
@@ -21,8 +20,6 @@ import {
   resolvePluginConnectionForApp,
   type PluginAvailability,
 } from "./mcp_plugin_availability";
-
-export { isAppScopedPluginsEnabled };
 
 /** One plugin as an app's chat sees it. */
 export interface ResolvedMcpConnection {
@@ -108,15 +105,10 @@ function cachedCatalogEntry(
   return catalog.find((e) => e.slug === catalogSlug);
 }
 
-/**
- * Every plugin's status for one app. With the experiment off, every plugin
- * serves every app through its default configuration and only `enabled`
- * counts, exactly as in builds without the feature.
- */
+/** Every plugin's status for one app. */
 export async function readPluginStatusesForApp(
   appId: number,
 ): Promise<PluginAppStatus[]> {
-  const experimentEnabled = isAppScopedPluginsEnabled();
   const [servers, defaultAppRows, assignedConfigs] = await Promise.all([
     db
       .select({
@@ -130,36 +122,32 @@ export async function readPluginStatusesForApp(
         scopedEnabled: mcpServers.scopedEnabled,
       })
       .from(mcpServers),
-    experimentEnabled
-      ? db
-          .select({ serverId: mcpServerDefaultApps.serverId })
-          .from(mcpServerDefaultApps)
-          .where(eq(mcpServerDefaultApps.appId, appId))
-      : [],
-    experimentEnabled
-      ? db
-          .select({
-            serverId: mcpAppConfigApps.serverId,
-            appConfigId: mcpAppConfigs.id,
-            name: mcpAppConfigs.name,
-            transport: mcpAppConfigs.transport,
-            oauthState: mcpAppConfigs.oauthState,
-            envEncrypted: mcpAppConfigs.envEncrypted,
-            headersEncrypted: mcpAppConfigs.headersEncrypted,
-            oauthClientId: mcpAppConfigs.oauthClientId,
-          })
-          .from(mcpAppConfigApps)
-          // Matching the plugin too means an assignment whose plugin
-          // disagrees with its configuration's is ignored.
-          .innerJoin(
-            mcpAppConfigs,
-            and(
-              eq(mcpAppConfigs.id, mcpAppConfigApps.appConfigId),
-              eq(mcpAppConfigs.serverId, mcpAppConfigApps.serverId),
-            ),
-          )
-          .where(eq(mcpAppConfigApps.appId, appId))
-      : [],
+    db
+      .select({ serverId: mcpServerDefaultApps.serverId })
+      .from(mcpServerDefaultApps)
+      .where(eq(mcpServerDefaultApps.appId, appId)),
+    db
+      .select({
+        serverId: mcpAppConfigApps.serverId,
+        appConfigId: mcpAppConfigs.id,
+        name: mcpAppConfigs.name,
+        transport: mcpAppConfigs.transport,
+        oauthState: mcpAppConfigs.oauthState,
+        envEncrypted: mcpAppConfigs.envEncrypted,
+        headersEncrypted: mcpAppConfigs.headersEncrypted,
+        oauthClientId: mcpAppConfigs.oauthClientId,
+      })
+      .from(mcpAppConfigApps)
+      // Matching the plugin too means an assignment whose plugin
+      // disagrees with its configuration's is ignored.
+      .innerJoin(
+        mcpAppConfigs,
+        and(
+          eq(mcpAppConfigs.id, mcpAppConfigApps.appConfigId),
+          eq(mcpAppConfigs.serverId, mcpAppConfigApps.serverId),
+        ),
+      )
+      .where(eq(mcpAppConfigApps.appId, appId)),
   ]);
   // Both lists are already narrowed to this app, so membership by plugin
   // is all the resolution needs.
@@ -169,7 +157,7 @@ export async function readPluginStatusesForApp(
   );
 
   return servers.map((server) => {
-    const availability = readPluginAvailability(server, experimentEnabled);
+    const availability = readPluginAvailability(server);
     const config = configByPlugin.get(server.id);
     const connection = resolvePluginConnectionForApp({
       serverId: server.id,

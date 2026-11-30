@@ -22,9 +22,9 @@ describe("plugin availability columns", () => {
     { pluginEnabled: false, defaultScope: "none" },
   ];
 
-  it.each(cases)("round-trips %o with the experiment on", (availability) => {
+  it.each(cases)("round-trips %o", (availability) => {
     expect(
-      readPluginAvailability(pluginAvailabilityColumns(availability), true),
+      readPluginAvailability(pluginAvailabilityColumns(availability)),
     ).toEqual(availability);
   });
 
@@ -42,33 +42,24 @@ describe("plugin availability columns", () => {
     }
   });
 
-  it("reads only the legacy switch with the experiment off, like older builds", () => {
-    const limited = pluginAvailabilityColumns({
-      pluginEnabled: true,
-      defaultScope: "none",
-    });
-    expect(readPluginAvailability(limited, false)).toEqual({
-      pluginEnabled: false,
-      defaultScope: "all",
-    });
-  });
-
   it("treats a plugin an older build turned on as serving every app", () => {
     const limited = pluginAvailabilityColumns({
       pluginEnabled: false,
       defaultScope: "selected",
     });
-    expect(readPluginAvailability({ ...limited, enabled: true }, true)).toEqual(
-      { pluginEnabled: true, defaultScope: "all" },
-    );
+    expect(readPluginAvailability({ ...limited, enabled: true })).toEqual({
+      pluginEnabled: true,
+      defaultScope: "all",
+    });
   });
 
   it("falls back to every app for a scope it doesn't know", () => {
     expect(
-      readPluginAvailability(
-        { enabled: false, defaultScope: "someday", scopedEnabled: true },
-        true,
-      ),
+      readPluginAvailability({
+        enabled: false,
+        defaultScope: "someday",
+        scopedEnabled: true,
+      }),
     ).toEqual({ pluginEnabled: false, defaultScope: "all" });
   });
 });

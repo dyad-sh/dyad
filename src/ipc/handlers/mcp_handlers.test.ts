@@ -94,8 +94,10 @@ vi.mock("@/db", () => ({
       },
     })),
     select: vi.fn(() => ({
-      from: () => {
-        const all = [...dbStore.values()];
+      from: (table: { id?: unknown }) => {
+        // Only plugin rows are stored; app-specific configuration tables
+        // read as empty.
+        const all = table?.id === "id" ? [...dbStore.values()] : [];
         return Object.assign(Promise.resolve(all), {
           where: (cond: { value?: unknown; notNull?: boolean }) =>
             Promise.resolve(
@@ -146,6 +148,7 @@ vi.mock("@/db", () => ({
 vi.mock("@/db/schema", () => ({
   // App-specific plugin configurations; these tests only use plugin rows.
   mcpAppConfigs: { id: "app_config_id", oauthState: "app_config_oauth_state" },
+  mcpServerDefaultApps: { serverId: "default_app_server_id" },
   mcpServers: { id: "id" },
 }));
 

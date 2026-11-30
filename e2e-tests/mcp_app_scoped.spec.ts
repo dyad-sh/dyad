@@ -45,18 +45,6 @@ testSkipIfWindows(
       .poll(() => po.settings.recordSettings().autoApproveSafeMcpTools)
       .toBe(false);
 
-    // Through the Settings page, so the renderer's settings pick it up.
-    await po.navigation.goToSettingsTab();
-    await po.page.getByRole("button", { name: "Experiments" }).click();
-    await po.page
-      .getByRole("switch", {
-        name: "Enable app-specific plugin configurations",
-      })
-      .click();
-    await expect
-      .poll(() => po.settings.recordSettings().enableAppScopedPlugins)
-      .toBe(true);
-
     // The app has to exist before a configuration can be assigned to it.
     await po.navigation.goToAppsTab();
     await po.sendPrompt("tc=basic");
@@ -101,18 +89,5 @@ testSkipIfWindows(
     await expect(
       po.page.getByText("testing-mcp-server (Lab)").first(),
     ).toBeVisible();
-  },
-);
-
-testSkipIfWindows(
-  "mcp app-scoped - the plugin page is unchanged with the experiment off",
-  async ({ po }) => {
-    await po.setUpDyadPro({ localAgent: true });
-    await addCalculatorPlugin(po);
-
-    await expect(
-      po.page.getByRole("heading", { name: "Default configuration" }),
-    ).toHaveCount(0);
-    await expect(po.page.getByTestId("plugin-app-configs")).toHaveCount(0);
   },
 );

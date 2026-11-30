@@ -13,7 +13,6 @@ import {
   setStoredConsent,
 } from "../utils/mcp_consent_store";
 import {
-  assertAppScopedPluginsEnabled,
   catalogEntryConnectionValues,
   createAppConfig,
   listAppConfigConnections,
@@ -231,7 +230,6 @@ async function readMcpServer(serverId: number): Promise<McpServer> {
 async function updateAppConfig(
   params: McpAppConfigUpdate,
 ): Promise<McpAppConfig> {
-  assertAppScopedPluginsEnabled();
   const connection = appConfigConnection(params.serverId, params.appConfigId);
   const update: Partial<typeof mcpAppConfigs.$inferInsert> = {};
   if (params.name !== undefined) {
@@ -640,7 +638,6 @@ export function registerMcpHandlers() {
   });
 
   createTypedHandler(mcpContracts.deleteAppConfig, async (_, params) => {
-    assertAppScopedPluginsEnabled();
     const connection = appConfigConnection(params.serverId, params.appConfigId);
     return await withMcpOAuthServerMutation(
       connection,
@@ -787,7 +784,7 @@ export function registerMcpHandlers() {
     return await disconnectOAuth(connection);
   });
 
-  // App-scoped plugins experiment.
+  // App-specific plugin configurations.
   createTypedHandler(mcpContracts.listAppConfigs, async () => {
     return listAppConfigs();
   });

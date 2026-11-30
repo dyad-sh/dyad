@@ -18,7 +18,6 @@ import type {
   McpListToolsResult,
 } from "@/ipc/types";
 import { queryKeys } from "@/lib/queryKeys";
-import { useSettings } from "@/hooks/useSettings";
 import {
   mcpConnectionKey,
   type McpConnectionRef,
@@ -42,11 +41,6 @@ export function mcpConsentKey(
 
 export function useMcp() {
   const queryClient = useQueryClient();
-  // App-specific configurations only exist for the user while the
-  // experiment is on; with it off, none are listed or connected to.
-  const { settings, settingsLoading } = useSettings();
-  const appScopedPluginsEnabled = !!settings?.enableAppScopedPlugins;
-
   const serversQuery = useQuery<McpServer[], Error>({
     queryKey: queryKeys.mcp.servers,
     queryFn: async () => {
@@ -59,12 +53,11 @@ export function useMcp() {
   const appConfigsQuery = useQuery<McpAppConfig[], Error>({
     queryKey: queryKeys.mcp.appConfigs,
     queryFn: () => ipc.mcp.listAppConfigs(),
-    enabled: appScopedPluginsEnabled,
     meta: { showErrorToast: true },
   });
   const appConfigs = useMemo(
-    () => (appScopedPluginsEnabled ? (appConfigsQuery.data ?? []) : []),
-    [appScopedPluginsEnabled, appConfigsQuery.data],
+    () => appConfigsQuery.data ?? [],
+    [appConfigsQuery.data],
   );
 
   const connections = useMemo<McpConnectionConfig[]>(
@@ -85,12 +78,9 @@ export function useMcp() {
     Error
   >({
     queryKey: queryKeys.mcp.toolsByServer.list({ connectionKeys }),
-    // Waits for settings, which decide whether app-specific configurations
-    // are listed, so the batch isn't run once without them and again with.
-    enabled:
-      !settingsLoading &&
-      !(appScopedPluginsEnabled && appConfigsQuery.isLoading) &&
-      connectionKeys.length > 0,
+    // Waits for the app-specific configurations, so the batch isn't run
+    // once without them and again with.
+    enabled: !appConfigsQuery.isLoading && connectionKeys.length > 0,
     queryFn: async () => {
       // Promise.allSettled (not all) so one server's listTools
       // rejection doesn't fail the whole batch. The handler returns a
@@ -413,7 +403,6 @@ export function useMcp() {
     appConfigs,
     /** Every connectable configuration: plugins and app-specific ones. */
     connections,
-    appScopedPluginsEnabled,
     toolsByServer,
     statusByServer,
     errorByServer,
@@ -428,8 +417,8 @@ export function useMcp() {
     // read. Callers that render per-server placeholders for pending
     // tool counts gate on this instead of `isLoading`.
     isServersLoading: serversQuery.isLoading,
-    isAppConfigsLoading: appScopedPluginsEnabled && appConfigsQuery.isLoading,
-    appConfigsFailed: appScopedPluginsEnabled && appConfigsQuery.isError,
+    isAppConfigsLoading: appConfigsQuery.isLoading,
+    appConfigsFailed: appConfigsQuery.isError,
     error:
       serversQuery.error || toolsByServerQuery.error || consentsQuery.error,
     refetchAll,

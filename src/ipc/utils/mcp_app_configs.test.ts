@@ -7,7 +7,6 @@ import {
 } from "@/shared/mcp_connection_ref";
 
 const mocks = vi.hoisted(() => ({
-  settings: { enableAppScopedPlugins: true } as Record<string, unknown>,
   catalog: [] as unknown[],
   catalogCached: true,
   catalogFetches: 0,
@@ -21,7 +20,7 @@ vi.mock("electron", () => ({
 }));
 
 vi.mock("@/main/settings", () => ({
-  readSettings: () => mocks.settings,
+  readSettings: () => ({}),
 }));
 
 vi.mock("@/ipc/shared/remote_mcp_catalog", () => ({
@@ -103,7 +102,6 @@ async function connectionsFor(appId: number): Promise<McpConnectionRef[]> {
 beforeEach(() => {
   db = createInMemoryTestDb();
   setDatabaseForTesting(db);
-  mocks.settings = { enableAppScopedPlugins: true };
   mocks.catalog = [];
   mocks.catalogCached = true;
   mocks.catalogFetches = 0;
@@ -172,14 +170,6 @@ describe("app-specific plugin configurations", () => {
 
     const [remaining] = await listAppConfigs(serverId);
     expect(remaining).toMatchObject({ id: config.id, appIds: [] });
-  });
-
-  it("is refused while the experiment is off", async () => {
-    const serverId = insertPlugin();
-    mocks.settings = {};
-    await expect(
-      createAppConfig({ serverId, name: "Lab", appIds: [] }),
-    ).rejects.toThrow(/turned off/);
   });
 
   it("starts a catalog plugin's configuration from the catalog, not the default's credentials", async () => {
@@ -318,41 +308,6 @@ describe("app-specific plugin configurations", () => {
     // the catalog.
     expect(await connectionsFor(lab)).toEqual([config.connection]);
     expect(mocks.catalogFetches).toBe(1);
-  });
-
-  it("won't change an app-specific configuration's approvals while the experiment is off", async () => {
-    const serverId = insertPlugin();
-    const config = await createAppConfig({
-      serverId,
-      name: "Lab",
-      appIds: [],
-    });
-
-    mocks.settings = {};
-
-    await expect(
-      setStoredConsent(config.connection, "deploy", "always"),
-    ).rejects.toThrow(/not found/);
-    // The plugin's own approvals still work.
-    await expect(
-      setStoredConsent(pluginConnection(serverId), "deploy", "always"),
-    ).resolves.toMatchObject({ consent: "always" });
-  });
-
-  it("reads an app-specific configuration as missing while the experiment is off", async () => {
-    const serverId = insertPlugin();
-    const config = await createAppConfig({
-      serverId,
-      name: "Lab",
-      appIds: [],
-    });
-
-    mocks.settings = {};
-
-    expect(await readMcpConnection(config.connection)).toBeUndefined();
-    expect(await readMcpConnection(pluginConnection(serverId))).toMatchObject({
-      pluginName: "Coolify",
-    });
   });
 
   it("refuses a configuration when the catalog entry changed transport", async () => {
@@ -580,41 +535,6 @@ describe("the default configuration's scope", () => {
       .run();
 
     expect(await connectionsFor(other)).toEqual([pluginConnection(serverId)]);
-  });
-});
-
-describe("with the experiment off", () => {
-  it("uses every enabled plugin's default in every app, ignoring app configurations", async () => {
-    const lab = insertApp("Lab");
-    const serverId = insertPlugin();
-    const disabled = insertPlugin({ name: "Off", enabled: false });
-    await createAppConfig({ serverId, name: "Lab", appIds: [lab] });
-
-    mocks.settings = {};
-
-    expect(await connectionsFor(lab)).toEqual([pluginConnection(serverId)]);
-    const statuses = await readPluginStatusesForApp(lab);
-    expect(statuses.find((s) => s.serverId === disabled)?.availability).toEqual(
-      { pluginEnabled: false, defaultScope: "all" },
-    );
-  });
-
-  it("turning a limited plugin on with the switch makes it serve every app, as in older builds", async () => {
-    const serverId = insertPlugin();
-    await setPluginAvailability({
-      serverId,
-      defaultScope: "none",
-      defaultAppIds: [],
-    });
-    setPluginSwitch(serverId, false);
-
-    mocks.settings = {};
-    setPluginSwitch(serverId, true);
-
-    expect(pluginRow(serverId)).toMatchObject({
-      enabled: true,
-      defaultScope: "all",
-    });
   });
 });
 

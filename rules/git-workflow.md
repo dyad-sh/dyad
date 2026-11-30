@@ -366,15 +366,9 @@ stack's genuinely new commits.
 
 ### Handling unstaged changes during rebase
 
-If `git rebase` fails with "You have unstaged changes" (common with spurious `package-lock.json` changes):
+If `git rebase` fails with "You have unstaged changes" (common with spurious `package-lock.json` changes), look at the diff before setting it aside. The stash stack is shared across worktrees, so never use bare `git stash` / `git stash pop`. Keep real work in a temporary WIP commit, or in a tagged stash that you `git stash apply <sha>` by SHA afterward.
 
-```bash
-git stash push -m "Stashing changes before rebase"
-git rebase upstream/main
-git stash pop
-```
-
-The stashed changes will be automatically merged back after the rebase completes.
+A worktree can also carry leftover unpinned-oxfmt collateral from an earlier session. Recognize it by diffs only under `.oxfmtrc.json` `ignorePatterns` paths: de-indented code blocks in `e2e-tests/fixtures/*.md`, reflowed `src/prompts/guides/*.ts`, or a `saas-api-events-large.json` grown by about 33k lines. The `"libc"` lockfile hunk often comes with it. None of this should be committed, so do not stash it and reapply it. Save it with `git diff --binary > <scratchpad>/pre-rebase.patch`, then `git restore -- .`.
 
 ### Conflict resolution tips
 

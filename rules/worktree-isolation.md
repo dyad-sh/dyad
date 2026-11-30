@@ -426,6 +426,11 @@ worktree use the app's original folder.
   repair turn. Forking its conversation and retrying integration are separate
   operations. Identify repairs from the user message's turn intent ID; forks
   omit delivery IDs, so use Dyad's generated repair prompt there.
+  In `MessagesList` the footer's `showFallbackButtons` is no longer
+  `!showModifiedFilesCard`, since #5045 hides both while the chat belongs to
+  another app. Hiding the card for a repair turn must also add `isRepairTurn`
+  to `showFallbackButtons`. Otherwise the turn loses its disabled Undo/Retry
+  buttons.
 - Undo/Retry for an isolated chat call `workspace:undo-turns`, which reverts
   only the chat's own first-parent non-merge commits. Restore-to-message with
   a codebase restore refuses for isolated chats, and so does a version

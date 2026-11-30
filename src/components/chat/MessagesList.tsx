@@ -574,8 +574,7 @@ function FooterComponent({ context }: { context?: FooterContext }) {
   const showModifiedFilesCard =
     !isRepairTurn && lastTurnHasCommit && chatBelongsToSelectedApp;
   const showFallbackButtons =
-    !chatInOtherApp &&
-    (isRepairTurn || !lastTurnHasCommit || appId == null);
+    !chatInOtherApp && (isRepairTurn || !lastTurnHasCommit || appId == null);
   const currentPendingRevert =
     pendingRevert &&
     isCurrentContext(

@@ -28,7 +28,11 @@ export const SUPABASE_LOG_RECENT_OVERLAP_MS = 2 * 60 * 1000;
 /** Window read_logs queries when the agent supplies no time bounds. */
 export const DEFAULT_LOG_READ_WINDOW_MS = 5 * 60 * 1000;
 
-/** Interval between background polls while polling is enabled. */
+/**
+ * Interval between background polls while polling is enabled. Each poll can
+ * cost ~100 MB of Supabase log quota; see
+ * DEFAULT_AUTO_FETCH_SUPABASE_EDGE_FUNCTION_LOGS before shortening it.
+ */
 export const EDGE_LOGS_POLL_INTERVAL_MS = 5_000;
 
 /** Interval between background polls while Supabase rejects the credentials. */

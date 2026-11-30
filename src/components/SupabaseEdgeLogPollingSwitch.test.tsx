@@ -42,6 +42,16 @@ it("defaults to off for users without a saved preference", () => {
   ).toBeTruthy();
 });
 
+it("warns about Supabase log quota before polling is turned on", () => {
+  render(<SupabaseEdgeLogPollingSwitch />);
+  expect(getToggle().getAttribute("aria-checked")).toBe("false");
+  expect(
+    screen.getByRole("switch", {
+      description: /uses a lot of your Supabase log quota/,
+    }),
+  ).toBeTruthy();
+});
+
 it("persists turning polling on and off", () => {
   const view = render(<SupabaseEdgeLogPollingSwitch />);
   fireEvent.click(

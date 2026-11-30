@@ -3,6 +3,7 @@ import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { useSettings } from "@/hooks/useSettings";
 import { DEFAULT_AUTO_FETCH_SUPABASE_EDGE_FUNCTION_LOGS } from "@/shared/settings_defaults";
+import { AlertTriangle } from "lucide-react";
 
 export function SupabaseEdgeLogPollingSwitch() {
   const { settings, settingsLoading, refreshSettings, updateSettings } =
@@ -18,7 +19,7 @@ export function SupabaseEdgeLogPollingSwitch() {
           <Switch
             id="auto-fetch-supabase-edge-function-logs"
             aria-labelledby="supabase-edge-logs-label"
-            aria-describedby="supabase-edge-logs-description"
+            aria-describedby="supabase-edge-logs-description supabase-edge-logs-quota-warning"
             checked={isEnabled}
             onCheckedChange={(checked) => {
               // The settings mutation displays its own error toast.
@@ -46,6 +47,18 @@ export function SupabaseEdgeLogPollingSwitch() {
           is off, the agent can still fetch Edge Function logs on demand while
           debugging.
         </p>
+        <div
+          id="supabase-edge-logs-quota-warning"
+          className="flex items-start gap-2 rounded bg-amber-50 p-2 text-xs text-amber-700 dark:bg-amber-950/20 dark:text-amber-300"
+        >
+          <AlertTriangle aria-hidden className="mt-px size-3.5 shrink-0" />
+          <p>
+            Polling uses a lot of your Supabase log quota, because each poll
+            reads the most recent logs. It can use up your quota quickly,
+            especially on the Free plan. Leave this off unless you need live
+            logs in the console.
+          </p>
+        </div>
         {!settings && (
           <div className="space-y-2">
             <p role="status" className="text-sm text-muted-foreground">

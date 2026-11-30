@@ -47,7 +47,9 @@ function renderHint(store = createStore()) {
 it("explains disabled polling and opens its exact setting", async () => {
   renderHint();
   expect(
-    screen.getByText(/Automatic Supabase Edge Function logs are off/),
+    screen.getByText(
+      /Automatic Supabase Edge Function logs are off to save your Supabase log quota/,
+    ),
   ).toBeTruthy();
   await act(async () =>
     fireEvent.click(screen.getByRole("button", { name: "Open log settings" })),

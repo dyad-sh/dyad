@@ -31,8 +31,8 @@ export function SupabaseEdgeLogPollingHint({
   return (
     <div className="flex items-start gap-2 px-4 py-2 text-sm text-muted-foreground">
       <p className="min-w-0 flex-1">
-        Automatic Supabase Edge Function logs are off. The agent can still fetch
-        them while debugging.{" "}
+        Automatic Supabase Edge Function logs are off to save your Supabase log
+        quota. The agent can still fetch them while debugging.{" "}
         <Button
           variant="link"
           className="h-auto p-0 text-sm"

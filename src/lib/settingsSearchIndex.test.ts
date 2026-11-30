@@ -239,8 +239,9 @@ describe("SETTINGS_SEARCH_INDEX", () => {
       sectionLabel: "Integrations",
     });
     expect(item?.description).toContain("on demand");
+    expect(item?.description).toContain("Supabase log quota");
     expect(item?.keywords).toEqual(
-      expect.arrayContaining(["supabase", "logs", "polling"]),
+      expect.arrayContaining(["supabase", "logs", "polling", "quota"]),
     );
   });
 });

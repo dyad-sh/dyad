@@ -162,6 +162,8 @@ describe("Plugins catalog (integration)", () => {
       }),
     );
     const detail = await screen.findByTestId("plugin-detail");
+    // The tools list starts collapsed.
+    fireEvent.click(await within(detail).findByTestId("plugin-tools-toggle"));
     await within(detail).findByText("calculator_add", {}, { timeout: 15_000 });
     expect(detail.textContent).toContain("Catalog");
 

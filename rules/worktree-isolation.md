@@ -22,8 +22,8 @@ worktree use the app's original folder.
   chat's workspace. Use `chatWorkspaceService.resolveChatAppPath(chatId)` or
   `getActiveWorkspaceForChat` outside a turn.
 - `.dyad` state that must outlive a workspace (plans, todos) uses
-  `ctx.dyadMetadataPath`. Media/attachments are mirrored into the worktree at
-  turn start. Generated images are saved to the app immediately. Other new
+  `ctx.dyadMetadataPath`. Media/attachments (with the folders zip attachments
+  were unpacked into) are mirrored into the worktree at turn start. Generated images are saved to the app immediately. Other new
   media files are mirrored back at settlement. The chat's plan files are
   mirrored in too (`/implement-plan` edits the working plan with ordinary
   file tools). The working plan is copied back only if the turn changed it
@@ -108,9 +108,9 @@ worktree use the app's original folder.
   app's own folder: an isolated turn (agent tools, `copy_file`, Build mode,
   turn finalization) also passes `workspaceKey` / `sourceWorkspace` so the
   capture reads the worktree (read-claimed on its key) and never prunes
-  functions the worktree lacks. Such a deploy is refused during a recording
-  instead of deferred, since the deferred sync reconciles from the app's
-  folder.
+  functions the worktree lacks. Such a deploy, and a function deletion
+  passed the same `workspaceKey`, is refused during a recording instead of
+  deferred, since the deferred sync reconciles from the app's folder.
 - To bring the deployed functions back in line with the app's folder,
   `resyncSupabaseFunctionsFromApp` redeploys from the main folder after a
   merge lands (what the squash changed plus every file the chat's own
@@ -179,7 +179,7 @@ worktree use the app's original folder.
   this worktree's registration (`withdrawWorktreeRegistration`), never
   `git worktree prune`.
 - Cleanup that cannot remove a worktree folder (failed creation, an
-  interrupted "creating" row, the orphan sweep) keeps its ownership marker
+  interrupted "creating" row, app deletion, the orphan sweep) keeps its ownership marker
   while the folder survives, so the next startup's orphan sweep retries
   through the marker's `sourceRepoPath`. Only `ENOENT`/`ENOTDIR` counts as
   gone (`removeMarkerIfFolderGone`); never `existsSync`, which also returns
@@ -270,7 +270,8 @@ worktree use the app's original folder.
   is true for a hard link to a file outside the worktree, and Windows has no
   `O_NOFOLLOW`. `replaceWithCopy` writes a new file in the worktree's
   `.dyad/` (exclusive create; Git ignores it there, so a crash leftover is
-  never committed) and renames it over the destination, which replaces the
+  never committed, and the next sync deletes it) and renames it over the
+  destination, with the narrower of the two copies' modes, which replaces the
   entry itself and keeps the old file whole if the write fails. Compaction keeps its transcript
   backup in the app's folder too (`durableAppPath`), and turns mirror the
   chat's `.dyad/chats/<id>/` backups in.
@@ -393,8 +394,12 @@ worktree use the app's original folder.
   validating without one would never publish.
 - Undo's interrupted-edits checkpoint stages from the worktree root, like
   conflict resolution.
-- App deletion calls `stopIntegrationForApp` before `drain()`, and prunes the
-  repository's worktree registrations after removing the folders.
+- App deletion calls `stopIntegrationForApp` before `drain()`. After removing
+  each folder it withdraws only that worktree's registration
+  (`withdrawWorktreeRegistration`); a folder it cannot remove keeps its
+  marker. Never `git worktree prune` (here, or when a turn recreates a
+  checkout deleted by hand): it is repository-wide, and drops the user's own
+  worktrees that are briefly unreachable.
 - Proposal approval passes `refuseWhileMerging`: the merge check must happen
   under the reservation, because a merge can start (and conflict) while the
   approval waits. Never release such a reservation through `settle()`, which

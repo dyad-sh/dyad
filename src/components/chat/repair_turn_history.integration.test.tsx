@@ -1,9 +1,25 @@
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { expect, it } from "vitest";
 import { messages } from "@/db/schema";
 import { setupHybridChatHarness } from "@/testing/hybrid_chat_harness";
 import { h } from "@/testing/hybrid.setup";
 import { WORKSPACE_REPAIR_HISTORY_REASON } from "@/shared/workspace_repair_turn";
+
+// Restore and fork controls stay disabled until the version-preview
+// connection is ready, and clicking a disabled button does nothing.
+async function enabledButton(name: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const button = screen.getByRole("button", { name });
+    expect(button.hasAttribute("disabled")).toBe(false);
+    return button;
+  });
+}
 
 it("disables repair history actions while allowing a chat-only fork and ordinary restores", async () => {
   const harness = await setupHybridChatHarness({
@@ -30,7 +46,7 @@ it("disables repair history actions while allowing a chat-only fork and ordinary
       screen.getByRole("button", { name: "Retry" }).hasAttribute("disabled"),
     ).toBe(true);
     expect(screen.getByText(WORKSPACE_REPAIR_HISTORY_REASON)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Fork chat" }));
+    fireEvent.click(await enabledButton("Fork chat"));
     const repairDialog = within(await screen.findByRole("alertdialog"));
     expect(
       repairDialog
@@ -41,9 +57,7 @@ it("disables repair history actions while allowing a chat-only fork and ordinary
       repairDialog.getByTestId("fork-chat-button").hasAttribute("disabled"),
     ).toBe(false);
     fireEvent.click(repairDialog.getByRole("button", { name: "Cancel" }));
-    fireEvent.click(
-      screen.getByRole("button", { name: "Restore to this point" }),
-    );
+    fireEvent.click(await enabledButton("Restore to this point"));
     const normalDialog = within(await screen.findByRole("alertdialog"));
     expect(
       normalDialog

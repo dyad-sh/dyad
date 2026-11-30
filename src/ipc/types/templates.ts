@@ -63,8 +63,9 @@ export const ApplyAppTemplateResultSchema = z.object({
   needsRestart: z.boolean(),
   // The runtime to restart: the chat's isolated workspace when the new
   // template was brought into it (the chat previews that), else the app.
-  // For a chat with a worktree, the app folder's dev server stays stopped
-  // until something previews it again (the preview panel starts it then).
+  // When the template was applied and the chat has a worktree, the app
+  // folder's dev server stays stopped until something previews it again (the
+  // preview panel starts it then). A no-op application restarts the app.
   runtimeAppId: z.number(),
 });
 

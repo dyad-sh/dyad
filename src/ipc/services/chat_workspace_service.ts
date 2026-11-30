@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { promises as fsPromises } from "node:fs";
 import path from "node:path";
@@ -30,13 +31,16 @@ import {
   listPathsChangedByOwnCommits,
   listUncommittedPaths,
   mergeIntoWorkspace,
-  pruneGitWorktrees,
   readMergeConflicts,
   removeLinkedWorktree,
   repairLinkedWorktrees,
   restoreMissingTrackedFiles,
 } from "@/ipc/utils/git_worktree_utils";
 import { runningApps, stopAppByInfo } from "@/ipc/utils/process_manager";
+import {
+  removeWorkspaceDirectory,
+  withdrawWorktreeRegistration,
+} from "./git_overlay_workspace";
 import { appRunActorService } from "./app_run_actor_service";
 import { appRuntimeService } from "./app_runtime_service";
 import {
@@ -256,13 +260,14 @@ async function unmergedSupabaseFunctionChanges(
  * and remove it: only marked folders are ever deleted. Only a definite
  * "not there" counts as gone: a folder that cannot be inspected (permission
  * denied, I/O error) may still exist, so its marker stays for the sweep.
+ * Returns whether the folder is gone.
  */
 export async function removeMarkerIfFolderGone(
   worktreeRoot: string,
-): Promise<void> {
+): Promise<boolean> {
   try {
     await fsPromises.lstat(worktreeRoot);
-    return;
+    return false;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== "ENOENT" && code !== "ENOTDIR") {
@@ -270,12 +275,24 @@ export async function removeMarkerIfFolderGone(
         `Kept the ownership marker of ${worktreeRoot}: its folder could not be inspected`,
         error,
       );
-      return;
+      return false;
     }
   }
   await fsPromises
     .rm(markerPath(worktreeRoot), { force: true })
     .catch(() => undefined);
+  return true;
+}
+
+/** Whether a folder is definitely not there: only ENOENT/ENOTDIR count. */
+async function isFolderGone(folder: string): Promise<boolean> {
+  try {
+    await fsPromises.lstat(folder);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
 }
 
 async function writeMarker(
@@ -366,6 +383,48 @@ async function uniqueBranchName(
 }
 
 /**
+ * A zip attachment's unpacked contents (`extractedDirNameForStoredFile`).
+ * Staging (`.extracting-*`) and replaced (`.old-*`) copies are never mirrored.
+ */
+const UNPACKED_ARCHIVE_DIR = /^[0-9a-f]{64}-unpacked$/;
+
+/**
+ * Copies one unpacked archive into a workspace's media folder. Its contents
+ * depend only on the archive's bytes, so a copy already there is kept. The
+ * copy is staged and renamed into place, so a failure never leaves a partial
+ * directory that later turns would take for a complete one. Only directories
+ * and regular files are copied: a link inside it is neither copied nor
+ * followed.
+ */
+async function mirrorUnpackedArchive(
+  fromDir: string,
+  toDir: string,
+  name: string,
+): Promise<void> {
+  const destination = path.join(toDir, name);
+  if (fs.existsSync(destination)) return;
+  const staging = path.join(toDir, `${name}.extracting-${randomUUID()}`);
+  try {
+    await fsPromises.cp(path.join(fromDir, name), staging, {
+      recursive: true,
+      errorOnExist: true,
+      force: false,
+      mode: fs.constants.COPYFILE_FICLONE,
+      filter: async (source) => {
+        const stat = await fsPromises.lstat(source);
+        return stat.isDirectory() || stat.isFile();
+      },
+    });
+    await fsPromises.rename(staging, destination);
+  } catch (error) {
+    await fsPromises
+      .rm(staging, { recursive: true, force: true })
+      .catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
  * Uploaded attachments and generated media live in the original folder's
  * `.dyad/media` (gitignored). Agent tools resolve them relative to the folder
  * they work in, so a turn in a worktree gets the original's media mirrored in
@@ -377,9 +436,15 @@ async function mirrorMedia(
   toAppPath: string,
   {
     includeManifest,
+    includeUnpackedArchives = false,
     skip,
   }: {
     includeManifest: boolean;
+    /**
+     * Also copy the directories zip attachments were unpacked into: the
+     * manifest names their entries, which agent tools read in the worktree.
+     */
+    includeUnpackedArchives?: boolean;
     /** File names never to copy (those that were there before the turn). */
     skip?: ReadonlySet<string>;
   },
@@ -394,6 +459,17 @@ async function mirrorMedia(
   }
   await fsPromises.mkdir(toDir, { recursive: true });
   for (const entry of entries) {
+    // A Dirent describes the entry itself, so a link is neither a file nor a
+    // directory here and is never followed.
+    if (entry.isDirectory()) {
+      if (!includeUnpackedArchives || !UNPACKED_ARCHIVE_DIR.test(entry.name)) {
+        continue;
+      }
+      await mirrorUnpackedArchive(fromDir, toDir, entry.name).catch((error) =>
+        logger.warn(`Failed to mirror unpacked archive ${entry.name}`, error),
+      );
+      continue;
+    }
     if (!entry.isFile()) continue;
     const isManifest = entry.name === ATTACHMENTS_MANIFEST_FILE;
     if (isManifest && !includeManifest) continue;
@@ -548,6 +624,7 @@ async function mirrorIntoWorkspace(
   const workspaceAppPath = getWorkspaceAppPath(workspace);
   await mirrorMedia(originalAppPath, workspaceAppPath, {
     includeManifest: true,
+    includeUnpackedArchives: true,
   });
   await mirrorChatBackupsIn(originalAppPath, workspaceAppPath, chatId);
   // Media already here is not the turn's to copy back: the user may delete,
@@ -951,7 +1028,14 @@ class ChatWorkspaceService {
     }
     const original = await getOriginalAppPath(workspace.appId);
     if (!original) return null;
-    await pruneGitWorktrees(original);
+    // Its stale registration would block checking the branch out again.
+    // Withdraw only this one, and only once the folder is definitely gone (Git
+    // would delete one still there): `git worktree prune` is repository-wide
+    // and would also drop the user's own worktrees that are briefly
+    // unreachable (an unmounted drive).
+    if (await isFolderGone(workspace.path)) {
+      await withdrawWorktreeRegistration(original, workspace.path);
+    }
     if (
       !(await gitBranchExists({ path: original, branch: workspace.branch }))
     ) {
@@ -1768,31 +1852,38 @@ class ChatWorkspaceService {
     }
   }
 
-  /** Disposes runtimes and deletes worktree folders after app deletion. */
+  /**
+   * Disposes runtimes and deletes worktree folders after app deletion. A
+   * folder that cannot be deleted yet (a file still held open on Windows)
+   * keeps its ownership marker, so the next startup's orphan sweep retries
+   * it: the workspace rows are already gone with the app.
+   */
   async cleanUpAfterAppDeletion(
     workspaces: readonly ChatWorkspaceRow[],
   ): Promise<void> {
-    const repositories = new Set<string>();
     for (const workspace of workspaces) {
       await this.disposeWorkspaceRuntime(workspace.id);
       const marker = await readMarker(workspace.path);
-      if (marker) repositories.add(marker.sourceRepoPath);
-      await fsPromises
-        .rm(workspace.path, { recursive: true, force: true })
-        .catch(() => undefined);
-      await fsPromises
-        .rm(markerPath(workspace.path), { force: true })
-        .catch(() => undefined);
-    }
-    // An app in a subfolder of a repository outlives it with that
-    // repository: drop the worktree registrations of the deleted folders so
-    // their branches can be checked out again. The branches stay, since they
-    // may hold work that was never merged.
-    for (const repository of repositories) {
-      if (!fs.existsSync(repository)) continue;
-      await pruneGitWorktrees(repository).catch((error) =>
-        logger.warn(`Failed to prune worktrees of ${repository}`, error),
+      // Retries while the just-stopped preview's handles close.
+      await removeWorkspaceDirectory(workspace.path).catch((error) =>
+        logger.warn(
+          `Failed to remove worktree ${workspace.path} of a deleted app; the next startup retries`,
+          error,
+        ),
       );
+      if (!(await removeMarkerIfFolderGone(workspace.path))) continue;
+      // An app in a subfolder of a repository outlives it with that
+      // repository: drop this deleted folder's registration so its branch
+      // can be checked out again. Only this one: `git worktree prune` is
+      // repository-wide and would also drop the user's own worktrees that
+      // are briefly unreachable (an unmounted drive). The branch stays, since
+      // it may hold work that was never merged.
+      if (marker && fs.existsSync(marker.sourceRepoPath)) {
+        await withdrawWorktreeRegistration(
+          marker.sourceRepoPath,
+          workspace.path,
+        );
+      }
     }
   }
 

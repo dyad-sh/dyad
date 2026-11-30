@@ -9,6 +9,41 @@ const logger = log.scope("workspace_environment");
 
 const ENVIRONMENT_PATHSPEC = ":(glob).env*";
 
+const TEMPORARY_PREFIX = "env-sync-";
+
+/**
+ * Deletes copies a crashed sync left in the workspace's `.dyad/` between its
+ * write and its rename. Only other processes' files: this process's own are
+ * in flight, or were already removed by `replaceWithCopy` when it failed.
+ */
+async function removeCrashLeftovers(toAppPath: string): Promise<void> {
+  const directory = path.join(toAppPath, ".dyad");
+  let names: string[];
+  try {
+    names = await fsPromises.readdir(directory);
+  } catch {
+    return;
+  }
+  const ownPrefix = `${TEMPORARY_PREFIX}${process.pid}-`;
+  const leftovers = names.filter(
+    (name) =>
+      name.startsWith(TEMPORARY_PREFIX) &&
+      name.endsWith(".tmp") &&
+      !name.startsWith(ownPrefix),
+  );
+  for (const name of leftovers) {
+    // Not recursive: only a leftover file is ever removed.
+    await fsPromises
+      .rm(path.join(directory, name), { force: true })
+      .catch((error) =>
+        logger.warn(
+          `Failed to remove leftover environment copy ${name}`,
+          error,
+        ),
+      );
+  }
+}
+
 /**
  * Replaces `destination` with a copy of `source` without ever opening the
  * destination: the content goes to a new temporary file (exclusive create,
@@ -17,7 +52,8 @@ const ENVIRONMENT_PATHSPEC = ":(glob).env*";
  * swapped in after an earlier check is replaced, never written through, on
  * every platform; and a failed write leaves the old file whole. The temporary
  * file lives in the workspace's `.dyad/`, which Git ignores there, so one
- * left behind by a crash is never committed by the chat.
+ * left behind by a crash is never committed by the chat, and the next sync
+ * deletes it ({@link removeCrashLeftovers}).
  */
 async function replaceWithCopy(
   source: string,
@@ -29,7 +65,7 @@ async function replaceWithCopy(
   await fsPromises.mkdir(temporaryDirectory, { recursive: true });
   const temporary = path.join(
     temporaryDirectory,
-    `env-sync-${process.pid}-${randomUUID()}.tmp`,
+    `${TEMPORARY_PREFIX}${process.pid}-${randomUUID()}.tmp`,
   );
   try {
     await fsPromises.writeFile(temporary, content, {
@@ -132,6 +168,7 @@ export async function syncEnvironmentFiles(
   fromAppPath: string,
   toAppPath: string,
 ): Promise<void> {
+  await removeCrashLeftovers(toAppPath);
   let entries: fs.Dirent[];
   try {
     entries = await fsPromises.readdir(fromAppPath, { withFileTypes: true });
@@ -183,7 +220,13 @@ export async function syncEnvironmentFiles(
       if (destinationStat && destinationStat.mtimeMs >= sourceStat.mtimeMs) {
         continue;
       }
-      await replaceWithCopy(source, destination, sourceStat.mode);
+      // Never wider than either copy: refreshing a worktree file restricted
+      // to 0600 from a 0644 app copy keeps it at 0600.
+      await replaceWithCopy(
+        source,
+        destination,
+        sourceStat.mode & (destinationStat?.mode ?? 0o777),
+      );
     } catch (error) {
       logger.warn(`Failed to copy ${entry.name} into the workspace`, error);
     }

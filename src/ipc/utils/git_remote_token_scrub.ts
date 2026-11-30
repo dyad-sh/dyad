@@ -62,6 +62,10 @@ export async function scrubTokensFromRemotes(): Promise<void> {
     const hostsByConfig = new Map<string, Set<string>>();
     for (const app of allApps) {
       const appPath = getDyadAppPath(app.path);
+      // A missing app folder would make the ancestor search below find
+      // whatever repository happens to contain its old location.
+      const appStat = await fs.stat(appPath).catch(() => null);
+      if (!appStat?.isDirectory()) continue;
       // The config is shared by every worktree, so resolve the common Git
       // directory of the checkout the app lives in rather than assuming
       // `<appPath>/.git` is a directory.

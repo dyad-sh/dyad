@@ -91,6 +91,7 @@ import {
 import { registerChatHandlers } from "@/ipc/handlers/chat_handlers";
 import { registerWorkspaceHandlers } from "@/ipc/handlers/workspace_handlers";
 import * as gitWorktreeUtils from "@/ipc/utils/git_worktree_utils";
+import * as gitOverlayWorkspace from "@/ipc/services/git_overlay_workspace";
 import * as chatJournalCleanup from "@/ipc/services/chat_journal_cleanup";
 import * as workspaceSupabaseSync from "@/ipc/services/workspace_supabase_sync";
 import type { ChatWorkspaceStatus, Version } from "@/ipc/types";
@@ -2762,5 +2763,126 @@ describe("worktree isolation (integration)", () => {
     expect(fs.existsSync(path.join(mediaDir, "kept.png"))).toBe(false);
     expect(fs.existsSync(path.join(mediaDir, "generated.png"))).toBe(true);
     await discardWorkspace(chatId);
+  }, 60_000);
+
+  it("mirrors a zip attachment's unpacked files into the worktree", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    const mediaDir = path.join(harness.appDir, ".dyad", "media");
+    const unpacked = `${"a".repeat(64)}-unpacked`;
+    const entry = path.join(mediaDir, unpacked, "src", "main.ts");
+    fs.mkdirSync(path.dirname(entry), { recursive: true });
+    fs.writeFileSync(entry, "export {};\n");
+    const outside = path.join(path.dirname(harness.appDir), "outside.txt");
+    fs.writeFileSync(outside, "not part of the archive");
+    fs.symlinkSync(outside, path.join(mediaDir, unpacked, "link.txt"));
+    // A staging copy is never mirrored.
+    const staging = `${unpacked}.extracting-1`;
+    fs.mkdirSync(path.join(mediaDir, staging));
+    const turn = await prepareWritable(chatId);
+    try {
+      const mirrored = path.join(turn.appPath, ".dyad", "media");
+      expect(
+        fs.readFileSync(
+          path.join(mirrored, unpacked, "src", "main.ts"),
+          "utf8",
+        ),
+      ).toBe("export {};\n");
+      expect(fs.existsSync(path.join(mirrored, unpacked, "link.txt"))).toBe(
+        false,
+      );
+      expect(fs.existsSync(path.join(mirrored, staging))).toBe(false);
+      turn.outcome.completed = true;
+    } finally {
+      await turn.settle();
+      fs.rmSync(path.join(mediaDir, unpacked), { recursive: true });
+      fs.rmSync(path.join(mediaDir, staging), { recursive: true });
+      fs.rmSync(outside);
+    }
+    await discardWorkspace(chatId);
+  }, 60_000);
+
+  /**
+   * A worktree of the user's own whose folder is briefly unreachable (an
+   * unmounted drive). `git worktree prune` would drop its registration.
+   */
+  function addUnreachableUserWorktree() {
+    const folder = path.join(
+      path.dirname(harness.appDir),
+      `user-worktree-${Date.now()}`,
+    );
+    git(["worktree", "add", "-q", "--detach", folder]);
+    const aside = `${folder}-unmounted`;
+    fs.renameSync(folder, aside);
+    return {
+      folder,
+      remount() {
+        fs.renameSync(aside, folder);
+        expect(listedWorktrees(harness.appDir)).toContain(
+          fs.realpathSync.native(folder),
+        );
+        // Its .git file still points at a registration.
+        git(["status", "--short"], folder);
+        git(["worktree", "remove", "--force", folder]);
+      },
+    };
+  }
+
+  const isListed = (folder: string) =>
+    listedWorktrees(harness.appDir).some(
+      (listed) => path.basename(listed) === path.basename(folder),
+    );
+
+  it("recreates a worktree deleted by hand without unregistering the user's", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await (await prepareWritable(chatId)).settle();
+    const workspace = getWorkspaceForChat(chatId)!;
+    const userWorktree = addUnreachableUserWorktree();
+    fs.rmSync(workspace.path, { recursive: true, force: true });
+
+    await (await prepareWritable(chatId)).settle();
+
+    expect(fs.existsSync(getWorkspaceAppPath(workspace))).toBe(true);
+    expect(isListed(workspace.path)).toBe(true);
+    userWorktree.remount();
+    await discardWorkspace(chatId);
+  }, 60_000);
+
+  it("keeps a deleted app's worktree marker until its folder is gone", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await (await prepareWritable(chatId)).settle();
+    const workspace = getWorkspaceForChat(chatId)!;
+    const marker = `${workspace.path}.owner.json`;
+    expect(fs.existsSync(marker)).toBe(true);
+    const userWorktree = addUnreachableUserWorktree();
+
+    // A file is still held open (Windows), so the folder survives.
+    const removal = vi
+      .spyOn(gitOverlayWorkspace, "removeWorkspaceDirectory")
+      .mockRejectedValueOnce(
+        Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" }),
+      );
+    try {
+      await chatWorkspaceService.cleanUpAfterAppDeletion([workspace]);
+    } finally {
+      removal.mockRestore();
+    }
+    // The startup orphan sweep finds the folder only through its marker.
+    expect(fs.existsSync(workspace.path)).toBe(true);
+    expect(fs.existsSync(marker)).toBe(true);
+    expect(isListed(workspace.path)).toBe(true);
+
+    await chatWorkspaceService.cleanUpAfterAppDeletion([workspace]);
+    expect(fs.existsSync(workspace.path)).toBe(false);
+    expect(fs.existsSync(marker)).toBe(false);
+    // Only the deleted folder's registration is withdrawn.
+    expect(isListed(workspace.path)).toBe(false);
+    userWorktree.remount();
+    harness.db
+      .delete(chatWorkspaces)
+      .where(eq(chatWorkspaces.chatId, chatId))
+      .run();
   }, 60_000);
 });

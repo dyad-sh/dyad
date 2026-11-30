@@ -137,6 +137,31 @@ describe.runIf(process.platform !== "win32")(
       ).rejects.toMatchObject({ code: "ENOENT" });
     });
 
+    it("refuses Git metadata in an ordinary turn's worktree", async () => {
+      // A linked worktree's root .git is a file naming its repository.
+      await fs.writeFile(path.join(appPath, ".git"), "gitdir: /repo/.git");
+      await fs.symlink(".git", path.join(appPath, "metadata"));
+      await expect(
+        prepareAgentFileMutation(context(), ".git", "write"),
+      ).rejects.toThrow(/Git metadata/);
+      await expect(
+        prepareAgentFileMutation(context(), "metadata", "write"),
+      ).rejects.toThrow(/Git metadata/);
+      await expect(
+        prepareAgentFileMutation(context(), "nested/.git/config", "write"),
+      ).rejects.toThrow(/Git metadata/);
+      await expect(
+        deleteFileTool.execute({ path: ".git" }, context()),
+      ).rejects.toThrow(/Git metadata/);
+      await expect(
+        fs.readFile(path.join(appPath, ".git"), "utf8"),
+      ).resolves.toBe("gitdir: /repo/.git");
+      // Lookalike names are ordinary files.
+      await expect(
+        prepareAgentFileMutation(context(), ".gitignore", "write"),
+      ).resolves.toMatchObject({ relativePath: ".gitignore" });
+    });
+
     it("still rejects a path reached through a symlinked ancestor", async () => {
       const outsideVictimPath = path.join(outsidePath, "victim.txt");
       const outsideVictimLinkPath = path.join(outsidePath, "victim-link");

@@ -156,12 +156,17 @@ export const renameFileTool: ToolDefinition<z.infer<typeof renameFileSchema>> =
       // it must not hold the file locks other writers of these paths need.
       const successMessage = `Successfully renamed ${args.from} to ${args.to}`;
       let deferredNote: string | undefined;
+      // Told to the agent: a worktree's deletion is refused during a
+      // recording, and nothing retries it.
+      let deleteFailure: string | undefined;
       if (functionToDelete && ctx.supabaseProjectId) {
         try {
           await deleteSupabaseFunction({
             appId: ctx.appId,
             supabaseProjectId: ctx.supabaseProjectId,
             functionName: functionToDelete,
+            appPath: ctx.appPath,
+            workspaceKey: ctx.workspaceCoordinationKey,
             organizationSlug: ctx.supabaseOrganizationSlug ?? null,
             signal: ctx.abortSignal,
           });
@@ -173,6 +178,7 @@ export const renameFileTool: ToolDefinition<z.infer<typeof renameFileSchema>> =
               `Failed to delete old Supabase function: ${args.from}`,
               error,
             );
+            deleteFailure = `failed to delete the old Supabase function ${functionToDelete}: ${error}`;
           }
         }
       }
@@ -189,10 +195,13 @@ export const renameFileTool: ToolDefinition<z.infer<typeof renameFileSchema>> =
           });
         } catch (error) {
           if (!isSupabaseFunctionSyncSkipped(error)) {
-            return `File renamed, but failed to deploy Supabase function: ${error}`;
+            return `File renamed, but failed to deploy Supabase function: ${error}${deleteFailure ? `; also ${deleteFailure}` : ""}`;
           }
           deferredNote = error.message;
         }
+      }
+      if (deleteFailure) {
+        return `File renamed, but ${deleteFailure}${deferredNote ? `. ${deferredNote}` : ""}`;
       }
       return deferredNote
         ? `${successMessage}. ${deferredNote}`

@@ -312,16 +312,6 @@ export async function restoreMissingTrackedFiles(
   return missing.exitCode === 0 && missing.stdout === "";
 }
 
-export async function pruneGitWorktrees(repositoryPath: string): Promise<void> {
-  const result = await execGit(["worktree", "prune"], repositoryPath);
-  if (result.exitCode !== 0) {
-    logger.warn(
-      `git worktree prune failed in ${repositoryPath}`,
-      describeFailure(result),
-    );
-  }
-}
-
 /**
  * Keeps Dyad's internal `.dyad/` folders out of Git in every worktree of a
  * repository without changing tracked files: the entry Dyad otherwise adds to

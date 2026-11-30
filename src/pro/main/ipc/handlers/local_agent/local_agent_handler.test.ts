@@ -3989,8 +3989,18 @@ describe("handleLocalAgentStream", () => {
       mockSettings = buildTestSettings({ enableDyadPro: true });
       mockChatData = buildTestChat({
         messages: [
-          { id: 3, role: "user", content: "current task" },
-          { id: 10, role: "assistant", content: "" }, // placeholder
+          {
+            id: 3,
+            role: "user",
+            content: "current task",
+            createdAt: new Date("2025-01-01T00:00:00Z"),
+          },
+          {
+            id: 10,
+            role: "assistant",
+            content: "",
+            createdAt: new Date("2025-01-01T00:00:01Z"),
+          }, // placeholder
         ],
       });
       mockIsChatPendingCompaction
@@ -3998,11 +4008,28 @@ describe("handleLocalAgentStream", () => {
         .mockResolvedValueOnce(true) // mid-turn check
         .mockResolvedValue(false);
       mockCheckAndMarkForCompaction.mockResolvedValue(true);
-      mockPerformCompaction.mockImplementation(async () => ({
-        success: true,
-        summary: "mid-turn summary",
-        backupPath: ".dyad/chats/1/compaction-test.md",
-      }));
+      // Compaction persists a summary, so the history is rebuilt from rows
+      // that differ from the ones the turn started with.
+      mockPerformCompaction.mockImplementation(async () => {
+        mockChatData = {
+          ...mockChatData!,
+          messages: [
+            ...mockChatData!.messages,
+            {
+              id: 20,
+              role: "assistant",
+              content: buildCompactionBlock("mid-turn summary"),
+              isCompactionSummary: true,
+              createdAt: new Date("2025-01-01T00:00:02Z"),
+            },
+          ],
+        } as any;
+        return {
+          success: true,
+          summary: "mid-turn summary",
+          backupPath: ".dyad/chats/1/compaction-test.md",
+        };
+      });
 
       let secondStepPreparedMessages: any[] | undefined;
       mockStreamTextImpl = (options) => ({
@@ -4060,7 +4087,9 @@ describe("handleLocalAgentStream", () => {
       );
 
       expect(mockPerformCompaction).toHaveBeenCalledTimes(1);
-      expect(JSON.stringify(secondStepPreparedMessages ?? [])).toContain(
+      const rebuilt = JSON.stringify(secondStepPreparedMessages ?? []);
+      expect(rebuilt).toContain("mid-turn summary");
+      expect(rebuilt).toContain(
         "WORKSPACE-NOTE: this chat works in a worktree.",
       );
     });

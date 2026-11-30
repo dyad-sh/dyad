@@ -30,12 +30,16 @@ export function WorktreeIsolationSettings() {
         />
         <Label htmlFor="enable-worktree-isolation">Worktree isolation</Label>
       </div>
-      {settingsUnavailable && (
-        <div className="flex items-center gap-2">
-          <p role="status" className="text-xs text-muted-foreground">
-            Dyad couldn&apos;t load your settings, so this switch is
-            unavailable.
-          </p>
+      {/* The status region stays mounted (out of the layout while empty) so
+          screen readers announce the text when a failed read adds it. */}
+      <div
+        className={settingsUnavailable ? "flex items-center gap-2" : "sr-only"}
+      >
+        <p role="status" className="text-xs text-muted-foreground">
+          {settingsUnavailable &&
+            "Dyad couldn't load your settings, so this switch is unavailable."}
+        </p>
+        {settingsUnavailable && (
           <Button
             variant="outline"
             size="sm"
@@ -43,8 +47,8 @@ export function WorktreeIsolationSettings() {
           >
             Retry
           </Button>
-        </div>
-      )}
+        )}
+      </div>
       <p className="text-[13px] leading-relaxed text-muted-foreground">
         Give each chat that edits code its own Git branch and working directory,
         including a new app&apos;s first chat. Dyad merges each chat&apos;s

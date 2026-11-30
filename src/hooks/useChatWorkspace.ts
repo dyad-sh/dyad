@@ -28,6 +28,9 @@ export function useChatWorkspaceStatus(
     // same way again. Display callers fall back to the app's own folder;
     // Undo and Retry stay disabled until the lookup answers for this chat.
     retry: false,
+    // Local IPC: offline must not pause it, or the preview never switches
+    // to the chat's worktree (rules/electron-ipc.md).
+    networkMode: "always",
   });
 }
 
@@ -37,6 +40,7 @@ export function useAppWorkspaceOverview(appId: number | null) {
     queryKey: queryKeys.workspaces.overview({ appId }),
     queryFn: () => ipc.workspace.getAppWorkspaceOverview({ appId: appId! }),
     enabled: appId !== null,
+    networkMode: "always",
   });
 }
 

@@ -224,7 +224,11 @@ export async function undoIsolatedChatTurns({
               if (reset.exitCode !== 0) {
                 throw new DyadError(
                   `Undo failed, and Dyad couldn't turn the interrupted response's saved edits back into uncommitted changes, so they are still in the "[Interrupted] Saved partial changes" commit on this chat's worktree branch. Undo error: ${error instanceof Error ? error.message : String(error)}. Reset error: ${reset.stderr.trim()}`,
-                  DyadErrorKind.External,
+                  // Keep the undo failure's classification (rules/dyad-errors.md).
+                  error instanceof DyadError
+                    ? error.kind
+                    : DyadErrorKind.External,
+                  { cause: error },
                 );
               }
             }

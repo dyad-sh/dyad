@@ -1,18 +1,26 @@
 import { renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { PropsWithChildren } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import { useState, type PropsWithChildren } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatWorkspaceStatus } from "@/ipc/types";
 
-const { getChatWorkspaceStatus } = vi.hoisted(() => ({
+const { getChatWorkspaceStatus, getAppWorkspaceOverview } = vi.hoisted(() => ({
   getChatWorkspaceStatus: vi.fn(),
+  getAppWorkspaceOverview: vi.fn(),
 }));
 
 vi.mock("@/ipc/types", () => ({
-  ipc: { workspace: { getChatWorkspaceStatus } },
+  ipc: { workspace: { getChatWorkspaceStatus, getAppWorkspaceOverview } },
 }));
 
-import { useChatWorkspaceStatus } from "./useChatWorkspace";
+import {
+  useAppWorkspaceOverview,
+  useChatWorkspaceStatus,
+} from "./useChatWorkspace";
 
 const STATUS = {
   chatId: 7,
@@ -28,18 +36,24 @@ const STATUS = {
   integration: null,
 } satisfies ChatWorkspaceStatus;
 
+function wrapper({ children }: PropsWithChildren) {
+  const [client] = useState(() => new QueryClient());
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
 function renderStatus(appId: number) {
-  const client = new QueryClient();
-  const wrapper = ({ children }: PropsWithChildren) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
-  );
   return renderHook(() => useChatWorkspaceStatus(appId, 7), { wrapper });
 }
 
 describe("useChatWorkspaceStatus", () => {
   beforeEach(() => {
+    onlineManager.setOnline(true);
     getChatWorkspaceStatus.mockReset();
     getChatWorkspaceStatus.mockResolvedValue(STATUS);
+  });
+
+  afterEach(() => {
+    onlineManager.setOnline(true);
   });
 
   it("returns the chat's workspace for its own app", async () => {
@@ -53,5 +67,29 @@ describe("useChatWorkspaceStatus", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(result.current.data).toBeUndefined();
     expect(result.current.isLoading).toBe(false);
+  });
+});
+
+describe("workspace lookups while offline", () => {
+  afterEach(() => {
+    onlineManager.setOnline(true);
+  });
+
+  // Both are local IPC: a paused query would leave the preview on the app's
+  // folder instead of the chat's worktree.
+  it("answers a fresh mount while the network is offline", async () => {
+    onlineManager.setOnline(false);
+    getChatWorkspaceStatus.mockResolvedValue(STATUS);
+    getAppWorkspaceOverview.mockResolvedValue({ appId: 1 });
+
+    const status = renderStatus(1);
+    const overview = renderHook(() => useAppWorkspaceOverview(1), {
+      wrapper,
+    });
+
+    await waitFor(() => expect(status.result.current.data).toEqual(STATUS));
+    await waitFor(() =>
+      expect(overview.result.current.data).toEqual({ appId: 1 }),
+    );
   });
 });

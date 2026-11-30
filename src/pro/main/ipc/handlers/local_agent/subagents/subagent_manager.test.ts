@@ -37,6 +37,7 @@ import {
   prepareImplementerRunContext,
   raceWithAbort,
   resolveReviewWorkspace,
+  ReviewWorkspaceUnavailableError,
   resolveSubagentSystemPrompt,
   reviewFollowupAvailability,
   setSubagentEventTarget,
@@ -557,6 +558,16 @@ describe("sub-agent manager status policy", () => {
     } as ChatWorkspaceRow);
     expect(() => resolveReviewWorkspace(1)).toThrow(
       expect.objectContaining({ kind: DyadErrorKind.Precondition }),
+    );
+    // Its own class, so a follow-up refused while the worktree is busy keeps
+    // the review instead of marking it outdated.
+    workspaceStore.getWorkspaceForChat.mockReturnValueOnce({
+      id: 3,
+      status: "creating",
+      integrationDetail: null,
+    } as ChatWorkspaceRow);
+    expect(() => resolveReviewWorkspace(1)).toThrow(
+      ReviewWorkspaceUnavailableError,
     );
   });
 });

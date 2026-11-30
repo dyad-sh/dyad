@@ -146,6 +146,8 @@ export const deleteFileTool: ToolDefinition<z.infer<typeof deleteFileSchema>> =
               appId: ctx.appId,
               supabaseProjectId: ctx.supabaseProjectId,
               functionName,
+              appPath: ctx.appPath,
+              workspaceKey: ctx.workspaceCoordinationKey,
               organizationSlug: ctx.supabaseOrganizationSlug ?? null,
               signal: ctx.abortSignal,
             });

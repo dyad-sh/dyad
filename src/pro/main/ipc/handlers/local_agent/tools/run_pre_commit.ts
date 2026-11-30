@@ -656,6 +656,8 @@ export async function deleteHookRemovedFunctions(
         appId: ctx.appId,
         supabaseProjectId,
         functionName,
+        appPath: ctx.appPath,
+        workspaceKey: ctx.workspaceCoordinationKey,
         organizationSlug: ctx.supabaseOrganizationSlug ?? null,
         signal: ctx.abortSignal,
       });

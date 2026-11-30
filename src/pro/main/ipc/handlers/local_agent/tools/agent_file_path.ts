@@ -33,15 +33,15 @@ export async function prepareAgentFileMutation(
     operation === "delete"
       ? await prepareDeletePath(root, relativePath)
       : await prepareWritePath(root, relativePath);
-  if (ctx.repairRepositoryPath) {
-    // A linked worktree's .git file controls which repository Git operates on.
-    for (const name of [relativePath, target.relativePath]) {
-      assertDyadInternalAccessAllowed({
-        targetAppPath: root,
-        fullFilePath: safeJoin(root, name),
-        appName: undefined,
-      });
-    }
+  // Git metadata is never edited through file tools, as read tools already
+  // refuse it. In an isolated chat workspace the root's .git is a file that
+  // controls which repository Git operates on.
+  for (const name of [relativePath, target.relativePath]) {
+    assertDyadInternalAccessAllowed({
+      targetAppPath: root,
+      fullFilePath: safeJoin(root, name),
+      appName: undefined,
+    });
   }
   return { ...target, root, inApp: root === ctx.appPath };
 }

@@ -482,6 +482,8 @@ export async function processFullResponseActions(
             signal,
             supabaseProjectId: chatWithApp.app.supabaseProjectId!,
             functionName: extractFunctionNameFromPath(filePath),
+            appPath,
+            workspaceKey: supabaseWorkspaceKey,
             organizationSlug: chatWithApp.app.supabaseOrganizationSlug ?? null,
           });
         } catch (error) {
@@ -538,6 +540,8 @@ export async function processFullResponseActions(
             signal,
             supabaseProjectId: chatWithApp.app.supabaseProjectId!,
             functionName: extractFunctionNameFromPath(tag.from),
+            appPath,
+            workspaceKey: supabaseWorkspaceKey,
             organizationSlug: chatWithApp.app.supabaseOrganizationSlug ?? null,
           });
         } catch (error) {

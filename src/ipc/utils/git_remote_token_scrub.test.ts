@@ -80,6 +80,21 @@ describe("apps that share a repository config", () => {
     );
   });
 
+  it("leaves the repository around a deleted app's old folder alone", async () => {
+    const original = [
+      '[remote "origin"]',
+      "\turl = https://gho_mine@github.com/owner/unrelated.git",
+      "",
+    ].join("\n");
+    const configPath = await createAppWithGitConfig("unrelated", original);
+    // The app's folder is gone; only an unrelated checkout contains its path.
+    appRows = [{ path: path.join("unrelated", "deleted-app") }];
+
+    await scrubTokensFromRemotes();
+
+    expect(await fs.readFile(configPath, "utf8")).toBe(original);
+  });
+
   it("scrubs a shared config once, for every app's managed hosts", async () => {
     const configPath = await createAppWithGitConfig(
       "main-checkout",

@@ -1263,12 +1263,23 @@ export async function deleteSupabaseFunction({
   functionName,
   organizationSlug,
   signal: callerSignal,
+  appPath,
+  workspaceKey,
 }: {
   appId?: number;
   supabaseProjectId: string;
   functionName: string;
   organizationSlug: string | null;
   signal?: AbortSignal;
+  /** With `workspaceKey`: the isolated worktree's app folder. */
+  appPath?: string;
+  /**
+   * With `appId`: the coordination key of the isolated worktree the deletion
+   * comes from. Like a worktree deploy, it is refused during a recording
+   * instead of deferred: the deferred sync reconciles from the app's folder,
+   * which still has the function and would redeploy it.
+   */
+  workspaceKey?: number;
 }): Promise<void> {
   assertSupabaseFunctionDeploysSupported(supabaseProjectId);
   if (appId !== undefined) {
@@ -1278,6 +1289,10 @@ export async function deleteSupabaseFunction({
         supabaseProjectId,
         signal: callerSignal,
         sync: { organizationSlug, functionNames: [functionName] },
+        sourceWorkspace:
+          workspaceKey === undefined || appPath === undefined
+            ? undefined
+            : { coordinationKey: workspaceKey, appPath },
       },
       async (context) => {
         context.releaseResources(["repository", "provider"]);

@@ -58,6 +58,18 @@ it("explains a failed settings read and retries it", () => {
   expect(mocks.update).not.toHaveBeenCalled();
 });
 
+it("announces a failed read in a status region mounted before it", () => {
+  const { rerender } = render(<WorktreeIsolationSettings />);
+  // Present but silent while loading, so screen readers track its changes.
+  const status = screen.getByRole("status");
+  expect(status.textContent).toBe("");
+
+  mocks.settingsLoading = false;
+  rerender(<WorktreeIsolationSettings />);
+  expect(screen.getByRole("status")).toBe(status);
+  expect(status.textContent).toContain("couldn't load your settings");
+});
+
 it("turns isolation on and explains how worktrees are kept", () => {
   mocks.settings = {};
   mocks.settingsLoading = false;

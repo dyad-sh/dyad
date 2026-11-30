@@ -218,6 +218,7 @@ interface AppScopedDeployArgs {
   supabaseProjectId: string;
   onSnapshotCaptured?: () => void | Promise<void>;
   signal?: AbortSignal;
+  skipPruneEdgeFunctions: boolean;
   /**
    * With `appId`: the coordination key of the isolated worktree `appPath`
    * is. Deploys `appPath` instead of the app's folder, and never prunes
@@ -231,13 +232,19 @@ interface AppScopedDeployArgs {
  * With an `appId`, admits the deploy under the app's function-deployment
  * ownership, resolves the current app path (or uses the worktree's, with
  * `workspaceKey`), and releases the repository and provider preparation
- * claims once the batch snapshot is captured.
+ * claims once the batch snapshot is captured. A worktree deploy never
+ * prunes, whichever entry point it came through.
  */
 function withAppDeploymentOwnership<Args extends AppScopedDeployArgs, Result>(
-  { appId, workspaceKey, ...args }: Args,
+  { appId, workspaceKey, ...rest }: Args,
   sync: Omit<DeferredSupabaseFunctionSync, "supabaseProjectId">,
   deploy: (args: Omit<Args, "appId" | "workspaceKey">) => Promise<Result>,
 ): Promise<Result> {
+  const args = {
+    ...rest,
+    skipPruneEdgeFunctions:
+      rest.skipPruneEdgeFunctions || workspaceKey !== undefined,
+  };
   if (appId === undefined) return deploy(args);
   return withSupabaseFunctionDeployment(
     {
@@ -264,7 +271,6 @@ function withAppDeploymentOwnership<Args extends AppScopedDeployArgs, Result>(
 
 interface DeployAffectedSupabaseFunctionsArgs extends AppScopedDeployArgs {
   supabaseOrganizationSlug: string | null;
-  skipPruneEdgeFunctions: boolean;
   sharedModulesChanged: boolean;
   changedSharedModulePaths: string[];
   pendingFunctionDeploys: string[];
@@ -284,11 +290,7 @@ export function deployAffectedSupabaseFunctions(
     return Promise.reject(new SupabaseFunctionsUnsupportedError());
   }
   return withAppDeploymentOwnership(
-    {
-      ...args,
-      skipPruneEdgeFunctions:
-        args.skipPruneEdgeFunctions || args.workspaceKey !== undefined,
-    },
+    args,
     {
       organizationSlug: args.supabaseOrganizationSlug,
       functionNames: args.pendingFunctionDeploys,
@@ -378,7 +380,6 @@ async function deployAffectedUnscoped({
 
 interface DeploySupabaseFunctionsArgs extends AppScopedDeployArgs {
   supabaseOrganizationSlug: string | null;
-  skipPruneEdgeFunctions: boolean;
   functionNames?: string[];
   onProgress?: (progress: SupabaseDeployProgress) => void;
   onSummary?: (summary: SupabaseDeploySummary) => void;
@@ -399,11 +400,7 @@ export function deploySupabaseFunctions(
     return Promise.reject(new SupabaseFunctionsUnsupportedError());
   }
   return withAppDeploymentOwnership(
-    {
-      ...args,
-      skipPruneEdgeFunctions:
-        args.skipPruneEdgeFunctions || args.workspaceKey !== undefined,
-    },
+    args,
     {
       organizationSlug: args.supabaseOrganizationSlug,
       functionNames: args.functionNames,

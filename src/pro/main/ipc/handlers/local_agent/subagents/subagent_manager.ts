@@ -2226,6 +2226,9 @@ async function reconstructReviewerRunner(
     target = coordinated.target;
     appPath = coordinated.appPath;
   } catch (error) {
+    // A transient worktree state: keep the thread's status and say to try
+    // again, rather than asking for a new review.
+    if (error instanceof ReviewWorkspaceUnavailableError) throw error;
     await markReviewOutdated(
       thread,
       `The persisted review target could not be reconstructed: ${errorMessage(error)}`,
@@ -2280,12 +2283,23 @@ export function resolveReviewWorkspace(
   if (workspace) return workspace;
   const record = getWorkspaceForChat(chatId);
   if (!record) return undefined;
-  throw new DyadError(
+  throw new ReviewWorkspaceUnavailableError(
     record.status === "unavailable" && record.integrationDetail
       ? `Reviewer cannot read this chat's worktree. ${record.integrationDetail}`
       : "Reviewer cannot read this chat's worktree right now. Try again once it is ready, or delete the worktree from the chat.",
-    DyadErrorKind.Precondition,
   );
+}
+
+/**
+ * The chat's worktree cannot be read right now (being created or deleted,
+ * unavailable, missing). The review itself is still intact, so a follow-up
+ * refused for this reason must not mark it outdated.
+ */
+export class ReviewWorkspaceUnavailableError extends DyadError {
+  constructor(message: string) {
+    super(message, DyadErrorKind.Precondition);
+    this.name = "ReviewWorkspaceUnavailableError";
+  }
 }
 
 async function buildCoordinatedReviewTarget(params: {

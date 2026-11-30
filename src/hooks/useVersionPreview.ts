@@ -88,7 +88,7 @@ function toIntent(
 /**
  * Whether Version History currently has an older version checked out in the
  * app's original folder. Reads only the main-owned actor, so it needs no
- * presentation store and re-renders only when the answer changes.
+ * presentation store.
  */
 export function useVersionPreviewOwnsCheckout(appId: number | null): boolean {
   const { projection } = useDistributedMachine(

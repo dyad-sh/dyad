@@ -222,6 +222,39 @@ describe("syncEnvironmentFiles", () => {
     expect(await fs.promises.readFile(destination, "utf8")).toBe("KEY=new\n");
   });
 
+  it.runIf(process.platform !== "win32")(
+    "never widens a restricted worktree copy's permissions",
+    async () => {
+      await write(path.join(app, ".env.local"), "KEY=new\n", 0);
+      await fs.promises.chmod(path.join(app, ".env.local"), 0o644);
+      const destination = path.join(worktree, ".env.local");
+      await write(destination, "KEY=old\n", 60);
+      await fs.promises.chmod(destination, 0o600);
+
+      await syncEnvironmentFiles(app, worktree);
+
+      expect(await fs.promises.readFile(destination, "utf8")).toBe("KEY=new\n");
+      expect((await fs.promises.stat(destination)).mode & 0o777).toBe(0o600);
+    },
+  );
+
+  it("removes a copy a crashed sync left behind, but not one in flight", async () => {
+    const dyad = path.join(worktree, ".dyad");
+    await fs.promises.mkdir(dyad);
+    const crashed = path.join(dyad, `env-sync-${process.pid + 1}-old.tmp`);
+    const ours = path.join(dyad, `env-sync-${process.pid}-in-flight.tmp`);
+    const unrelated = path.join(dyad, "notes.tmp");
+    for (const file of [crashed, ours, unrelated]) {
+      await fs.promises.writeFile(file, "KEY=secret\n");
+    }
+
+    await syncEnvironmentFiles(app, worktree);
+
+    expect(fs.existsSync(crashed)).toBe(false);
+    expect(fs.existsSync(ours)).toBe(true);
+    expect(fs.existsSync(unrelated)).toBe(true);
+  });
+
   it("never writes through a hard link to another file", async () => {
     const outside = path.join(root, "outside.txt");
     await write(outside, "OUTSIDE\n", 60);

@@ -89,6 +89,8 @@ Before writing code to address PR review comments, run `git fetch <remote> <bran
 - Read the remote commit's diff before touching anything. If it addresses the same comments, `git reset --hard <remote>/<branch>` and replay only your genuinely new commits on top — do **not** force-push your duplicate over a version that has already been posted and had its threads resolved.
 - Verify the resolution status of the threads (`isResolved` in the `reviewThreads` GraphQL query) before assuming there is work left to do.
 
+Sessions can also share one worktree _directory_ (`lsof -a -p <pid> -d cwd -Fn` on each `claude` process shows its cwd), so `git status` can show edits you never made mid-session, e.g. an unpinned formatter's rewrite of `e2e-tests/fixtures/**`. Leave them in place, commit your own files by explicit path, and push with `git push` rather than `pr_push.sh`, which stages every modified file.
+
 Before running `pr_push.sh` from a worktree for an existing fork PR, make the local branch track the PR's actual head remote and ref. A differently named, untracked local branch stops matching the PR once it gains a new commit, so the helper can push that local name and open a duplicate PR instead of updating the intended one.
 
 ## Final automated-review audit

@@ -1,6 +1,10 @@
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Collapsible } from "@base-ui/react/collapsible";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -317,8 +321,8 @@ export function PluginConnectionPanel({
         />
       )}
 
-      <Collapsible.Root className="mt-6 rounded-lg border">
-        <Collapsible.Trigger
+      <Collapsible className="mt-6 rounded-lg border">
+        <CollapsibleTrigger
           data-testid="plugin-tools-toggle"
           className="group flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors outline-none hover:bg-muted/60 focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[panel-open]:rounded-b-none"
         >
@@ -334,8 +338,8 @@ export function PluginConnectionPanel({
           >
             {toolsListSummary(discoveredTools, statusByServer[key])}
           </span>
-        </Collapsible.Trigger>
-        <Collapsible.Panel className="h-[var(--collapsible-panel-height)] overflow-hidden transition-[height] duration-200 ease-out data-[ending-style]:h-0 data-[starting-style]:h-0">
+        </CollapsibleTrigger>
+        <CollapsibleContent>
           <div className="space-y-2 px-3 pb-3">
             {tools.map((t) => (
               <div key={t.name} className="border rounded p-2">
@@ -390,8 +394,8 @@ export function PluginConnectionPanel({
               </div>
             )}
           </div>
-        </Collapsible.Panel>
-      </Collapsible.Root>
+        </CollapsibleContent>
+      </Collapsible>
     </>
   );
 }

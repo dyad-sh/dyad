@@ -153,6 +153,8 @@ Use unit testing for pure business logic and util functions.
 
 Target a Vitest file with `npm test -- path/to/file.test.ts`. Do not pass Jest-only flags such as `--runInBand`; Vitest will fail with `Unknown option '--runInBand'`.
 
+Pass a per-test timeout as a numeric literal (`}, 15_000);`) or as `describe(name, { timeout }, fn)`. If the trailing `it(...)` argument is an identifier, oxfmt stops hugging the callback and re-indents the whole test body.
+
 The pinned Vitest version does not support `--repeat`; it fails with `Unknown option '--repeat'`. Stress-run a target by repeating the supported `npm test -- path/to/file.test.ts` command externally.
 
 Loopback-server tests should request OS-selected ports with `listen(0)` instead of fixed high ports, which Windows can reject with `EACCES` in excluded ranges. Wait for listener readiness rather than sleeping before sending requests; keep a conflicting listener bound when testing port-in-use handling.
@@ -162,6 +164,8 @@ Tests that inspect repository text files must account for Git's platform-specifi
 When a Git unit test needs an unmerged index, seed explicit stage 1/2/3 blob entries instead of relying on `git merge` to reject. On Windows, a merge can reject later in the workflow while leaving a stage-0 entry, so rejection alone does not prove the intended conflict fixture exists.
 
 When mocking a widely imported module such as `@/lib/schemas`, prefer a partial mock with `importOriginal` and override only the target exports. A full replacement can make unrelated transitive imports fail with `No "<export>" export is defined` as the module graph evolves.
+
+For a renderer component whose UI depends on the current route (`useRouterState`, `useNavigate`), prefer a real TanStack router over mocking `useRouterState`: `createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [path] }) })` with a root route that renders the component plus `<Outlet />`. `RouterProvider` renders asynchronously, so `await screen.findByTestId(<route marker>)` before asserting, and drive transitions with `await act(() => router.navigate({ to }))`. See `src/components/AppList.test.tsx`.
 
 When adding another suite or prerequisite to the root `test` script, keep Vitest as the final shell command. `npm test -- <path>` appends its arguments only to the final command, so placing another runner last silently turns a targeted Vitest run into the full suite.
 

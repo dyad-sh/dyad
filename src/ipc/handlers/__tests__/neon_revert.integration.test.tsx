@@ -106,7 +106,10 @@ import { h } from "@/testing/hybrid.setup";
 const LEGACY_BACKUP = (n: number) =>
   `preserve_${"ab".repeat(20)}-170000000000${n}`;
 
-describe("Neon database revert (integration)", () => {
+// Each connected app spawns about a dozen synchronous git processes, which can
+// take several seconds on a loaded Windows runner. A test that times out keeps
+// running and reports its telemetry into the next test, so allow headroom.
+describe("Neon database revert (integration)", { timeout: 30_000 }, () => {
   let harness: HybridChatHarness;
   let appsRoot: string;
   let appCounter = 0;

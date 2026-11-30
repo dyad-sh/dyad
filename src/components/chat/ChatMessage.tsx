@@ -62,6 +62,7 @@ import {
   isWorkspaceRepairPrompt,
   WORKSPACE_REPAIR_HISTORY_REASON,
 } from "@/shared/workspace_repair_turn";
+import { ISOLATED_WORKSPACE_RESTORE_REASON } from "@/shared/workspace_restore";
 
 /** Extract <dyad-attachment> tags from message content and return parsed attachment data. */
 function extractAttachments(content: string): {
@@ -112,6 +113,12 @@ interface ChatMessageProps {
   isLastMessage: boolean;
   executionBackend?: "dyad" | "claude-code";
   isCancelledPrompt?: boolean;
+  /**
+   * Whether the selected chat works in an isolated workspace. Its
+   * checkpoints are on the worktree's branch, so restoring the app's code to
+   * one of its messages is unavailable (the main process refuses it too).
+   */
+  isIsolatedWorkspace?: boolean;
 }
 
 const ChatMessage = ({
@@ -119,6 +126,7 @@ const ChatMessage = ({
   isLastMessage,
   isCancelledPrompt,
   executionBackend,
+  isIsolatedWorkspace = false,
 }: ChatMessageProps) => {
   const { isStreaming } = useStreamChat();
   const appId = useAtomValue(selectedAppIdAtom);
@@ -130,6 +138,9 @@ const ChatMessage = ({
   } = useVersionPreview(appId);
   const canRestoreToMessage = previewProjection.capabilities.canRestore;
   const isRepairTurn = isWorkspaceRepairPrompt(message);
+  // "Restore code & fork chat" is unavailable (the dialog says why); forking
+  // the chat alone still works.
+  const isRestoreCodeUnavailable = isRepairTurn || isIsolatedWorkspace;
   const isRestoringToMessage = previewState.type === "restoring";
   const assistantTextContent =
     message.role === "assistant"
@@ -235,7 +246,7 @@ const ChatMessage = ({
     if (
       appId == null ||
       selectedChatId == null ||
-      (restoreCodebase && isRepairTurn)
+      (restoreCodebase && isRestoreCodeUnavailable)
     ) {
       return;
     }
@@ -298,6 +309,14 @@ const ChatMessage = ({
                   {WORKSPACE_REPAIR_HISTORY_REASON} You can fork the
                   conversation up to this point.
                 </>
+              ) : isIsolatedWorkspace ? (
+                <>
+                  A new chat will be created with the messages up to this point.
+                  Your current chat is preserved and won't be changed.{" "}
+                  <span data-testid="restore-code-unavailable-reason">
+                    {ISOLATED_WORKSPACE_RESTORE_REASON}
+                  </span>
+                </>
               ) : (
                 <>
                   A new chat will be created with the messages up to this point.
@@ -308,7 +327,7 @@ const ChatMessage = ({
                 </>
               )}
             </AlertDialogDescription>
-            {isStreaming && !isRepairTurn && (
+            {isStreaming && !isRestoreCodeUnavailable && (
               <p className="mt-2 text-sm font-medium text-amber-600 dark:text-amber-500">
                 A generation is in progress. "Restore code & fork chat" will
                 stop it first; "Fork chat only" leaves it running.
@@ -319,7 +338,7 @@ const ChatMessage = ({
             <AlertDialogAction
               data-testid="confirm-restore-to-message-button"
               className="w-full"
-              disabled={!canRestoreToMessage || isRepairTurn}
+              disabled={!canRestoreToMessage || isRestoreCodeUnavailable}
               onClick={() => handleRestoreToMessage(true)}
             >
               Restore code & fork chat

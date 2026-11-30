@@ -7,6 +7,7 @@ import {
   isWorkspaceRepairPrompt,
   WORKSPACE_REPAIR_HISTORY_REASON,
 } from "@/shared/workspace_repair_turn";
+import { ISOLATED_WORKSPACE_RESTORE_REASON } from "@/shared/workspace_restore";
 import { apps, chats, messages, versions } from "../../db/schema";
 import { desc, eq, and, gt, gte, inArray, isNotNull } from "drizzle-orm";
 import {
@@ -1489,7 +1490,7 @@ export function registerVersionHandlers() {
         // publish unmerged work and roll back other chats' merged changes.
         if (restoreCodebase && getActiveWorkspaceForChat(chatId)) {
           throw new DyadError(
-            "This chat works in an isolated workspace, so restoring the app to one of its messages isn't available. Use Undo on its latest response, or restore from the Version history.",
+            ISOLATED_WORKSPACE_RESTORE_REASON,
             DyadErrorKind.Precondition,
           );
         }

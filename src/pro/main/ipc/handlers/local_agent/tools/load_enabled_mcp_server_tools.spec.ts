@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   }>,
   resolveMcpConnectionsForApp: vi.fn(),
   listToolsWithin: vi.fn(),
-  settings: {} as Record<string, unknown>,
 }));
 
 vi.mock("@/ipc/utils/mcp_app_scoping", () => ({
@@ -34,7 +33,7 @@ vi.mock("@/ipc/utils/mcp_consent", () => ({
 }));
 
 vi.mock("@/main/settings", () => ({
-  readSettings: vi.fn(() => mocks.settings),
+  readSettings: vi.fn(() => ({})),
 }));
 
 const { McpListToolsTimeoutError } = await import("@/ipc/utils/mcp_manager");

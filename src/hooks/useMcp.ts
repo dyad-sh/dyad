@@ -78,9 +78,12 @@ export function useMcp() {
     Error
   >({
     queryKey: queryKeys.mcp.toolsByServer.list({ connectionKeys }),
-    // Waits for the app-specific configurations, so the batch isn't run
-    // once without them and again with.
-    enabled: !appConfigsQuery.isLoading && connectionKeys.length > 0,
+    // Waits for both lists, so the batch isn't run once with only one of
+    // them and again with both.
+    enabled:
+      !serversQuery.isLoading &&
+      !appConfigsQuery.isLoading &&
+      connectionKeys.length > 0,
     queryFn: async () => {
       // Promise.allSettled (not all) so one server's listTools
       // rejection doesn't fail the whole batch. The handler returns a

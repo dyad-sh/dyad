@@ -22,10 +22,7 @@ import {
 } from "./secret_storage";
 import { getOAuthStateStatus } from "./mcp_oauth_provider";
 import { appConfigRowFilter } from "./mcp_connection_store";
-import {
-  connectionNeedsSetup,
-  isAppScopedPluginsEnabled,
-} from "./mcp_app_scoping";
+import { connectionNeedsSetup } from "./mcp_app_scoping";
 import {
   pluginAvailabilityColumns,
   readPluginAvailability,
@@ -63,16 +60,7 @@ export function catalogEntryConnectionValues(entry: McpCatalogEntry) {
   };
 }
 
-export function assertAppScopedPluginsEnabled(): void {
-  if (!isAppScopedPluginsEnabled()) {
-    throw new DyadError(
-      "App-specific plugin configurations are an experiment that is turned off. Turn it on in Settings → Experiments.",
-      DyadErrorKind.Precondition,
-    );
-  }
-}
-
-/** Plugin-level fields of McpServer that depend on the experiment. */
+/** Plugin-level fields of McpServer that describe which apps it serves. */
 export interface PluginScopeFields {
   enabled: boolean;
   defaultScope: PluginDefaultScope;
@@ -87,16 +75,13 @@ export async function readPluginScopeFields(
     "id" | "enabled" | "defaultScope" | "scopedEnabled"
   >[],
 ): Promise<Map<number, PluginScopeFields>> {
-  const experimentEnabled = isAppScopedPluginsEnabled();
-  const [defaultApps, configs] = experimentEnabled
-    ? await Promise.all([
-        db.select().from(mcpServerDefaultApps),
-        db.select({ serverId: mcpAppConfigs.serverId }).from(mcpAppConfigs),
-      ])
-    : [[], []];
+  const [defaultApps, configs] = await Promise.all([
+    db.select().from(mcpServerDefaultApps),
+    db.select({ serverId: mcpAppConfigs.serverId }).from(mcpAppConfigs),
+  ]);
   const fields = new Map<number, PluginScopeFields>();
   for (const server of servers) {
-    const availability = readPluginAvailability(server, experimentEnabled);
+    const availability = readPluginAvailability(server);
     fields.set(server.id, {
       enabled: availability.pluginEnabled,
       defaultScope: availability.defaultScope,
@@ -146,7 +131,6 @@ function toMcpAppConfig(
 export async function listAppConfigs(
   serverId?: number,
 ): Promise<McpAppConfig[]> {
-  const experimentEnabled = isAppScopedPluginsEnabled();
   const rows = await db
     .select({ config: mcpAppConfigs, plugin: mcpServers })
     .from(mcpAppConfigs)
@@ -171,7 +155,7 @@ export async function listAppConfigs(
     toMcpAppConfig(
       config,
       plugin,
-      readPluginAvailability(plugin, experimentEnabled).pluginEnabled,
+      readPluginAvailability(plugin).pluginEnabled,
       assignments
         .filter((row) => row.appConfigId === config.id)
         .map((row) => row.appId),
@@ -251,7 +235,6 @@ export async function createAppConfig(params: {
   name: string;
   appIds: number[];
 }): Promise<McpAppConfig> {
-  assertAppScopedPluginsEnabled();
   const [plugin] = await db
     .select()
     .from(mcpServers)
@@ -356,7 +339,6 @@ function reviewedStdioValues(
 export async function setAppConfigApps(
   params: AppConfigRef & { appIds: number[] },
 ): Promise<McpAppConfig> {
-  assertAppScopedPluginsEnabled();
   db.transaction((tx) => {
     const config = tx
       .select({ id: mcpAppConfigs.id, serverId: mcpAppConfigs.serverId })
@@ -381,7 +363,6 @@ export async function setPluginAvailability(params: {
   defaultScope: PluginDefaultScope;
   defaultAppIds: number[];
 }): Promise<void> {
-  assertAppScopedPluginsEnabled();
   const servesApps =
     params.defaultScope === "all" ||
     (params.defaultScope === "selected" && params.defaultAppIds.length > 0);
@@ -395,7 +376,7 @@ export async function setPluginAvailability(params: {
   const entry =
     servesApps &&
     before?.catalogSlug &&
-    readPluginAvailability(before, true).pluginEnabled
+    readPluginAvailability(before).pluginEnabled
       ? (await getRemoteMcpCatalog()).find((e) => e.slug === before.catalogSlug)
       : undefined;
   db.transaction((tx) => {
@@ -410,7 +391,7 @@ export async function setPluginAvailability(params: {
         DyadErrorKind.NotFound,
       );
     }
-    const { pluginEnabled } = readPluginAvailability(plugin, true);
+    const { pluginEnabled } = readPluginAvailability(plugin);
     // An unfinished default must not start serving apps while the plugin
     // is on. With an "all" scope this would also turn the plugin on for
     // builds without the feature.
@@ -446,16 +427,14 @@ export async function setPluginAvailability(params: {
 }
 
 /**
- * Columns to write when the plugin's switch changes. With the experiment
- * off the switch means on or off for every app, so the default's scope is
- * written as "all".
+ * Columns to write when the plugin's switch changes, keeping the default's
+ * scope.
  */
 export function pluginSwitchColumns(
   plugin: Pick<ServerRow, "enabled" | "defaultScope" | "scopedEnabled">,
   pluginEnabled: boolean,
 ) {
-  const experimentEnabled = isAppScopedPluginsEnabled();
-  const current = readPluginAvailability(plugin, experimentEnabled);
+  const current = readPluginAvailability(plugin);
   return pluginAvailabilityColumns({ ...current, pluginEnabled });
 }
 

@@ -25,7 +25,6 @@ export function PluginDetailPage({ serverId }: { serverId: number }) {
   const {
     servers,
     appConfigs,
-    appScopedPluginsEnabled,
     isServersLoading,
     isAppConfigsLoading,
     appConfigsFailed,
@@ -164,16 +163,14 @@ export function PluginDetailPage({ serverId }: { serverId: number }) {
             </div>
           </div>
 
-          {appScopedPluginsEnabled && (
-            <div className="mt-6 border-t pt-4">
-              <h2 className="text-lg font-semibold">Default configuration</h2>
-              <PluginDefaultAvailability
-                server={s}
-                appConfigs={pluginAppConfigs}
-                apps={pickableApps}
-              />
-            </div>
-          )}
+          <div className="mt-6 border-t pt-4">
+            <h2 className="text-lg font-semibold">Default configuration</h2>
+            <PluginDefaultAvailability
+              server={s}
+              appConfigs={pluginAppConfigs}
+              apps={pickableApps}
+            />
+          </div>
 
           <PluginConnectionPanel
             connection={s}
@@ -182,17 +179,15 @@ export function PluginDetailPage({ serverId }: { serverId: number }) {
           />
         </div>
 
-        {appScopedPluginsEnabled && (
-          <PluginAppConfigsSection
-            server={s}
-            appConfigs={pluginAppConfigs}
-            apps={pickableApps}
-            catalogEntry={catalogEntry}
-            catalogIsLoading={catalogQuery.isLoading}
-            isLoading={isAppConfigsLoading}
-            loadFailed={appConfigsFailed}
-          />
-        )}
+        <PluginAppConfigsSection
+          server={s}
+          appConfigs={pluginAppConfigs}
+          apps={pickableApps}
+          catalogEntry={catalogEntry}
+          catalogIsLoading={catalogQuery.isLoading}
+          isLoading={isAppConfigsLoading}
+          loadFailed={appConfigsFailed}
+        />
       </div>
     </div>
   );

@@ -1,10 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 
-const mocks = vi.hoisted(() => ({
-  settings: { enableAppScopedPlugins: true } as Record<string, unknown>,
-}));
-
 vi.mock("electron", () => ({
   ipcMain: { handle: vi.fn(), on: vi.fn() },
   safeStorage: { isEncryptionAvailable: () => false },
@@ -13,7 +9,7 @@ vi.mock("electron", () => ({
 
 vi.mock("@/main/settings", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/main/settings")>()),
-  readSettings: () => mocks.settings,
+  readSettings: () => ({}),
   tryWriteSettings: vi.fn(),
 }));
 
@@ -35,7 +31,6 @@ registerMcpHandlers();
 let harness: Harness;
 
 beforeEach(() => {
-  mocks.settings = { enableAppScopedPlugins: true };
   harness = setupHandlerTestHarness();
   vi.spyOn(mcpManager, "dispose").mockResolvedValue();
 });
@@ -218,79 +213,6 @@ describe("app-specific configuration handlers", () => {
       defaultScope: "selected",
       defaultAppIds: [app],
     });
-  });
-
-  it("reports every plugin as serving all apps while the experiment is off", async () => {
-    const app = insertApp("App");
-    const serverId = insertPlugin();
-    await harness.invokeHandler("mcp:set-plugin-availability", {
-      serverId,
-      defaultScope: "none",
-      defaultAppIds: [],
-    });
-    await harness.invokeHandler("mcp:create-app-config", {
-      serverId,
-      name: "Lab",
-      appIds: [app],
-    });
-
-    mocks.settings = {};
-
-    const [server] =
-      await harness.invokeHandler<
-        { enabled: boolean; defaultScope: string; appConfigCount: number }[]
-      >("mcp:list-servers");
-    // Matches what an older build shows: the limited plugin reads as off.
-    expect(server).toMatchObject({
-      enabled: false,
-      defaultScope: "all",
-      appConfigCount: 0,
-    });
-    await expect(
-      harness.invokeHandler("mcp:create-app-config", {
-        serverId,
-        name: "Another",
-        appIds: [],
-      }),
-    ).rejects.toThrow(/turned off/);
-  });
-
-  it("won't sign out an app-specific configuration while the experiment is off", async () => {
-    const serverId = insertPlugin();
-    const created = await harness.invokeHandler<{ id: number }>(
-      "mcp:create-app-config",
-      { serverId, name: "Lab", appIds: [] },
-    );
-
-    mocks.settings = {};
-
-    await expect(
-      harness.invokeHandler("mcp:disconnect-oauth", {
-        serverId,
-        appConfigId: created.id,
-      }),
-    ).rejects.toThrow(/not found/);
-  });
-
-  it("refuses to delete a configuration while the experiment is off", async () => {
-    const serverId = insertPlugin();
-    const created = await harness.invokeHandler<{ id: number }>(
-      "mcp:create-app-config",
-      { serverId, name: "Lab", appIds: [] },
-    );
-
-    mocks.settings = {};
-
-    await expect(
-      harness.invokeHandler("mcp:delete-app-config", {
-        serverId,
-        appConfigId: created.id,
-      }),
-    ).rejects.toThrow(/turned off/);
-    mocks.settings = { enableAppScopedPlugins: true };
-    expect(
-      await harness.invokeHandler<unknown[]>("mcp:list-app-configs"),
-    ).toHaveLength(1);
   });
 
   it("caps a configuration name at 100 characters on edit, as on create", () => {

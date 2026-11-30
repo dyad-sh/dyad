@@ -35,7 +35,6 @@ vi.mock("@/hooks/useMcp", () => ({
   useMcp: () => ({
     servers: [server],
     appConfigs: [],
-    appScopedPluginsEnabled: false,
     toolsByServer: {},
     statusByServer: {},
     errorByServer: {},

@@ -5,8 +5,8 @@ interface Row {
   catalogSlug: string;
   enabled: boolean;
   oauthState: string | null;
-  // Which configuration serves the chat's app: the default (as with the
-  // app-scoped plugins experiment off), an app-specific one, or none.
+  // Which configuration serves the chat's app: the default, an
+  // app-specific one, or none.
   coverage: "default" | "app-config" | "none";
   appConfigOAuthState: string | null;
   appConfigNeedsSetup: boolean;

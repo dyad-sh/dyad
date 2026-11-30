@@ -163,6 +163,8 @@ When a Git unit test needs an unmerged index, seed explicit stage 1/2/3 blob ent
 
 When mocking a widely imported module such as `@/lib/schemas`, prefer a partial mock with `importOriginal` and override only the target exports. A full replacement can make unrelated transitive imports fail with `No "<export>" export is defined` as the module graph evolves.
 
+For a renderer component whose UI depends on the current route (`useRouterState`, `useNavigate`), prefer a real TanStack router over mocking `useRouterState`: `createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [path] }) })` with a root route that renders the component plus `<Outlet />`. `RouterProvider` renders asynchronously, so `await screen.findByTestId(<route marker>)` before asserting, and drive transitions with `await act(() => router.navigate({ to }))`. See `src/components/AppList.test.tsx`.
+
 When adding another suite or prerequisite to the root `test` script, keep Vitest as the final shell command. `npm test -- <path>` appends its arguments only to the final command, so placing another runner last silently turns a targeted Vitest run into the full suite.
 
 Package-local Vitest suites may use their own config and not match the root `npm test -- path` include globs. For example, run `npm --prefix packages/ts-pg-schema-diff test` and `npm --prefix packages/ts-pg-schema-diff run typecheck` for `packages/ts-pg-schema-diff`.

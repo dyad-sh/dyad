@@ -86,6 +86,7 @@ export type InitialLoadTelemetryInput = {
   codexSubscriptionEnabled: boolean | null;
   appVersion: string;
   platform: string | null;
+  osVersion?: string | null;
   isFirstSession: boolean;
   previousSessionAppSize?: AppSizeTelemetry | null;
   pagefile?: PagefileSettings | null;
@@ -162,6 +163,7 @@ export function getInitialLoadTelemetryProperties({
   codexSubscriptionEnabled,
   appVersion,
   platform,
+  osVersion,
   isFirstSession,
   previousSessionAppSize,
   pagefile,
@@ -172,6 +174,7 @@ export function getInitialLoadTelemetryProperties({
     claudeSubscriptionEnabled: settings.enableClaudeCodeSubscription ?? false,
     appVersion,
     platform,
+    osVersion: osVersion ?? null,
     releaseChannel: settings.releaseChannel,
     isFirstSession,
     modelProvider: settings.selectedModel.provider,
@@ -876,6 +879,7 @@ const NEON_EVENTS = new Set([
   "neon:backup-cleanup",
   "neon:branch-create-failed",
   "neon:branch-delete-failed",
+  "neon:reconnect-required",
 ]);
 
 export function shouldBypassNonProTelemetrySampling(
@@ -900,7 +904,7 @@ export function shouldBypassNonProTelemetrySampling(
   }
 
   // Rare, and mostly from free-plan users: sampling would hide Neon failures,
-  // such as branches that are left behind.
+  // such as branches that are left behind and authentication recovery episodes.
   if (NEON_EVENTS.has(eventName ?? "")) {
     return true;
   }

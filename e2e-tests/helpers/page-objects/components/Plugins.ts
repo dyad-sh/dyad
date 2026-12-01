@@ -66,9 +66,22 @@ export class Plugins {
   // assertion can't pass on a tool that belongs to a different server.
   async waitForToolInDetail(toolName: string) {
     const detail = this.page.getByTestId("plugin-detail");
+    await this.expandToolsInDetail();
     await expect(detail.getByText(toolName, { exact: true })).toBeVisible({
       timeout: Timeout.MEDIUM,
     });
+  }
+
+  // The tools list starts collapsed. Expands the default configuration's.
+  async expandToolsInDetail() {
+    const toggle = this.page
+      .getByTestId("plugin-detail")
+      .getByTestId("plugin-tools-toggle")
+      .first();
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+      await toggle.click();
+    }
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
   }
 
   // Navigate from the plugins list into the server's detail page and

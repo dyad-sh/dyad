@@ -129,6 +129,13 @@ loaded Windows CI runners. Keep the large fixture when it proves bounded-memory
 behavior; raising that individual test's timeout is preferable to weakening the
 streaming regression coverage or raising the timeout suite-wide.
 
+A Vitest test that hits its timeout keeps running, so its late side effects
+(telemetry mock calls, logs) land in the next test, whose failure is a cascade,
+not a second bug. Match the log's project/app IDs to tell which test emitted them.
+When every test in a suite spawns many git processes (e.g.
+`neon_revert.integration.test.tsx`), set `describe(name, { timeout }, fn)`:
+the 5s default is too tight on loaded Windows runners.
+
 If the unsandboxed rerun reaches the harness but fails loading
 `better-sqlite3` with a `NODE_MODULE_VERSION` mismatch, follow the
 `npm rebuild better-sqlite3` recovery in `rules/native-modules.md` (single
@@ -151,6 +158,39 @@ When a hybrid test needs `IS_TEST_BUILD` behavior from modules that capture
 before app imports. `setupHybridChatHarness({ testBuild: true })` sets the flag
 before dynamic IPC registration, but it cannot fix static imports that already
 loaded modules such as the Neon management client.
+
+In test builds, `getNeonClient()` returns a mock object with no axios
+`instance` (`Cannot read properties of undefined (reading 'defaults')`), and
+stubbing a client method such as `getProject` bypasses HTTP-layer handling like
+the 401 reconnect interceptor. To exercise it, build a real client with
+`createNeonApiClient(token, readSettings())`, set `client.instance.defaults.adapter`
+to reject with `{ response: { status, data: {}, headers: {} } }`, and spy
+`getNeonClient` to return it. A custom adapter must reject non-2xx itself: a
+resolved 401 counts as success. Include `config` in the rejection: a 401 now
+forces one refresh even before local expiry, or retries with replacement
+credentials after a concurrent sign-in. Stub the refresh transport too. A spy on
+`getNeonClient` cannot intercept same-module calls, such as
+`getNeonOrganizationId` calling `getNeonClient` in a unit test without
+`IS_TEST_BUILD`. To cover those, wrap `createApiClient` in a
+`vi.mock("@neondatabase/api-client", importOriginal)` that passes the adapter.
+
+`neon_revert.integration.test.tsx` runs without `IS_TEST_BUILD`, so the
+`IS_TEST_BUILD` early returns in `src/ipc/utils/neon_branch_data.ts` do not
+apply there. The suite partially mocks that module through its `branchData`
+object. Add any new export that queries a branch database to that object.
+Otherwise the real function runs against `FakeNeonBranchApi` connection URIs.
+Also keep the mocked return shapes in sync with the real types, such as
+`copyBranchData`'s `skipped`. Decision logic inside a mocked export never runs
+in this suite: a refusal once placed inside `findMigrationBlockers` (mocked to
+`[]`) had no coverage. Keep those exports plain queries, such as
+`findLeftoverNeonAuthObjects`, and decide in `neon_dev_branch.ts`, so a test can
+drive the decision with `mockResolvedValueOnce`.
+
+In `src/ipc/utils/neon_branch_data.test.ts`, a mocked paging query must return
+`{ json, count, last }` (the `rowsPage()` helper), the shape `readRowsPage`
+reads. A mock left on the older `{ rows, last }` shape hangs the test rather
+than failing it: `page.count` is `undefined`, so no loop exit fires. When a
+copy test times out, check its `json_agg` mock first.
 
 The shared Electron mock's `utilityProcess.fork()` is intentionally inert and
 never emits `spawn`, `message`, or `exit`. If a hybrid flow reaches a packaged

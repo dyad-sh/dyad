@@ -13,6 +13,12 @@ import {
   type HybridChatHarness,
 } from "@/testing/hybrid_chat_harness";
 import { h } from "@/testing/hybrid.setup";
+import { pluginConnection } from "@/shared/mcp_connection_ref";
+
+// The tools list starts collapsed.
+async function expandTools(detail: HTMLElement) {
+  fireEvent.click(await within(detail).findByTestId("plugin-tools-toggle"));
+}
 
 describe("Plugins page (integration)", () => {
   let harness: HybridChatHarness;
@@ -59,10 +65,16 @@ describe("Plugins page (integration)", () => {
     const detail = await screen.findByTestId("plugin-detail");
     expect(detail.textContent).toContain("testing-mcp-server");
 
-    // Tools appear once the stdio server finishes its handshake.
-    await within(detail).findByText("calculator_add", undefined, {
+    // Tools are counted once the stdio server finishes its handshake, but
+    // stay hidden until the list is expanded.
+    const toggle = await within(detail).findByTestId("plugin-tools-toggle");
+    await within(toggle).findByText(/^\d+ tools?$/, undefined, {
       timeout: 20_000,
     });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(detail).queryByText("calculator_add")).toBeNull();
+    fireEvent.click(toggle);
+    await within(detail).findByText("calculator_add");
 
     fireEvent.click(screen.getByRole("button", { name: "All Plugins" }));
     const card = await screen.findByTestId("plugin-card");
@@ -142,7 +154,7 @@ describe("Plugins page (integration)", () => {
     // the tools query). The failed listing must fall back to the
     // placeholder, not report "0 tools".
     const { mcpManager } = await import("@/ipc/utils/mcp_manager");
-    await mcpManager.dispose(server.id);
+    await mcpManager.dispose(pluginConnection(server.id));
     await stop();
     const enabledSwitch = within(card).getByRole("switch");
     await harness.setSwitch(enabledSwitch, false);
@@ -167,11 +179,15 @@ describe("Plugins page (integration)", () => {
     );
     expect(card.textContent).not.toMatch(/\d+ tools/);
 
-    // The detail page shows the failed-discovery message.
+    // The detail page shows the failed-discovery message, summarized while
+    // the tools list is collapsed.
     fireEvent.click(
       await screen.findByRole("button", { name: "Open testing-mcp-server" }),
     );
     const detail = await screen.findByTestId("plugin-detail");
+    const toggle = await within(detail).findByTestId("plugin-tools-toggle");
+    await within(toggle).findByText("Discovery failed");
+    fireEvent.click(toggle);
     await within(detail).findByText("Tool discovery failed.");
     // Main-process Node fetch reports connection failures without a URL.
     // URL-bearing diagnostics are covered by mcp_handlers.test.ts's redaction
@@ -187,6 +203,7 @@ describe("Plugins page (integration)", () => {
       await screen.findByRole("button", { name: "Open testing-mcp-server" }),
     );
     const detail = await screen.findByTestId("plugin-detail");
+    await expandTools(detail);
     await within(detail).findByText("calculator_add");
 
     // Change calculator_add's consent to "Always allow".
@@ -223,7 +240,7 @@ describe("Plugins page (integration)", () => {
         }),
       );
     });
-    const { tools } = await ipc.mcp.listTools(server.id);
+    const { tools } = await ipc.mcp.listTools(pluginConnection(server.id));
     const total = tools.length;
     fireEvent.click(screen.getByRole("button", { name: "All Plugins" }));
     await waitFor(() => {

@@ -769,6 +769,7 @@ const INITIAL_LOAD_ONLY_PROPERTY_NAMES = [
   "defaultChatMode",
   "isFirstSession",
   "modelProvider",
+  "osVersion",
   "platform",
   "releaseChannel",
   "runtimeMode2",
@@ -809,12 +810,14 @@ describe("getInitialLoadTelemetryProperties", () => {
         codexSubscriptionEnabled: true,
         appVersion: "1.1.0",
         platform: "darwin",
+        osVersion: "12.7.6",
         isFirstSession: false,
       }),
     ).toMatchObject({
       isPro: true,
       appVersion: "1.1.0",
       platform: "darwin",
+      osVersion: "12.7.6",
       releaseChannel: "beta",
       isFirstSession: false,
       enableAppBlueprint: false,
@@ -1020,6 +1023,7 @@ describe("shouldBypassNonProTelemetrySampling", () => {
     "neon:backup-cleanup",
     "neon:branch-create-failed",
     "neon:branch-delete-failed",
+    "neon:reconnect-required",
   ])("always sends the Neon event %s", (event) => {
     expect(shouldBypassNonProTelemetrySampling({ event })).toBe(true);
   });

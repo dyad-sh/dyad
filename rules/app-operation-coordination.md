@@ -172,6 +172,16 @@ and deleted the temporary Neon branch ~200ms after creating it. Mark such stops
 (`stopAppByInfo(appId, appInfo, { recordingOwnedRestart: true })`) rather than
 assuming map-entry ordering distinguishes them.
 
+## Migrating Neon branches with Auth disabled
+
+A 404 from `getNeonAuth` can coexist with populated `neon_auth` tables. Preserve those tables during migration, including `jwks` and `project_config`. Grant `neon_service` database `CREATE` on the replacement branch so Auth can be enabled later. The grant is enough only when the branch has no `neon_auth` schema or role. Otherwise provisioning still fails with 409 or 412 until they are removed, so the migration warns the user instead of claiming Auth can be enabled.
+
+Do not parse row data as JSON in JS when copying between branches. The driver turns `json` values into JS numbers, which rounds `bigint` and `numeric` values, and row-count verification cannot catch it. Cast the aggregate to `text` and pass it straight to `json_populate_recordset`. When paging rows, name the CTE column `ctid` rather than aliasing it: Postgres rejects user columns named after system columns, so any alias such as `"dyad$ctid"` could collide with a user column and `ctid` cannot. The row alias has the same trap: Postgres resolves the bare `r` in `to_json(r)` to a column named `r` before the row, silently copying that column's value as the whole row. Write whole-row references as `r.*`.
+
+State the migration reads from a branch it later restores must survive a failed or crashed attempt. The retry and `repairInterruptedMigration` re-read it after the restore, and the longest crash window (backup and copy) comes before the `*-replaced-<stamp>` rename that repair keys on. It is unverified whether a restore carries the source's Neon Auth state, so the preview is reused as the copy source only when its Auth matches development's. `FakeNeonBranchApi.restoreCopiesNeonAuth` models the pessimistic case. Version previews restore the preview from development with the same call (`restoreBranchForPreview` in `version_handlers.ts`).
+
+A roll-forward repair loses everything the crashed attempt held in memory, including copy warnings and `notCopied`. Rebuild warnings from the branches, since the old development branch keeps the schema it copied. Repair returns no `backupPath`, so its messages must say where the interrupted attempt's backup is rather than "the backup".
+
 ## Clearing data on temporary Neon test branches
 
 Batch runs may share the outer provider/runtime claims and temporary branch,
@@ -200,3 +210,13 @@ Preserve explicit run cancellation and existing infrastructure errors, including
 timeouts, in the final result. Log genuine lifecycle failures separately; when
 the run was not cancelled, append their user-facing explanation after any
 earlier infrastructure error rather than replacing the primary failure.
+
+## Copying and migrating Neon Auth data
+
+- Keep Neon Auth foreign keys intact even on legacy app-owned tables; use the destination role's `canAlter` capability separately to decide whether enabled user triggers can be disabled.
+- SQL backups must inspect trigger permissions and states on the restore target. Leave disabled triggers alone and restore enabled triggers' original modes within the same transaction.
+- Reprovisioning Neon Auth drops legacy custom trigger definitions, including disabled ones. Check `findMigrationBlockers` before schema preparation so migrations cannot silently erase them.
+- `drop schema neon_auth cascade` also drops foreign keys into it on tables the app role can't alter (Postgres doesn't check ownership of cascaded objects), so the role may be unable to add them back. In `copyBranchData`, skip a captured extra key only when it is Neon Auth's own key (on a `neon_auth` table, which fresh provisioning recreates with its own keys), is still on the target, or its table is gone; throw `UncopyableDataError` for one the role can't re-add. Never filter by `canAlter`, which commits the branch without the key.
+- Foreign keys are listed once, on the partitioned parent (`conparentid = 0`), but copies and backups write leaf partitions. Pass the partition tree to `planDataCopy` so kept keys still order (and refuse) the partitions; otherwise a partition is filled by name and can go in before the rows it references. Expand only _kept_ keys onto partitions (a dropped key binds nothing), and order every leaf under a kept key even if the app role owns it. A kept key from a table _outside_ the copy into one it clears would block or cascade from the delete; refuse only when that table has rows (fresh Neon Auth tables are empty), checking the restore target inside backups. Lock every cleared table it refers to `in exclusive mode` before that check, or a row committed in between (READ COMMITTED) is cascaded away: an insert's foreign-key check takes `FOR KEY SHARE` on the referenced table, which that mode blocks, and the copy's `DELETE` privilege there permits it. Locking the outside table itself needs write privileges the role may lack.
+- Run copies, backups, and restore scripts with `set local row_security = off` on every connection. Copying tables the role doesn't own means a role without `BYPASSRLS` sees only the rows its policies allow, and the verifying `count(*)` is filtered the same way, so a partial (or empty) copy verifies and the old branch is deleted. With it off, Postgres fails the query instead.
+- Key tables by quoted SQL name (`qualifiedName`), never `${schema}.${name}`: `"public"."x.y"` and `"public.x"."y"` collide, and a Map keyed that way copies one table twice and skips the other.

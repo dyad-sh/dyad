@@ -184,6 +184,7 @@
     "providers": "Fournisseurs et modèles personnalisés",
     "mcpServers": "Serveurs MCP",
     "memoryDiagnostics": "Diagnostic de la mémoire",
+    "performanceSnapshot": "Instantané des performances",
     "settingsLabel": "Paramètres",
     "notAvailable": "Non disponible",
     "screenshot": "Capture d'écran",

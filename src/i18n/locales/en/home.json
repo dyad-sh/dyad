@@ -197,6 +197,7 @@
     "providers": "Custom Providers & Models",
     "mcpServers": "MCP Servers",
     "memoryDiagnostics": "Memory Diagnostics",
+    "performanceSnapshot": "Performance Snapshot",
     "settingsLabel": "Settings",
     "notAvailable": "Not available",
     "screenshot": "Screenshot",

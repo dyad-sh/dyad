@@ -15,6 +15,7 @@ import type { SystemDebugInfo } from "../types/system";
 import type { SessionDebugBundle } from "../types/misc";
 import { getSessionDebugSettings } from "@/lib/settingsDiagnostics";
 import type { AiMessagesJsonV6 } from "../../db/schema";
+import type { UserSettings } from "@/lib/schemas";
 
 import log from "electron-log";
 import path from "path";
@@ -201,6 +202,18 @@ function stripImagesFromAiMessagesJson(json: AiMessagesJsonV6 | null): unknown {
     }
   }
   return raw;
+}
+
+/**
+ * The stored performance snapshot, or null when it was written by an
+ * earlier session: settings keep it across restarts, and this session's
+ * first write comes about 30s after launch.
+ */
+function currentSessionPerformance(
+  snapshot: UserSettings["lastKnownPerformance"],
+): UserSettings["lastKnownPerformance"] | null {
+  const sessionStartedAt = Date.now() - process.uptime() * 1000;
+  return snapshot && snapshot.timestamp >= sessionStartedAt ? snapshot : null;
 }
 
 /**
@@ -433,6 +446,7 @@ export function registerDebugHandlers() {
         logs,
         updaterLogs: readUpdaterLogs(),
         memoryDiagnostics,
+        performance: currentSessionPerformance(settings.lastKnownPerformance),
         // Left out when the dumps could not be read, so nothing reports
         // there being none.
         ...(crashDumps && {

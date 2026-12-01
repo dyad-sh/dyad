@@ -156,7 +156,13 @@ describe("app runtime log retention (integration)", () => {
       } as unknown as AgentContext,
     );
 
-    expect(result).toBe("No logs found matching the specified filters.");
+    // The result leads with the queried-window summary, so assert on the log
+    // section after it rather than the whole string.
+    expect(result).toMatch(/^Time: /);
+    expect(result.slice(result.indexOf("\n\n") + 2)).toBe(
+      "No logs found matching the specified filters.",
+    );
+    expect(result).not.toContain("App restart started");
     expect(onXmlComplete).toHaveBeenCalledWith(
       expect.stringContaining('type="client" level="error" count="0"'),
     );

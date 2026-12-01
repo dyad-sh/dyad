@@ -120,7 +120,7 @@ describe("shell reviewer .dyad inspection", () => {
       "use a path relative to the app directory",
     );
     await expect(inspect("../outside")).rejects.toThrow(
-      "the path leaves the app directory",
+      'the path contains ".." (parent-directory) segments',
     );
   });
 

@@ -27,7 +27,8 @@ const SECRET_INSPECTION_SEGMENT =
  */
 function inspectionRefusal(parts: string[]): string | undefined {
   const segments = parts.filter((part) => part !== "" && part !== ".");
-  if (segments.includes("..")) return "the path leaves the app directory";
+  if (segments.includes(".."))
+    return 'the path contains ".." (parent-directory) segments';
   if (segments.some((part) => SECRET_INSPECTION_SEGMENT.test(part)))
     return "the path looks like a secret or credential location";
   for (let i = 0; i < segments.length - 1; i++) {

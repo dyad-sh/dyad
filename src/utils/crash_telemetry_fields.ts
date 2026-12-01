@@ -78,6 +78,17 @@ export function crashPerformanceEventFields(
     last_known_ui_renderer_cpu_pct: perf.uiRendererCpuPercent,
     last_known_preview_renderer_cpu_pct: perf.previewRendererCpuPercent,
     ...cpuPeakFields(perf.peakProcessCpu),
+    // CPU outside Electron, from the process snapshot taken every few
+    // minutes, averaged over census_interval_s. Percent of one core.
+    census_sampled_at: perf.processCensus?.sampledAt,
+    census_interval_s: perf.processCensus?.intervalSeconds,
+    last_known_dev_server_cpu_pct: perf.processCensus?.devServerCpuPercent,
+    last_known_mcp_server_cpu_pct: perf.processCensus?.mcpServerCpuPercent,
+    last_known_dyad_helper_cpu_pct: perf.processCensus?.helperCpuPercent,
+    leftover_process_count: perf.processCensus?.leftoverCount,
+    leftover_cpu_pct: perf.processCensus?.leftoverCpuPercent,
+    last_known_other_programs_cpu_pct:
+      perf.processCensus?.otherProgramsCpuPercent,
   };
 }
 

@@ -18,7 +18,9 @@ import { getDiskUsageMB } from "./disk_usage";
 import { getSystemCommitInfoMB } from "./system_commit_info";
 import { getCachedPagefileSettings } from "./windows_pagefile";
 import { getLatestRendererHeapReport } from "./renderer_heap_reports";
-import { getDevServerMemorySample } from "./dev_server_memory";
+import { getProcessSample } from "./process_sampler";
+import { summarizeProcessCensus } from "./process_census";
+import { getMcpServerProcessPids } from "../ipc/utils/mcp_server_processes";
 import { getPreviewViewOSProcessIds } from "../main/preview_web_contents_view";
 import {
   computeProcessCpuUsage,
@@ -437,11 +439,18 @@ function capturePerformanceMetrics() {
     const mainExternal = getMainExternalMB();
     const rendererHeap = getLatestRendererHeapReport();
     const rendererSplit = processMetrics?.rendererSplit ?? null;
-    // Dev servers are sampled on their own, slower cadence (a shell-out
-    // each time); this returns the latest sample for the current set.
-    const devServers = getDevServerMemorySample({
-      rootPids: getRunningAppProcessPids().map(({ pid }) => pid),
+    // Processes outside Electron (dev servers, MCP servers, Dyad's other
+    // helpers, other programs) are sampled on their own, slower cadence,
+    // since each sample is a shell-out; this returns the latest results.
+    const { devServers, census } = getProcessSample({
+      roots: {
+        devServers: getRunningAppProcessPids(),
+        mcpServers: getMcpServerProcessPids(),
+      },
+      electronPids: appMetrics?.metrics.map((metric) => metric.pid) ?? [],
+      mainPid: process.pid,
       now: Date.now(),
+      systemCpuPercent,
     });
 
     logger.debug(
@@ -542,6 +551,7 @@ function capturePerformanceMetrics() {
           devServerMaxProcessCount: devServers.maxProcessCount,
           devServerSampledAt: devServers.sampledAt,
         }),
+        ...(census && { processCensus: summarizeProcessCensus(census) }),
         activity,
         peakHeapUsedMB,
         peakHeapPct,

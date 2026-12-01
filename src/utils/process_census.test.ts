@@ -1,0 +1,423 @@
+import { describe, it, expect } from "vitest";
+import {
+  addScriptsFromPsArgs,
+  buildProcessCensus,
+  parsePsCensusTable,
+  parsePsCpuTime,
+  parseWindowsCensusTable,
+  scriptOf,
+  splitCommandLine,
+  summarizeProcessCensus,
+  type CensusEntry,
+  type TrackedProcess,
+} from "@/utils/process_census";
+
+describe("parsePsCpuTime", () => {
+  it("reads Linux and macOS formats", () => {
+    expect(parsePsCpuTime("00:01:05")).toBe(65);
+    expect(parsePsCpuTime("1-02:03:04")).toBe(93_784);
+    expect(parsePsCpuTime("1:05.32")).toBeCloseTo(65.32);
+    expect(parsePsCpuTime("123:45.67")).toBeCloseTo(7425.67);
+    expect(parsePsCpuTime("nonsense")).toBeNull();
+  });
+});
+
+describe("parsePsCensusTable", () => {
+  it("parses rows and keeps only the program name", () => {
+    expect(
+      parsePsCensusTable(
+        [
+          "  100     1  10240 00:00:03 node",
+          "  101   100   2048     0:01.50 /Users/someone/Apps/My App.app/Contents/MacOS/My App",
+          "garbage",
+        ].join("\n"),
+      ),
+    ).toEqual([
+      { pid: 100, ppid: 1, rssKb: 10240, cpuSeconds: 3, command: "node" },
+      { pid: 101, ppid: 100, rssKb: 2048, cpuSeconds: 1.5, command: "My App" },
+    ]);
+  });
+});
+
+describe("parsePsCensusTable with Linux args", () => {
+  it("names a process by its executable, not its arguments", () => {
+    expect(
+      parsePsCensusTable(
+        [
+          "  100     1  10240 00:00:03 /usr/bin/node /home/someone/app/node_modules/.bin/vite --port 32100",
+          "    2     0      0 00:00:01 [kworker/0:1-events]",
+        ].join("\n"),
+        { commandIsArgs: true },
+      ).map((entry) => entry.command),
+    ).toEqual(["node", "[kworker/0:1-events]"]);
+  });
+
+  it("records a runtime's script by file name", () => {
+    expect(
+      parsePsCensusTable(
+        "  100     1  10240 00:00:03 /usr/bin/node /home/someone/app/node_modules/.bin/vite --port 32100",
+        { commandIsArgs: true },
+      )[0].script,
+    ).toBe("vite");
+  });
+});
+
+describe("scriptOf", () => {
+  it("finds the script past the runtime's flags", () => {
+    expect(
+      scriptOf("node", ["--max-old-space-size=4096", "/a/b/server.js"]),
+    ).toBe("server.js");
+    expect(scriptOf("node", ["-r", "dotenv/config", "/a/index.mjs"])).toBe(
+      "index.mjs",
+    );
+    expect(scriptOf("bun", ["run", "dev"])).toBe("dev");
+    expect(scriptOf("python3", ["-m", "http.server"])).toBe("http.server");
+    expect(scriptOf("node.exe", ["C:\\app\\worker.js"])).toBe("worker.js");
+  });
+
+  it("never returns inline code", () => {
+    expect(scriptOf("node", ["-e", "secret()"])).toBeUndefined();
+    expect(scriptOf("python", ["-c", "print(1)"])).toBeUndefined();
+  });
+
+  it("is only for script runtimes", () => {
+    expect(scriptOf("chrome", ["/a/b/page.js"])).toBeUndefined();
+  });
+});
+
+describe("splitCommandLine", () => {
+  it("keeps quoted paths whole", () => {
+    expect(
+      splitCommandLine(
+        '"C:\\Program Files\\nodejs\\node.exe" "C:\\My App\\x.js" --a',
+      ),
+    ).toEqual([
+      "C:\\Program Files\\nodejs\\node.exe",
+      "C:\\My App\\x.js",
+      "--a",
+    ]);
+  });
+});
+
+describe("addScriptsFromPsArgs", () => {
+  it("adds scripts to runtimes from a separate args listing", () => {
+    const entries = parsePsCensusTable(
+      [
+        "  100     1  10240 0:03.00 /usr/local/bin/node",
+        "  101     1   2048 0:01.50 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      ].join("\n"),
+    );
+    addScriptsFromPsArgs(
+      entries,
+      [
+        "  100 /usr/local/bin/node /Users/someone/app/node_modules/.bin/next dev",
+        "  101 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --flag",
+      ].join("\n"),
+    );
+    expect(entries.map((e) => [e.command, e.script])).toEqual([
+      ["node", "next"],
+      ["Google Chrome", undefined],
+    ]);
+  });
+});
+
+describe("parseWindowsCensusTable", () => {
+  it("converts private bytes to KB and 100 ns ticks to seconds", () => {
+    expect(
+      parseWindowsCensusTable(
+        [
+          "",
+          "0\t0\t0\t0\t0\tSystem Idle Process\t",
+          '1234\t4\t104857600\t20000000\t10000000\tnode.exe\t"C:\\Program Files\\nodejs\\node.exe" C:\\app\\server.js',
+          "not a row",
+        ].join("\r\n"),
+      ),
+    ).toEqual([
+      {
+        pid: 0,
+        ppid: 0,
+        rssKb: 0,
+        cpuSeconds: 0,
+        command: "System Idle Process",
+      },
+      {
+        pid: 1234,
+        ppid: 4,
+        rssKb: 102400,
+        cpuSeconds: 3,
+        command: "node.exe",
+        script: "server.js",
+      },
+    ]);
+  });
+});
+
+const MAIN = 10;
+const entry = (
+  pid: number,
+  ppid: number,
+  command: string,
+  cpuSeconds: number,
+  rssKb = 1024,
+): CensusEntry => ({ pid, ppid, rssKb, cpuSeconds, command });
+
+// Main (10) with Electron's GPU process (11), a dev server (20 -> 21), an
+// MCP server (30), git (40), and two other programs.
+const before = [
+  entry(MAIN, 1, "dyad", 100),
+  entry(11, MAIN, "dyad", 50),
+  entry(20, MAIN, "npm", 1),
+  entry(21, 20, "node", 10),
+  entry(30, MAIN, "npx", 2),
+  entry(40, MAIN, "git", 0),
+  entry(90, 1, "Slack", 100),
+  entry(91, 1, "bash", 5),
+];
+
+function census(
+  current: CensusEntry[],
+  options: {
+    tracked?: Map<number, TrackedProcess>;
+    roots?: Parameters<typeof buildProcessCensus>[0]["roots"];
+  } = {},
+) {
+  return buildProcessCensus({
+    current,
+    sampledAt: 100_000,
+    previous: { entries: before, sampledAt: 0 },
+    mainPid: MAIN,
+    electronPids: [MAIN, 11],
+    roots: options.roots ?? {
+      devServers: [{ appId: 7, pid: 20 }],
+      mcpServers: [{ name: "github", pid: 30 }],
+    },
+    tracked: options.tracked ?? new Map(),
+  });
+}
+
+describe("buildProcessCensus", () => {
+  it("attributes CPU over the interval to each group", () => {
+    // 100 s between snapshots: 50 CPU-seconds is 50% of one core.
+    const { census: result, otherPrograms } = census([
+      entry(MAIN, 1, "dyad", 200),
+      entry(11, MAIN, "dyad", 150),
+      entry(20, MAIN, "npm", 1),
+      entry(21, 20, "node", 60),
+      entry(30, MAIN, "npx", 12),
+      entry(40, MAIN, "git", 5),
+      entry(41, MAIN, "git", 3),
+      entry(90, 1, "Slack", 180),
+      entry(91, 1, "bash", 6),
+    ]);
+
+    expect(result.intervalSeconds).toBe(100);
+    expect(result.devServers).toEqual([
+      { appId: 7, pid: 20, processCount: 2, cpuPercent: 50, memoryMB: 2 },
+    ]);
+    expect(result.mcpServers).toEqual([
+      { name: "github", pid: 30, processCount: 1, cpuPercent: 10, memoryMB: 1 },
+    ]);
+    // git 41 is new, so all 3 of its CPU-seconds count.
+    expect(result.helpers).toEqual([
+      { name: "git", processCount: 2, cpuPercent: 8, memoryMB: 2 },
+    ]);
+    expect(result.leftovers).toEqual([]);
+    // bash still counts in the total, but at 1% it is not named.
+    expect(result.otherProgramsCpuPercent).toBe(81);
+    expect(otherPrograms.topByCpu.map((p) => [p.name, p.cpuPercent])).toEqual([
+      ["Slack", 80],
+    ]);
+  });
+
+  it("has no CPU without an earlier snapshot", () => {
+    const result = buildProcessCensus({
+      current: before,
+      sampledAt: 100_000,
+      previous: null,
+      mainPid: MAIN,
+      electronPids: [MAIN, 11],
+      roots: { devServers: [{ appId: 7, pid: 20 }], mcpServers: [] },
+      tracked: new Map(),
+    });
+    expect(result.census.intervalSeconds).toBeNull();
+    expect(result.census.devServers[0].cpuPercent).toBeNull();
+    expect(result.census.otherProgramsCpuPercent).toBeNull();
+    expect(result.otherPrograms.topByCpu).toEqual([]);
+  });
+
+  it("counts a program's processes together", () => {
+    const previous = [
+      entry(MAIN, 1, "dyad", 0),
+      entry(70, 1, "chrome", 0),
+      entry(71, 70, "chrome", 0),
+      entry(72, 70, "chrome", 0),
+    ];
+    const result = buildProcessCensus({
+      // Each tab is under the 5% floor; the browser as a whole is not.
+      current: [
+        entry(MAIN, 1, "dyad", 0),
+        entry(70, 1, "chrome", 3),
+        entry(71, 70, "chrome", 4, 2048),
+        entry(72, 70, "chrome", 2),
+      ],
+      sampledAt: 100_000,
+      previous: { entries: previous, sampledAt: 0 },
+      mainPid: MAIN,
+      electronPids: [MAIN],
+      roots: { devServers: [], mcpServers: [] },
+      tracked: new Map(),
+    });
+    expect(result.otherPrograms.topByCpu).toEqual([
+      { name: "chrome", processCount: 3, cpuPercent: 9, memoryMB: 4 },
+    ]);
+  });
+
+  it("breaks a runtime down by script", () => {
+    const node = (pid: number, cpuSeconds: number, script: string) => ({
+      ...entry(pid, 1, "node", cpuSeconds),
+      script,
+    });
+    const result = buildProcessCensus({
+      current: [
+        entry(MAIN, 1, "dyad", 0),
+        node(80, 20, "next"),
+        node(81, 4, "vite"),
+        node(82, 4, "vite"),
+        node(83, 1, "tsserver.js"),
+        node(84, 1, "eslintServer.js"),
+      ],
+      sampledAt: 100_000,
+      previous: {
+        entries: [80, 81, 82, 83, 84].map((pid) => entry(pid, 1, "node", 0)),
+        sampledAt: 0,
+      },
+      mainPid: MAIN,
+      electronPids: [MAIN],
+      roots: { devServers: [], mcpServers: [] },
+      tracked: new Map(),
+    });
+    const [program] = result.otherPrograms.topByCpu;
+    expect(program).toMatchObject({
+      name: "node",
+      processCount: 5,
+      cpuPercent: 30,
+    });
+    // The three busiest scripts, each under the floor or not.
+    expect(program.scripts?.map((s) => [s.script, s.cpuPercent])).toEqual([
+      ["next", 20],
+      ["vite", 8],
+      ["tsserver.js", 1],
+    ]);
+  });
+
+  it("counts all the CPU time of a process started since the last snapshot", () => {
+    const { otherPrograms } = census([
+      entry(MAIN, 1, "dyad", 100),
+      entry(90, 1, "Slack", 100),
+      entry(95, 1, "node", 60),
+    ]);
+    expect(otherPrograms.topByCpu).toEqual([
+      expect.objectContaining({ name: "node", cpuPercent: 60 }),
+    ]);
+  });
+
+  it("treats a reused pid as a new process", () => {
+    // Slack's pid now belongs to Teams: its CPU time is not measured
+    // against Slack's.
+    const { otherPrograms } = census([
+      entry(MAIN, 1, "dyad", 100),
+      entry(90, 1, "Teams", 50),
+    ]);
+    expect(otherPrograms.topByCpu).toEqual([
+      expect.objectContaining({ name: "Teams", cpuPercent: 50 }),
+    ]);
+  });
+
+  it("reports a stopped dev server still running as a leftover", () => {
+    const first = census(before);
+    // The app was stopped: its root is gone from Dyad's list, but the
+    // node child survived and was reparented.
+    const { census: result } = census(
+      [
+        entry(MAIN, 1, "dyad", 100),
+        entry(21, 1, "node", 40),
+        entry(90, 1, "Slack", 100),
+      ],
+      { tracked: first.tracked, roots: { devServers: [], mcpServers: [] } },
+    );
+    expect(result.leftovers).toEqual([
+      {
+        kind: "dev-server",
+        label: "app 7",
+        pid: 21,
+        name: "node",
+        cpuPercent: 30,
+        memoryMB: 1,
+      },
+    ]);
+    // Not double counted as another program.
+    expect(result.otherProgramsCpuPercent).toBe(0);
+  });
+
+  it("does not treat a reused pid as a leftover", () => {
+    const first = census(before);
+    const { census: result } = census([entry(21, 1, "python", 40)], {
+      tracked: first.tracked,
+      roots: { devServers: [], mcpServers: [] },
+    });
+    expect(result.leftovers).toEqual([]);
+  });
+
+  it("finds a root known only from the heartbeat by pid", () => {
+    const tracked = new Map<number, TrackedProcess>([
+      [55, { kind: "mcp-server", label: "files", name: null }],
+    ]);
+    const { census: result } = census([entry(55, 1, "node", 1)], {
+      tracked,
+      roots: { devServers: [], mcpServers: [] },
+    });
+    expect(result.leftovers.map((l) => [l.label, l.pid])).toEqual([
+      ["files", 55],
+    ]);
+  });
+
+  it("leaves out Windows idle time", () => {
+    const result = buildProcessCensus({
+      current: [
+        entry(0, 0, "System Idle Process", 900),
+        entry(MAIN, 1, "dyad", 0),
+      ],
+      sampledAt: 100_000,
+      previous: {
+        entries: [
+          entry(0, 0, "System Idle Process", 100),
+          entry(MAIN, 1, "dyad", 0),
+        ],
+        sampledAt: 0,
+      },
+      mainPid: MAIN,
+      electronPids: [MAIN],
+      roots: { devServers: [], mcpServers: [] },
+      tracked: new Map(),
+    });
+    expect(result.otherPrograms.topByCpu).toEqual([]);
+  });
+});
+
+describe("summarizeProcessCensus", () => {
+  it("totals each group and leaves out unknowns", () => {
+    const { census: result } = census([
+      entry(MAIN, 1, "dyad", 200),
+      entry(20, MAIN, "npm", 1),
+      entry(21, 20, "node", 60),
+      entry(90, 1, "Slack", 180),
+    ]);
+    expect(summarizeProcessCensus(result)).toEqual({
+      sampledAt: 100_000,
+      intervalSeconds: 100,
+      devServerCpuPercent: 50,
+      leftoverCount: 0,
+      otherProgramsCpuPercent: 80,
+    });
+  });
+});

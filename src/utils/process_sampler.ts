@@ -1,0 +1,336 @@
+import { execFile } from "node:child_process";
+import path from "node:path";
+import log from "electron-log";
+import {
+  summarizeDevServerMemory,
+  type DevServerMemorySample,
+} from "./dev_server_memory";
+import {
+  addScriptsFromPsArgs,
+  buildProcessCensus,
+  parsePsCensusTable,
+  parseWindowsCensusTable,
+  type CensusEntry,
+  type CensusRoots,
+  type DyadProcessCensus,
+  type OtherProgramsSample,
+  type TrackedProcess,
+} from "./process_census";
+
+const logger = log.scope("process_sampler");
+
+const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+// `ps` returns at once; PowerShell needs a few seconds just to start.
+const PS_TIMEOUT_MS = 3_000;
+const POWERSHELL_TIMEOUT_MS = 15_000;
+
+// A full process-table snapshot costs a shell-out (and on Windows a
+// PowerShell start-up), so it is taken every few minutes rather than on
+// every 30s heartbeat. The cadence does not change under load: the extra
+// work would land exactly when the machine can least afford it. The one
+// exception is a single extra snapshot when the machine's CPU first turns
+// high, so the busy period is measured on its own.
+export const PROCESS_SAMPLE_INTERVAL_MS = 5 * 60_000;
+export const HIGH_SYSTEM_CPU_PERCENT = 80;
+const HIGH_CPU_MIN_GAP_MS = 60_000;
+
+export interface ProcessSampleInput {
+  roots: CensusRoots;
+  // Every process Electron reports, the main process included.
+  electronPids: number[];
+  mainPid: number;
+  now: number;
+  // Whole-machine CPU from the heartbeat; null while it is warming up.
+  systemCpuPercent: number | null;
+  snapshot?: () => Promise<CensusEntry[]>;
+}
+
+// =============================================================================
+// Collector
+// =============================================================================
+
+function execCapture(
+  file: string,
+  args: string[],
+  timeoutMs: number,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      file,
+      args,
+      { timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true },
+      (error, stdout) => {
+        if (error) {
+          reject(error);
+        } else {
+          resolve(stdout);
+        }
+      },
+    );
+  });
+}
+
+export async function snapshotProcessTable(): Promise<CensusEntry[]> {
+  if (process.platform === "win32") {
+    const systemRoot =
+      process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows";
+    const powershell = path.join(
+      systemRoot,
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    );
+    // execFile hands the whole command to PowerShell as one argument, so
+    // it holds no double quotes. Fields are joined with tabs ([char]9)
+    // because Name and CommandLine can contain spaces.
+    const output = await execCapture(
+      powershell,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,PrivatePageCount,KernelModeTime,UserModeTime,Name,CommandLine | ForEach-Object { $_.ProcessId, $_.ParentProcessId, $_.PrivatePageCount, $_.KernelModeTime, $_.UserModeTime, $_.Name, $_.CommandLine -join [char]9 }",
+      ],
+      POWERSHELL_TIMEOUT_MS,
+    );
+    return parseWindowsCensusTable(output);
+  }
+  const linux = process.platform === "linux";
+  const output = await execCapture(
+    "ps",
+    ["-axo", `pid=,ppid=,rss=,time=,${linux ? "args" : "comm"}=`],
+    PS_TIMEOUT_MS,
+  );
+  const entries = parsePsCensusTable(output, { commandIsArgs: linux });
+  if (!linux) {
+    // macOS: runtimes' scripts come from a second listing, since `comm`
+    // and `args` can both hold spaces. Without it, only the scripts are
+    // missing.
+    try {
+      addScriptsFromPsArgs(
+        entries,
+        await execCapture("ps", ["-axo", "pid=,args="], PS_TIMEOUT_MS),
+      );
+    } catch (error) {
+      logger.debug("Could not read process command lines:", error);
+    }
+  }
+  return entries;
+}
+
+// =============================================================================
+// Periodic sampling
+// =============================================================================
+
+interface Snapshot {
+  entries: CensusEntry[];
+  sampledAt: number;
+}
+
+// The last periodic snapshot: the CPU baseline for the next one, and for
+// an on-demand census taken when a session is exported.
+let previousSnapshot: Snapshot | null = null;
+let latestCensus: DyadProcessCensus | null = null;
+let latestOtherPrograms: OtherProgramsSample | null = null;
+// Dev-server and MCP-server processes seen so far, for spotting the ones
+// still running after Dyad stopped them.
+let tracked = new Map<number, TrackedProcess>();
+
+// Dev-server memory is keyed by the set of root pids it measured, so a
+// sample for dev servers that have since stopped or restarted is never
+// reported as if it described the current ones.
+let latestDevServers: DevServerMemorySample | null = null;
+let latestDevServersKey: string | null = null;
+// The root pid sets of the most recent heartbeat, and of the last
+// snapshot started. A changed set starts a snapshot at once; after a
+// failure the interval applies, so a broken shell-out cannot respawn on
+// every heartbeat.
+let requestedDevServersKey: string | null = null;
+let attemptedRootsKey: string | null = null;
+let sampleInFlight = false;
+let lastSampleStartedAt = 0;
+// Set when the extra high-CPU snapshot was taken; cleared once CPU drops.
+let highCpuSampled = false;
+
+function pidSetKey(pids: number[]): string {
+  return [...pids].sort((a, b) => a - b).join(",");
+}
+
+function rootsKey(roots: CensusRoots): string {
+  return `${pidSetKey(roots.devServers.map(({ pid }) => pid))}|${pidSetKey(
+    roots.mcpServers.map(({ pid }) => pid),
+  )}`;
+}
+
+// Roots are known from the heartbeat before any snapshot sees them, so one
+// stopped between two snapshots can still be found running later.
+function trackRoots(roots: CensusRoots): void {
+  for (const { appId, pid } of roots.devServers) {
+    if (!tracked.has(pid)) {
+      tracked.set(pid, {
+        kind: "dev-server",
+        label: `app ${appId}`,
+        name: null,
+      });
+    }
+  }
+  for (const { name, pid } of roots.mcpServers) {
+    if (!tracked.has(pid)) {
+      tracked.set(pid, { kind: "mcp-server", label: name, name: null });
+    }
+  }
+}
+
+export interface ProcessSample {
+  devServers: DevServerMemorySample | null;
+  census: DyadProcessCensus | null;
+}
+
+/**
+ * The latest process census and dev-server memory, starting a new snapshot
+ * in the background when one is due. Never blocks the heartbeat: the
+ * shell-out runs asynchronously and lands in a later heartbeat.
+ *
+ * A snapshot is due on the first call, when the set of dev-server or
+ * MCP-server roots changes, every PROCESS_SAMPLE_INTERVAL_MS, and once
+ * when the machine's CPU first turns high.
+ */
+export function getProcessSample(input: ProcessSampleInput): ProcessSample {
+  const { roots, now, systemCpuPercent } = input;
+  const devServersKey = pidSetKey(roots.devServers.map(({ pid }) => pid));
+  requestedDevServersKey = devServersKey;
+  trackRoots(roots);
+
+  if (roots.devServers.length === 0) {
+    // No dev server: the answer is known without a snapshot.
+    latestDevServers = {
+      sampledAt: now,
+      count: 0,
+      totalMB: 0,
+      maxMB: 0,
+      maxProcessCount: 0,
+    };
+    latestDevServersKey = devServersKey;
+  }
+
+  const highCpu =
+    systemCpuPercent !== null && systemCpuPercent >= HIGH_SYSTEM_CPU_PERCENT;
+  if (!highCpu) highCpuSampled = false;
+  const key = rootsKey(roots);
+  const due =
+    key !== attemptedRootsKey ||
+    now - lastSampleStartedAt >= PROCESS_SAMPLE_INTERVAL_MS ||
+    (highCpu &&
+      !highCpuSampled &&
+      now - lastSampleStartedAt >= HIGH_CPU_MIN_GAP_MS);
+  if (!sampleInFlight && due) {
+    if (highCpu) highCpuSampled = true;
+    startSample(input, devServersKey, key);
+  }
+
+  return {
+    devServers: latestDevServersKey === devServersKey ? latestDevServers : null,
+    census: latestCensus,
+  };
+}
+
+function startSample(
+  input: ProcessSampleInput,
+  devServersKey: string,
+  key: string,
+): void {
+  const { roots, now, snapshot = snapshotProcessTable } = input;
+  sampleInFlight = true;
+  attemptedRootsKey = key;
+  lastSampleStartedAt = now;
+  void snapshot()
+    .then((entries) => {
+      const sampledAt = Date.now();
+      const result = buildProcessCensus({
+        current: entries,
+        sampledAt,
+        previous: previousSnapshot,
+        mainPid: input.mainPid,
+        electronPids: input.electronPids,
+        roots,
+        tracked,
+      });
+      previousSnapshot = { entries, sampledAt };
+      latestCensus = result.census;
+      latestOtherPrograms = result.otherPrograms;
+      // Roots the heartbeat saw while this snapshot ran are kept for the
+      // next one.
+      for (const [pid, owner] of tracked) {
+        if (owner.name === null && !result.tracked.has(pid)) {
+          result.tracked.set(pid, owner);
+        }
+      }
+      tracked = result.tracked;
+      if (requestedDevServersKey === devServersKey) {
+        latestDevServers = summarizeDevServerMemory(
+          roots.devServers.map(({ pid }) => pid),
+          entries,
+          now,
+        );
+        latestDevServersKey = devServersKey;
+        logger.debug("Dev server memory:", latestDevServers);
+      } else {
+        logger.debug("Discarding dev server memory sample for stale pids");
+      }
+    })
+    .catch((error) => {
+      logger.warn("Failed to sample processes:", error);
+    })
+    .finally(() => {
+      sampleInFlight = false;
+    });
+}
+
+/**
+ * A census taken now, for a session export: CPU is averaged since the last
+ * periodic snapshot, so it describes the minutes just before the report.
+ * Leaves the periodic baseline alone. Null if the snapshot fails.
+ */
+export async function collectProcessCensusNow(
+  input: Omit<ProcessSampleInput, "now" | "systemCpuPercent">,
+): Promise<{
+  census: DyadProcessCensus;
+  otherPrograms: OtherProgramsSample;
+} | null> {
+  const { snapshot = snapshotProcessTable } = input;
+  try {
+    const entries = await snapshot();
+    const { census, otherPrograms } = buildProcessCensus({
+      current: entries,
+      sampledAt: Date.now(),
+      previous: previousSnapshot,
+      mainPid: input.mainPid,
+      electronPids: input.electronPids,
+      roots: input.roots,
+      tracked,
+    });
+    return { census, otherPrograms };
+  } catch (error) {
+    logger.warn("Failed to take a process census:", error);
+    if (latestCensus && latestOtherPrograms) {
+      // The periodic one is older but better than nothing.
+      return { census: latestCensus, otherPrograms: latestOtherPrograms };
+    }
+    return null;
+  }
+}
+
+export function resetProcessSamplerForTesting(): void {
+  previousSnapshot = null;
+  latestCensus = null;
+  latestOtherPrograms = null;
+  tracked = new Map();
+  latestDevServers = null;
+  latestDevServersKey = null;
+  requestedDevServersKey = null;
+  attemptedRootsKey = null;
+  sampleInFlight = false;
+  lastSampleStartedAt = 0;
+  highCpuSampled = false;
+}

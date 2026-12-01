@@ -126,6 +126,9 @@ interface ReportDisclosuresProps {
   /** Crash dumps travel in the session upload, so they need it ticked. */
   includeCrashDumps: boolean;
   onIncludeCrashDumpsChange: (checked: boolean) => void;
+  /** Names of other programs on the machine, also sent with the session. */
+  includeOtherPrograms: boolean;
+  onIncludeOtherProgramsChange: (checked: boolean) => void;
   /** The session is already on the service, along with or without the dumps. */
   sessionUploaded: boolean;
   /** Locked once filing starts, since the choice has already been acted on. */
@@ -145,6 +148,8 @@ export function ReportDisclosures({
   sessionUnavailableReason,
   includeCrashDumps,
   onIncludeCrashDumpsChange,
+  includeOtherPrograms,
+  onIncludeOtherProgramsChange,
   sessionUploaded,
   locked,
 }: ReportDisclosuresProps) {
@@ -240,13 +245,20 @@ export function ReportDisclosures({
             {bundle.memoryDiagnostics && (
               <Detail
                 title={t("home:report.memoryDiagnostics")}
-                data={bundle.memoryDiagnostics}
+                // The other programs it lists are shown, and chosen, below.
+                data={{ ...bundle.memoryDiagnostics, topProcesses: undefined }}
               />
             )}
             {bundle.performance && (
               <Detail
                 title={t("home:report.performanceSnapshot")}
                 data={bundle.performance}
+              />
+            )}
+            {bundle.processCensus && (
+              <Detail
+                title={t("home:report.dyadProcesses")}
+                data={bundle.processCensus}
               />
             )}
           </div>
@@ -324,6 +336,59 @@ export function ReportDisclosures({
           ) : (
             <p className="text-xs text-muted-foreground">
               {t("home:report.crashDumpsNone")}
+            </p>
+          ))}
+        {!bundle && !bundleLoading && (
+          <p className="text-xs text-muted-foreground">
+            {t("home:report.sessionExpand")}
+          </p>
+        )}
+      </Disclosure>
+
+      <Disclosure
+        id="include-other-programs"
+        title={t("home:report.otherProgramsTitle")}
+        visibility="private"
+        subtitle={t("home:report.otherProgramsSubtitle")}
+        checked={includeOtherPrograms && includeSession}
+        onCheckedChange={onIncludeOtherProgramsChange}
+        disabled={locked || sessionUploaded || !includeSession}
+        disabledReason={
+          sessionUnavailableReason ??
+          (sessionUploaded
+            ? t("home:report.crashDumpsAlreadySent")
+            : includeSession
+              ? undefined
+              : t("home:report.otherProgramsNeedSession"))
+        }
+        onExpand={onSessionExpand}
+      >
+        {bundleLoading && (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Loader2Icon className="h-3 w-3 animate-spin" />
+            {t("home:report.sessionLoading")}
+          </div>
+        )}
+        {bundle &&
+          (bundle.otherPrograms ||
+          bundle.memoryDiagnostics?.topProcesses.captured ? (
+            <div className="space-y-1.5">
+              {bundle.otherPrograms && (
+                <Detail
+                  title={t("home:report.otherProgramsByCpu")}
+                  data={bundle.otherPrograms}
+                />
+              )}
+              {bundle.memoryDiagnostics?.topProcesses.captured && (
+                <Detail
+                  title={t("home:report.otherProgramsByMemory")}
+                  data={bundle.memoryDiagnostics.topProcesses}
+                />
+              )}
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {t("home:report.otherProgramsNone")}
             </p>
           ))}
         {!bundle && !bundleLoading && (

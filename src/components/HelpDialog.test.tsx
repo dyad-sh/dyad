@@ -744,7 +744,55 @@ describe("HelpDialog disclosures", () => {
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Chat session" }));
     expect(dumps.hasAttribute("data-disabled")).toBe(true);
-    expect(screen.getByText("Sent with the chat session.")).toBeTruthy();
+    // Said on both rows that travel with the session.
+    expect(screen.getAllByText("Sent with the chat session.")).toHaveLength(2);
+  });
+
+  const otherProgramsBundle = {
+    ...bundle,
+    otherPrograms: {
+      sampledAt: 1,
+      intervalSeconds: 300,
+      topByCpu: [
+        { name: "Slack", processCount: 1, cpuPercent: 40, memoryMB: 300 },
+      ],
+    },
+    memoryDiagnostics: {
+      topProcesses: {
+        captured: true,
+        reason: "memory pressure detected",
+        processes: [{ pid: 90, rssKb: 1024, command: "Slack" }],
+      },
+    },
+  };
+
+  it("uploads other programs by default", async () => {
+    mocks.getSessionDebugBundle.mockResolvedValue(otherProgramsBundle);
+    await openForm();
+    await fileIt();
+
+    const sent = mocks.uploadToSignedUrl.mock.calls.at(-1)?.[0]?.data;
+    expect(sent.otherPrograms).toEqual(otherProgramsBundle.otherPrograms);
+    expect(sent.memoryDiagnostics.topProcesses.captured).toBe(true);
+  });
+
+  it("leaves every list of other programs out when unticked", async () => {
+    mocks.getSessionDebugBundle.mockResolvedValue(otherProgramsBundle);
+    await openForm();
+    fireEvent.click(
+      await screen.findByRole("checkbox", {
+        name: "Other running programs",
+      }),
+    );
+    await fileIt();
+
+    const sent = mocks.uploadToSignedUrl.mock.calls.at(-1)?.[0]?.data;
+    expect(sent).not.toHaveProperty("otherPrograms");
+    expect(sent.memoryDiagnostics.topProcesses).toEqual({
+      captured: false,
+      reason: "left out by the reporter",
+    });
+    expect(sent.codebase).toBe("codebase");
   });
 
   it("offers no session when there is no chat open", async () => {
@@ -757,11 +805,11 @@ describe("HelpDialog disclosures", () => {
         .getByRole("checkbox", { name: "Chat session" })
         .hasAttribute("data-disabled"),
     ).toBe(true);
-    // The crash-dump row gives the same reason rather than pointing at a
-    // session box that cannot be ticked.
+    // The crash-dump and other-programs rows give the same reason rather
+    // than pointing at a session box that cannot be ticked.
     expect(
       screen.getAllByText("Open a chat first to include a session."),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
     expect(screen.queryByText("Sent with the chat session.")).toBeNull();
   });
 
@@ -1070,15 +1118,22 @@ describe("HelpDialog disclosures", () => {
     });
 
     fireEvent.click(screen.getByText("reopen-help"));
-    // The dumps are already on the service, so unticking could not take
-    // them back.
+    // The dumps and other programs are already on the service, so
+    // unticking could not take them back.
     const dumps = await screen.findByRole("checkbox", {
       name: "Native crash stack traces",
     });
     expect(dumps.hasAttribute("data-disabled")).toBe(true);
     expect(
-      screen.getByText("The session was already uploaded with this choice."),
-    ).toBeTruthy();
+      screen
+        .getByRole("checkbox", {
+          name: "Other running programs",
+        })
+        .hasAttribute("data-disabled"),
+    ).toBe(true);
+    expect(
+      screen.getAllByText("The session was already uploaded with this choice."),
+    ).toHaveLength(2);
     await fileIt();
 
     expect(mocks.uploadToSignedUrl).toHaveBeenCalledTimes(1);

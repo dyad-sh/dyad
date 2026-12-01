@@ -191,6 +191,7 @@
     "providers": "사용자 지정 제공자 및 모델",
     "mcpServers": "MCP 서버",
     "memoryDiagnostics": "메모리 진단",
+    "performanceSnapshot": "성능 스냅샷",
     "settingsLabel": "설정",
     "notAvailable": "사용할 수 없음",
     "screenshot": "스크린샷",

@@ -71,7 +71,40 @@ export function crashPerformanceEventFields(
     dev_server_max_mb: perf.devServerMaxMB,
     dev_server_max_process_count: perf.devServerMaxProcessCount,
     dev_server_sampled_at: perf.devServerSampledAt,
+    // CPU per Electron process, in percent of one core. logical_cpu_count
+    // turns it into a share of the machine.
+    logical_cpu_count: perf.logicalCpuCount,
+    ...perTypeFields("last_known_cpu", "pct", perf.processCpuPercent),
+    last_known_ui_renderer_cpu_pct: perf.uiRendererCpuPercent,
+    last_known_preview_renderer_cpu_pct: perf.previewRendererCpuPercent,
+    ...cpuPeakFields(perf.peakProcessCpu),
   };
+}
+
+// Peak CPU keys with their own telemetry fields: the known process types
+// plus the renderer split. Other types are left out so the set of PostHog
+// columns stays stable.
+const CPU_PEAK_KEYS = [
+  ...KNOWN_PROCESS_TYPES,
+  "ui_renderer",
+  "preview_renderer",
+];
+
+function cpuPeakFields(
+  peaks: PerformanceSnapshot["peakProcessCpu"],
+): Record<string, number> {
+  if (!peaks) {
+    return {};
+  }
+  const fields: Record<string, number> = {};
+  for (const key of CPU_PEAK_KEYS) {
+    const peak = peaks[key];
+    if (peak) {
+      fields[`peak_cpu_${key}_pct`] = peak.percent;
+      fields[`peak_cpu_${key}_at`] = peak.timestamp;
+    }
+  }
+  return fields;
 }
 
 // Only annotation keys known to hold diagnostic, non-sensitive values are
@@ -145,20 +178,28 @@ function workingSetFields(
   prefix: string,
   sets: Record<string, number> | undefined,
 ): Record<string, number> {
-  if (!sets) {
+  return perTypeFields(prefix, "mb", sets);
+}
+
+function perTypeFields(
+  prefix: string,
+  unit: string,
+  values: Record<string, number> | undefined,
+): Record<string, number> {
+  if (!values) {
     return {};
   }
   const fields: Record<string, number> = {};
   let other = 0;
-  for (const [key, value] of Object.entries(sets)) {
+  for (const [key, value] of Object.entries(values)) {
     if (KNOWN_PROCESS_TYPES.has(key)) {
-      fields[`${prefix}_${key}_mb`] = value;
+      fields[`${prefix}_${key}_${unit}`] = value;
     } else {
       other += value;
     }
   }
   if (other > 0) {
-    fields[`${prefix}_other_mb`] = other;
+    fields[`${prefix}_other_${unit}`] = other;
   }
   return fields;
 }

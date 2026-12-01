@@ -195,6 +195,7 @@
     "providers": "Proveedores y Modelos Personalizados",
     "mcpServers": "Servidores MCP",
     "memoryDiagnostics": "Diagnóstico de Memoria",
+    "performanceSnapshot": "Instantánea de rendimiento",
     "settingsLabel": "Ajustes",
     "notAvailable": "No disponible",
     "screenshot": "Captura de pantalla",

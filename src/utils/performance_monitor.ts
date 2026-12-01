@@ -20,6 +20,13 @@ import { getCachedPagefileSettings } from "./windows_pagefile";
 import { getLatestRendererHeapReport } from "./renderer_heap_reports";
 import { getDevServerMemorySample } from "./dev_server_memory";
 import { getPreviewViewOSProcessIds } from "../main/preview_web_contents_view";
+import {
+  computeProcessCpuUsage,
+  updateCpuPeaks,
+  type CpuPeak,
+  type ProcessCpuBaseline,
+  type ProcessCpuUsage,
+} from "./process_cpu_usage";
 
 // Tells a registered product window from any other BrowserWindow (preview
 // popups, for one). Supplied by main.ts at start-up; the registry itself
@@ -44,6 +51,10 @@ let peakHeapUsedMB = 0;
 let peakHeapPct = 0;
 let peakRssMB = 0;
 const peakProcessWorkingSetsMB: Record<string, number> = {};
+// Highest CPU per process type over the session, each with when it was
+// reached. Averages over a heartbeat, so a burst shorter than 30s reads low.
+const peakProcessCpu: Record<string, CpuPeak> = {};
+let processCpuBaseline: ProcessCpuBaseline | null = null;
 let peakActivity: ActivitySnapshot | null = null;
 let peakTimestamp: number | null = null;
 
@@ -125,14 +136,57 @@ function getRendererPidGroups(): {
   return { uiPids, previewPids };
 }
 
+interface AppMetricsSnapshot {
+  metrics: ReturnType<typeof app.getAppMetrics>;
+  uiPids: Set<number>;
+  previewPids: Set<number>;
+}
+
+/**
+ * Every Electron process with its metrics, and which renderers host the UI
+ * and which a preview. Cheap (no shell-outs); safe for periodic capture.
+ */
+function readAppMetrics(): AppMetricsSnapshot | null {
+  try {
+    return { metrics: app.getAppMetrics(), ...getRendererPidGroups() };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * CPU per Electron process type since the previous heartbeat. Null on the
+ * first heartbeat, which only sets the baseline.
+ */
+function getProcessCpuUsage(
+  snapshot: AppMetricsSnapshot,
+  now: number,
+): ProcessCpuUsage | null {
+  const { usage, baseline } = computeProcessCpuUsage({
+    readings: snapshot.metrics.map((metric) => ({
+      pid: metric.pid,
+      type: metric.type.toLowerCase(),
+      creationTime: metric.creationTime,
+      cumulativeSeconds: metric.cpu.cumulativeCPUUsage,
+    })),
+    baseline: processCpuBaseline,
+    now,
+    uiPids: snapshot.uiPids,
+    previewPids: snapshot.previewPids,
+  });
+  processCpuBaseline = baseline;
+  return usage;
+}
+
 /**
  * Memory per Electron process type. Main process RSS alone dramatically
- * understates real usage. Cheap (no shell-outs); safe for periodic capture.
+ * understates real usage.
  */
-function getProcessMemoryMetrics(): ProcessMemoryMetrics | null {
+function getProcessMemoryMetrics(
+  snapshot: AppMetricsSnapshot,
+): ProcessMemoryMetrics | null {
   try {
-    const metrics = app.getAppMetrics();
-    const { uiPids, previewPids } = getRendererPidGroups();
+    const { metrics, uiPids, previewPids } = snapshot;
     const workingSetsMB: Record<string, number> = {};
     const commitMB: Record<string, number> = {};
     let sawCommit = false;
@@ -338,7 +392,15 @@ function getSystemCpuUsagePercent(): number | null {
 function capturePerformanceMetrics() {
   try {
     const memoryUsageMB = getMemoryUsageMB();
-    const processMetrics = getProcessMemoryMetrics();
+    const appMetrics = readAppMetrics();
+    const processMetrics = appMetrics
+      ? getProcessMemoryMetrics(appMetrics)
+      : null;
+    // Taken before the first-heartbeat return below so that heartbeat sets
+    // the CPU baseline.
+    const processCpu = appMetrics
+      ? getProcessCpuUsage(appMetrics, Date.now())
+      : null;
     const processWorkingSetsMB = processMetrics?.workingSetsMB ?? null;
     const allProcessesMemoryMB = processWorkingSetsMB
       ? Object.values(processWorkingSetsMB).reduce((sum, mb) => sum + mb, 0)
@@ -408,6 +470,9 @@ function capturePerformanceMetrics() {
       peakActivity = activity;
       peakTimestamp = Date.now();
     }
+    if (processCpu) {
+      updateCpuPeaks(peakProcessCpu, processCpu, Date.now());
+    }
 
     writeSettings({
       lastKnownPerformance: {
@@ -417,6 +482,17 @@ function capturePerformanceMetrics() {
         systemMemoryUsageMB: systemMemory.usedMemoryMB,
         systemMemoryTotalMB: systemMemory.totalMemoryMB,
         systemCpuPercent,
+        logicalCpuCount: os.cpus().length,
+        ...(processCpu && {
+          processCpuPercent: processCpu.byType,
+          ...(processCpu.uiRenderer !== null && {
+            uiRendererCpuPercent: processCpu.uiRenderer,
+          }),
+          ...(processCpu.previewRenderer !== null && {
+            previewRendererCpuPercent: processCpu.previewRenderer,
+          }),
+        }),
+        peakProcessCpu: { ...peakProcessCpu },
         ...(diskUsage && {
           diskTotalMB: diskUsage.totalMB,
           diskUsedMB: diskUsage.usedMB,

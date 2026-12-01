@@ -433,6 +433,7 @@ export function registerDebugHandlers() {
         logs,
         updaterLogs: readUpdaterLogs(),
         memoryDiagnostics,
+        performance: settings.lastKnownPerformance ?? null,
         // Left out when the dumps could not be read, so nothing reports
         // there being none.
         ...(crashDumps && {

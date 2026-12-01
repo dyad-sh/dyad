@@ -195,6 +195,7 @@
     "providers": "Özel Sağlayıcılar ve Modeller",
     "mcpServers": "MCP Sunucuları",
     "memoryDiagnostics": "Bellek Teşhisi",
+    "performanceSnapshot": "Performans Anlık Görüntüsü",
     "settingsLabel": "Ayarlar",
     "notAvailable": "Kullanılamıyor",
     "screenshot": "Ekran görüntüsü",

@@ -121,6 +121,41 @@ describe("getSessionDebugBundle", () => {
 
     expect(bundle.settings.blockUnsafeNpmPackages).toBe(false);
   });
+
+  it("includes the latest performance snapshot", async () => {
+    const lastKnownPerformance = {
+      timestamp: 1751500000000,
+      memoryUsageMB: 400,
+      processCpuPercent: { browser: 0.3, tab: 85 },
+      uiRendererCpuPercent: 80,
+    };
+    const settings = {
+      selectedModel: { provider: "auto", name: "auto" },
+      providerSettings: {},
+      lastKnownPerformance,
+    };
+    mocks.readSettings.mockReturnValue(settings);
+    mocks.readEffectiveSettings.mockResolvedValue(settings);
+
+    const handler = mocks.handlers.get(miscContracts.getSessionDebugBundle)!;
+    const bundle = await handler({}, { chatId: 1 });
+
+    expect(bundle.performance).toEqual(lastKnownPerformance);
+  });
+
+  it("reports no performance snapshot before the first heartbeat", async () => {
+    const settings = {
+      selectedModel: { provider: "auto", name: "auto" },
+      providerSettings: {},
+    };
+    mocks.readSettings.mockReturnValue(settings);
+    mocks.readEffectiveSettings.mockResolvedValue(settings);
+
+    const handler = mocks.handlers.get(miscContracts.getSessionDebugBundle)!;
+    const bundle = await handler({}, { chatId: 1 });
+
+    expect(bundle.performance).toBeNull();
+  });
 });
 
 describe("screenshot clipboard handoff", () => {

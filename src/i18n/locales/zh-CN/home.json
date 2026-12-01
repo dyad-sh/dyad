@@ -192,6 +192,7 @@
     "providers": "自定义提供商和模型",
     "mcpServers": "MCP 服务器",
     "memoryDiagnostics": "内存诊断",
+    "performanceSnapshot": "性能快照",
     "settingsLabel": "设置",
     "notAvailable": "不可用",
     "screenshot": "屏幕截图",

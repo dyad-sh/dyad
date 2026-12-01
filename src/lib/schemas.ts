@@ -543,6 +543,24 @@ export const LastKnownPerformanceSchema = z.object({
   devServerMaxMB: z.number().optional(),
   devServerMaxProcessCount: z.number().optional(),
   devServerSampledAt: z.number().optional(),
+  // Logical CPUs on the machine. Per-process CPU below is in percent of one
+  // core, so dividing by this gives the share of the whole machine.
+  logicalCpuCount: z.number().optional(),
+  // CPU per Electron process type (browser, tab, gpu, utility), in percent
+  // of one core averaged since the previous heartbeat. Unlike
+  // cpuUsagePercent, this covers every Electron process, not just main.
+  processCpuPercent: z.record(z.string(), z.number()).optional(),
+  // The "tab" CPU above, split into Dyad's own UI and app previews.
+  uiRendererCpuPercent: z.number().optional(),
+  previewRendererCpuPercent: z.number().optional(),
+  // Session CPU highs, each with when it was reached. Keyed by process
+  // type, plus ui_renderer and preview_renderer for the split of "tab".
+  peakProcessCpu: z
+    .record(
+      z.string(),
+      z.object({ percent: z.number(), timestamp: z.number() }),
+    )
+    .optional(),
 });
 
 /**

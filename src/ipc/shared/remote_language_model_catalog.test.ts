@@ -594,6 +594,7 @@ describe("free OpenRouter models", () => {
       "has only paid models",
       { themeGenerationOptions: [], freeOpenRouterModels: ["vendor/paid"] },
     ],
+    ["is empty", { themeGenerationOptions: [], freeOpenRouterModels: [] }],
     [
       "is malformed",
       { themeGenerationOptions: [], freeOpenRouterModels: "openrouter/free" },

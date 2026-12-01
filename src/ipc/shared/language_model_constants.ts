@@ -597,7 +597,7 @@ export function isFreeOpenRouterModelName(name: string) {
  * rotating openrouter/free router is the last resort because its model and
  * quality vary between requests. Keep in sync with the production catalog.
  */
-export const FALLBACK_FREE_OPENROUTER_MODEL_NAMES = [
+export const FALLBACK_FREE_OPENROUTER_MODEL_NAMES: readonly string[] = [
   NEMOTRON_3_5_SUPER_VL_FREE,
   "openrouter/free",
 ];

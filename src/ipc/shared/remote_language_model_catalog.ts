@@ -145,7 +145,7 @@ type BuiltinLanguageModelCatalog = {
   codexClientVersion?: string;
   aliases: LanguageModelCatalogResponse["aliases"];
   themeGenerationOptions: ThemeGenerationModelOption[];
-  freeOpenRouterModels: string[];
+  freeOpenRouterModels: readonly string[];
   expiresAt: number;
   source: "fallback" | "remote";
   version?: string;
@@ -594,7 +594,9 @@ export async function getThemeGenerationModelOptions(): Promise<
 }
 
 /** Ordered OpenRouter models tried by "Free (OpenRouter)". */
-export async function getFreeOpenRouterModelNames(): Promise<string[]> {
+export async function getFreeOpenRouterModelNames(): Promise<
+  readonly string[]
+> {
   const catalog = await getBuiltinLanguageModelCatalog();
   return catalog.freeOpenRouterModels;
 }

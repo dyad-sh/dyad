@@ -80,6 +80,55 @@ describe("fetchLMStudioModels", () => {
     expect(models.map((model) => model.modelName)).toEqual(["chat-model"]);
   });
 
+  it("prefers loaded_context_length and falls back to max_context_length", async () => {
+    stubFetchWith([
+      {
+        id: "qwen/qwen3-coder-30b",
+        object: "model",
+        type: "llm",
+        state: "loaded",
+        loaded_context_length: 200_000,
+        max_context_length: 262_144,
+      },
+      {
+        id: "google/gemma-4-e4b",
+        object: "model",
+        type: "vlm",
+        state: "not-loaded",
+        max_context_length: 131_072,
+      },
+      {
+        id: "invalid-context",
+        object: "model",
+        type: "llm",
+        state: "not-loaded",
+        max_context_length: 0,
+      },
+    ]);
+
+    const { models } = await fetchLMStudioModels();
+
+    expect(models).toEqual([
+      {
+        modelName: "qwen/qwen3-coder-30b",
+        displayName: "qwen/qwen3-coder-30b",
+        provider: "lmstudio",
+        contextWindow: 200_000,
+      },
+      {
+        modelName: "google/gemma-4-e4b",
+        displayName: "google/gemma-4-e4b",
+        provider: "lmstudio",
+        contextWindow: 131_072,
+      },
+      {
+        modelName: "invalid-context",
+        displayName: "invalid-context",
+        provider: "lmstudio",
+      },
+    ]);
+  });
+
   it("throws an external DyadError when the response is not ok", async () => {
     vi.stubGlobal(
       "fetch",

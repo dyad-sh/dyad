@@ -73,6 +73,82 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+describe("shell reviewer .dyad inspection", () => {
+  it("reads scripts in user-created and inspectable Dyad folders", async () => {
+    const { root, inspect } = await setup();
+    for (const dir of ["legacy-statements", "plans", "todos"]) {
+      await mkdir(path.join(root, ".dyad", dir), { recursive: true });
+      await writeFile(path.join(root, ".dyad", dir, "x.mjs"), `// ${dir}`);
+      expect(await inspect(`.dyad/${dir}/x.mjs`)).toEqual(
+        expect.objectContaining({ untrustedContent: `// ${dir}` }),
+      );
+    }
+  });
+
+  it("refuses Dyad's private chat data and says why", async () => {
+    for (const dir of ["media", "chats", "queue"]) {
+      // Each review allows six inspections, so use a fresh tool per folder.
+      const { root, inspect } = await setup();
+      await mkdir(path.join(root, ".dyad", dir), { recursive: true });
+      await writeFile(path.join(root, ".dyad", dir, "f"), "private");
+      for (const variant of [
+        `.dyad/${dir}/f`,
+        `.dyad/${dir}`,
+        `./.dyad//${dir}/f`,
+        `.dyad\\${dir}\\f`,
+        `.DYAD/${dir.toUpperCase()}/f`,
+      ]) {
+        await expect(inspect(variant)).rejects.toThrow(
+          `Inspection path is unavailable: .dyad/${dir} holds Dyad's private chat data`,
+        );
+      }
+    }
+  });
+
+  it("keeps secret filtering inside inspectable .dyad folders", async () => {
+    const { root, inspect } = await setup();
+    await mkdir(path.join(root, ".dyad", "work"), { recursive: true });
+    await writeFile(path.join(root, ".dyad", "work", ".env"), "SECRET=1");
+    await expect(inspect(".dyad/work/.env")).rejects.toThrow(
+      "Inspection path is unavailable: the path looks like a secret or credential location",
+    );
+  });
+
+  it("explains absolute and escaping paths", async () => {
+    const { inspect } = await setup();
+    await expect(inspect("/etc/passwd")).rejects.toThrow(
+      "use a path relative to the app directory",
+    );
+    await expect(inspect("../outside")).rejects.toThrow(
+      "the path leaves the app directory",
+    );
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses links from inspectable folders into private chat data",
+    async () => {
+      const { root, inspect } = await setup();
+      await mkdir(path.join(root, ".dyad", "media"), { recursive: true });
+      await mkdir(path.join(root, ".dyad", "work"), { recursive: true });
+      await writeFile(path.join(root, ".dyad", "media", "abc123"), "K=v");
+      await symlink(
+        path.join(root, ".dyad", "media", "abc123"),
+        path.join(root, ".dyad", "work", "upload.txt"),
+      );
+      await symlink(
+        path.join(root, ".dyad", "media"),
+        path.join(root, "media-dir"),
+      );
+      await expect(inspect(".dyad/work/upload.txt")).rejects.toThrow(
+        "Inspection path is unavailable after resolving links: .dyad/media holds Dyad's private chat data",
+      );
+      await expect(inspect("media-dir/abc123")).rejects.toThrow(
+        "after resolving links",
+      );
+    },
+  );
+});
+
 import { boundShellReviewContext } from "./shell_review";
 it("bounds evidence while preserving the entire dedicated-tool inventory", () => {
   const context = {

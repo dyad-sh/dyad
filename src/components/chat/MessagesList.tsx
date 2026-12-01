@@ -1,5 +1,8 @@
 import React from "react";
-import { useChatWorkspaceStatus } from "@/hooks/useChatWorkspace";
+import {
+  useChatWorkspaceStatus,
+  useWorkspaceUndoBlockReason,
+} from "@/hooks/useChatWorkspace";
 import type { Message, Version } from "@/ipc/types";
 import {
   forwardRef,
@@ -116,6 +119,17 @@ function FooterComponent({ context }: { context?: FooterContext }) {
   const contextAppId = context?.appId ?? null;
   const contextChatId = context?.selectedChatId ?? null;
   const contextMessageId = context?.messages.at(-1)?.id;
+  const lastUserMessage = context && getTurnPrompt(context.messages);
+  const isRepairTurn = isWorkspaceRepairPrompt(lastUserMessage);
+  const undoFromUserMessageId =
+    context?.isIsolatedWorkspace && !context.isStreaming && !isRepairTurn
+      ? (lastUserMessage?.id ?? null)
+      : null;
+  const workspaceUndo = useWorkspaceUndoBlockReason(
+    contextAppId,
+    contextChatId,
+    undoFromUserMessageId,
+  );
   const contextIdentityRef = useRef({
     appId: contextAppId,
     chatId: contextChatId,
@@ -183,8 +197,17 @@ function FooterComponent({ context }: { context?: FooterContext }) {
     ? messages[messages.length - 1]
     : undefined;
   const isLastMessageAssistant = lastMessage?.role === "assistant";
-  const lastUserMessage = getTurnPrompt(messages);
-  const isRepairTurn = isWorkspaceRepairPrompt(lastUserMessage);
+  const historyBlockReason = isRepairTurn
+    ? WORKSPACE_REPAIR_HISTORY_REASON
+    : workspaceUndo.isError
+      ? "Dyad couldn't check the target branch's merge history."
+      : workspaceUndo.data;
+  const actionsDisabled =
+    !!historyBlockReason ||
+    (undoFromUserMessageId !== null && workspaceUndo.data === undefined) ||
+    isUndoLoading ||
+    isRetryLoading ||
+    isAnyVersionMutationPending;
   const isCurrentContext = (
     expectedAppId: number,
     expectedChatId: number,
@@ -203,10 +226,9 @@ function FooterComponent({ context }: { context?: FooterContext }) {
     { allowPending = false }: { allowPending?: boolean } = {},
   ) => {
     if (
-      isRepairTurn ||
+      actionsDisabled ||
       actionInFlightRef.current ||
-      (!allowPending && pendingRevert !== null) ||
-      isAnyVersionMutationPending
+      (!allowPending && pendingRevert !== null)
     ) {
       return false;
     }
@@ -596,7 +618,7 @@ function FooterComponent({ context }: { context?: FooterContext }) {
           onRetry={handleRetry}
           retryUnavailableReason={retryUnavailableReason}
           isRetryLoading={isRetryLoading}
-          isAnyVersionMutationPending={isAnyVersionMutationPending}
+          actionsDisabled={actionsDisabled}
         />
       )}
       {!isStreaming && showFallbackButtons && (
@@ -605,12 +627,7 @@ function FooterComponent({ context }: { context?: FooterContext }) {
             <Button
               variant="outline"
               size="sm"
-              disabled={
-                isRepairTurn ||
-                isUndoLoading ||
-                isRetryLoading ||
-                isAnyVersionMutationPending
-              }
+              disabled={actionsDisabled}
               onClick={handleUndo}
             >
               {isUndoLoading ? (
@@ -625,13 +642,7 @@ function FooterComponent({ context }: { context?: FooterContext }) {
             <Button
               variant="outline"
               size="sm"
-              disabled={
-                isRepairTurn ||
-                isRetryLoading ||
-                isUndoLoading ||
-                isAnyVersionMutationPending ||
-                !!retryUnavailableReason
-              }
+              disabled={actionsDisabled || !!retryUnavailableReason}
               title={retryUnavailableReason}
               onClick={handleRetry}
             >
@@ -645,9 +656,9 @@ function FooterComponent({ context }: { context?: FooterContext }) {
           )}
         </div>
       )}
-      {!isStreaming && isRepairTurn && (
+      {!isStreaming && !chatInOtherApp && historyBlockReason && (
         <p className="mx-auto mt-1 max-w-3xl text-sm text-muted-foreground">
-          {WORKSPACE_REPAIR_HISTORY_REASON}
+          {historyBlockReason}
         </p>
       )}
 

@@ -82,6 +82,11 @@ export type AppWorkspaceOverview = z.infer<typeof AppWorkspaceOverviewSchema>;
 // Contracts
 // =============================================================================
 
+const WorkspaceUndoTargetSchema = z.object({
+  chatId: z.number().int().positive(),
+  fromUserMessageId: z.number().int().positive(),
+});
+
 export const workspaceContracts = {
   getChatWorkspaceStatus: defineContract({
     channel: "workspace:get-chat-status",
@@ -112,15 +117,19 @@ export const workspaceContracts = {
     output: z.void(),
   }),
 
+  getUndoBlockReason: defineContract({
+    channel: "workspace:get-undo-block-reason",
+    input: WorkspaceUndoTargetSchema,
+    output: z.string().nullable(),
+  }),
+
   /**
    * Undo for a chat in an isolated workspace: reverts only the chat's own
    * commits from `fromUserMessageId` onward and removes those messages.
    */
   undoTurns: defineContract({
     channel: "workspace:undo-turns",
-    input: z.object({
-      chatId: z.number().int().positive(),
-      fromUserMessageId: z.number().int().positive(),
+    input: WorkspaceUndoTargetSchema.extend({
       /**
        * Merge the revert into the target branch now (Undo). Retry passes
        * `false`: its replacement turn integrates the revert with its work,

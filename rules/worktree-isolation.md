@@ -432,8 +432,11 @@ worktree use the app's original folder.
   to `showFallbackButtons`. Otherwise the turn loses its disabled Undo/Retry
   buttons.
 - Undo/Retry for an isolated chat call `workspace:undo-turns`, which reverts
-  only the chat's own first-parent non-merge commits. Restore-to-message with
-  a codebase restore refuses for isolated chats, and so does a version
+  only the chat's own first-parent non-merge commits. An unmerged turn is
+  eligible. For a merged turn, its squash (identified by its `Dyad-Turn`
+  trailer) must still be the tip of the workspace's target branch. The footer
+  and the Undo/Retry handler both check this, including after a workspace sync.
+  Restore-to-message with a codebase restore refuses for isolated chats, and so does a version
   restore that names a chat message (`currentChatMessageId`) of a chat with a
   worktree: the renderer may not know the chat's workspace yet.
 - Retry passes `requestIntegration: false`: its replacement turn integrates

@@ -34,6 +34,31 @@ export function useChatWorkspaceStatus(
   });
 }
 
+/** A target-branch commit invalidates this result along with the app's versions. */
+export function useWorkspaceUndoBlockReason(
+  appId: number | null,
+  chatId: number | null,
+  fromUserMessageId: number | null,
+) {
+  return useQuery({
+    queryKey: queryKeys.versions.workspaceUndo({
+      appId,
+      chatId,
+      fromUserMessageId,
+    }),
+    queryFn: () =>
+      ipc.workspace.getUndoBlockReason({
+        chatId: chatId!,
+        fromUserMessageId: fromUserMessageId!,
+      }),
+    enabled: appId !== null && chatId !== null && fromUserMessageId !== null,
+    // Commits made outside Dyad do not publish a versions invalidation.
+    refetchInterval: 5_000,
+    staleTime: 0,
+    networkMode: "always",
+  });
+}
+
 /** Running writable chats and isolated workspaces for an app. */
 export function useAppWorkspaceOverview(appId: number | null) {
   return useQuery({

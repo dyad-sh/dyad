@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import {
   onlineManager,
   QueryClient,
@@ -7,19 +7,29 @@ import {
 import { useState, type PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatWorkspaceStatus } from "@/ipc/types";
+import { queryKeys } from "@/lib/queryKeys";
 
-const { getChatWorkspaceStatus, getAppWorkspaceOverview } = vi.hoisted(() => ({
-  getChatWorkspaceStatus: vi.fn(),
-  getAppWorkspaceOverview: vi.fn(),
-}));
+const { getChatWorkspaceStatus, getAppWorkspaceOverview, getUndoBlockReason } =
+  vi.hoisted(() => ({
+    getChatWorkspaceStatus: vi.fn(),
+    getAppWorkspaceOverview: vi.fn(),
+    getUndoBlockReason: vi.fn(),
+  }));
 
 vi.mock("@/ipc/types", () => ({
-  ipc: { workspace: { getChatWorkspaceStatus, getAppWorkspaceOverview } },
+  ipc: {
+    workspace: {
+      getChatWorkspaceStatus,
+      getAppWorkspaceOverview,
+      getUndoBlockReason,
+    },
+  },
 }));
 
 import {
   useAppWorkspaceOverview,
   useChatWorkspaceStatus,
+  useWorkspaceUndoBlockReason,
 } from "./useChatWorkspace";
 
 const STATUS = {
@@ -73,6 +83,36 @@ describe("useChatWorkspaceStatus", () => {
 describe("workspace lookups while offline", () => {
   afterEach(() => {
     onlineManager.setOnline(true);
+  });
+
+  it("refreshes the selected turn's Undo eligibility when another commit lands", async () => {
+    onlineManager.setOnline(false);
+    const client = new QueryClient();
+    getUndoBlockReason.mockResolvedValueOnce(null);
+    const { result, unmount } = renderHook(
+      () => useWorkspaceUndoBlockReason(1, 7, 20),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    await waitFor(() => expect(result.current.data).toBeNull());
+    expect(getUndoBlockReason).toHaveBeenCalledWith({
+      chatId: 7,
+      fromUserMessageId: 20,
+    });
+    const reason =
+      "Newer changes have landed on main since this response was merged.";
+    getUndoBlockReason.mockResolvedValue(reason);
+    await act(() =>
+      client.invalidateQueries({
+        queryKey: queryKeys.versions.list({ appId: 1 }),
+      }),
+    );
+    await waitFor(() => expect(result.current.data).toBe(reason));
+    unmount();
+    client.clear();
   });
 
   // Both are local IPC: a paused query would leave the preview on the app's

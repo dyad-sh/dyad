@@ -12,6 +12,7 @@ import {
   isWorktreeIsolationEnabled,
 } from "@/ipc/services/chat_workspace_service";
 import {
+  getActiveWorkspaceForChat,
   getWorkspaceForChat,
   getWorkspaceAppPath,
   isWorkspaceIntegrated,
@@ -20,7 +21,10 @@ import {
   type ChatWorkspaceRow,
 } from "@/ipc/services/chat_workspace_store";
 import { listUncommittedPaths } from "@/ipc/utils/git_worktree_utils";
-import { undoIsolatedChatTurns } from "@/ipc/services/workspace_turn_undo";
+import {
+  getWorkspaceTurnsToUndo,
+  undoIsolatedChatTurns,
+} from "@/ipc/services/workspace_turn_undo";
 import { selectIntegrationCapabilities } from "@/workspace_integration/state";
 import { workspaceRuntimeId } from "../../../shared/workspace_runtime_id";
 import { workspaceContracts } from "../types/workspace";
@@ -132,6 +136,19 @@ export function registerWorkspaceHandlers() {
     workspaceContracts.deleteChatWorkspace,
     async (_, input) => {
       await chatWorkspaceService.deleteChatWorkspace(input.chatId);
+    },
+  );
+
+  createTypedHandler(
+    workspaceContracts.getUndoBlockReason,
+    async (_, { chatId, fromUserMessageId }) => {
+      const workspace = getActiveWorkspaceForChat(chatId);
+      if (!workspace) return null;
+      const { blockedReason } = await getWorkspaceTurnsToUndo(
+        workspace,
+        fromUserMessageId,
+      );
+      return blockedReason;
     },
   );
 

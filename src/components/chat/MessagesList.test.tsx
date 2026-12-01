@@ -1,6 +1,7 @@
 import { Provider, createStore } from "jotai";
 import { render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { selectedAppIdAtom } from "@/atoms/appAtoms";
 import { selectedChatIdAtom } from "@/atoms/chatAtoms";
 import { OptimisticChatMessages } from "@/chat_stream/optimistic_messages";
 import { MessagesList } from "./MessagesList";
@@ -9,6 +10,7 @@ const state = vi.hoisted(() => ({
   manager: {} as { optimisticMessages: OptimisticChatMessages },
   isStreaming: true,
   canRestore: false,
+  undoBlockReason: undefined as string | null | undefined,
   workspaceStatus: undefined as
     | { chatId: number; kind: "original" | "isolated" }
     | undefined,
@@ -37,11 +39,18 @@ vi.mock("@/hooks/useSettings", () => ({
 }));
 vi.mock("@/hooks/useChatMode", () => ({
   useChatMode: (chatId: number) => ({
-    chat: { executionBackend: chatId === 2 ? "claude-code" : "dyad" },
+    chat: { appId: 1, executionBackend: chatId === 2 ? "claude-code" : "dyad" },
   }),
 }));
 vi.mock("@/hooks/useChatWorkspace", () => ({
   useChatWorkspaceStatus: () => ({ data: state.workspaceStatus }),
+  useWorkspaceUndoBlockReason: (
+    _appId: number,
+    _chatId: number,
+    from: number | null,
+  ) => ({
+    data: from === 10 ? state.undoBlockReason : undefined,
+  }),
 }));
 vi.mock("@/hooks/useLanguageModelProviders", () => ({
   useLanguageModelProviders: () => ({
@@ -61,7 +70,9 @@ vi.mock("./ChatMessage", () => ({
     executionBackend?: string;
   }) => <div data-backend={executionBackend}>{message.content}</div>,
 }));
-vi.mock("./ModifiedFilesCard", () => ({ ModifiedFilesCard: () => null }));
+vi.mock("@/hooks/useVersionChanges", () => ({
+  useVersionChanges: () => ({ changes: [] }),
+}));
 vi.mock("./ExtraCommitsRevertDialog", () => ({
   ExtraCommitsRevertDialog: () => null,
 }));
@@ -74,6 +85,7 @@ afterEach(() => {
   state.isStreaming = true;
   state.canRestore = false;
   state.workspaceStatus = undefined;
+  state.undoBlockReason = undefined;
 });
 
 it("uses the rendered chat during navigation before global selection catches up", () => {
@@ -144,6 +156,49 @@ it("keeps Undo and Retry disabled until the chat's workspace is known", () => {
   view.rerender(renderList());
   expect(isDisabled(/undo/i)).toBe(false);
   expect(isDisabled(/retry/i)).toBe(false);
+  view.unmount();
+  optimisticMessages.dispose();
+});
+
+it("disables the modified-files actions and explains when a merged turn is behind the target tip", () => {
+  const store = createStore();
+  store.set(selectedAppIdAtom, 1);
+  const optimisticMessages = new OptimisticChatMessages();
+  state.manager = { optimisticMessages };
+  state.isStreaming = false;
+  state.canRestore = true;
+  state.workspaceStatus = { chatId: 1, kind: "isolated" };
+  const renderList = () => (
+    <Provider store={store}>
+      <MessagesList
+        chatId={1}
+        messages={[
+          { id: 10, role: "user", content: "Make it blue" },
+          {
+            id: 11,
+            role: "assistant",
+            content: "Done",
+            commitHash: "worktree-commit",
+          },
+        ]}
+      />
+    </Provider>
+  );
+  const view = render(renderList());
+  const undo = screen.getByTestId<HTMLButtonElement>("modified-files-undo");
+  const retry = screen.getByTestId<HTMLButtonElement>("modified-files-retry");
+  expect(undo.disabled).toBe(true);
+  state.undoBlockReason = null;
+  view.rerender(renderList());
+  expect(undo.disabled).toBe(false);
+  expect(retry.disabled).toBe(false);
+
+  state.undoBlockReason =
+    "Newer changes have landed on release since this response was merged.";
+  view.rerender(renderList());
+  expect(undo.disabled).toBe(true);
+  expect(retry.disabled).toBe(true);
+  expect(screen.getByText(state.undoBlockReason)).toBeTruthy();
   view.unmount();
   optimisticMessages.dispose();
 });

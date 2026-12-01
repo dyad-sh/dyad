@@ -1,7 +1,8 @@
-import { and, desc, eq, gt, gte } from "drizzle-orm";
+import { and, desc, eq, gt, gte, isNotNull } from "drizzle-orm";
 import { db } from "@/db";
 import { chats, messages } from "@/db/schema";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
+import { parseDyadCommitTrailers } from "@/shared/dyad_commit_trailers";
 import { blockNewStreamsForChat } from "@/ipc/handlers/chat_stream_handlers";
 import { assertCanUndoChatTurn } from "@/ipc/utils/workspace_repair_history";
 import {
@@ -29,6 +30,7 @@ import {
   getWorkspaceAppPath,
   getWorkspaceForChat,
   isWorkspaceIntegrated,
+  type ChatWorkspaceRow,
 } from "./chat_workspace_store";
 import { publishWorkspaceChanged } from "./workspace_events";
 import {
@@ -36,6 +38,73 @@ import {
   workspaceIntegrationQueue,
 } from "./workspace_integration_queue";
 import { runWorkspaceScopedOperation } from "./workspace_coordination";
+
+/** Checks every turn the action would revert against the same target tip. */
+export async function getWorkspaceTurnsToUndo(
+  workspace: ChatWorkspaceRow,
+  fromUserMessageId: number,
+) {
+  const turns = await db.query.messages.findMany({
+    columns: { id: true, sourceCommitHash: true, commitHash: true },
+    where: and(
+      eq(messages.chatId, workspace.chatId),
+      eq(messages.role, "assistant"),
+      gt(messages.id, fromUserMessageId),
+      isNotNull(messages.commitHash),
+    ),
+    orderBy: desc(messages.id),
+  });
+  if (turns.length === 0) return { turns, blockedReason: null };
+
+  const targetTip = await getCurrentCommitHash({
+    path: workspace.path,
+    ref: `refs/heads/${workspace.targetBranch}`,
+  });
+  // A squash that includes a turn can only land after its starting commit.
+  // Older messages may lack that checkpoint, in which case search all history.
+  const beforeTurns = turns.at(-1)?.sourceCommitHash;
+  const log = await execGit(
+    [
+      "log",
+      "-z",
+      "--format=%H%x00%B",
+      "--fixed-strings",
+      `--grep=Dyad-Chat: ${workspace.chatId}`,
+      targetTip,
+      ...(beforeTurns ? [`^${beforeTurns}`] : []),
+      "--",
+    ],
+    workspace.path,
+  );
+  if (log.exitCode !== 0) {
+    throw new DyadError(
+      `Could not check the merge history of ${workspace.targetBranch}: ${log.stderr.trim()}`,
+      DyadErrorKind.External,
+    );
+  }
+
+  const checkpoints = new Map(turns.map((turn) => [turn.id, turn.commitHash]));
+  const entries = log.stdout.split("\0");
+  for (let i = 0; i + 1 < entries.length; i += 2) {
+    const oid = entries[i];
+    const origin = parseDyadCommitTrailers(entries[i + 1]);
+    if (origin.chatId !== workspace.chatId || !origin.workspaceBranch) continue;
+    for (const id of origin.turnMessageIds) {
+      const checkpoint = checkpoints.get(id);
+      if (!checkpoint || checkpoint === oid) continue;
+      if (oid !== targetTip) {
+        return {
+          turns,
+          blockedReason: `Newer changes have landed on ${workspace.targetBranch} since this response was merged.`,
+        };
+      }
+      // The tip itself includes this turn, even if an older copy of the
+      // squash is also reachable (for example after a cherry-pick).
+      checkpoints.delete(id);
+    }
+  }
+  return { turns, blockedReason: null };
+}
 
 /** How the chat's latest turn (from `fromUserMessageId` on) ended. */
 async function getLatestTurnOutcome(
@@ -123,11 +192,23 @@ export async function undoIsolatedChatTurns({
           appId: workspace.appId,
           workspaceKey: workspaceRuntimeId(workspace.id),
           operation: "undo isolated chat turns",
-          appResources: [readAppResource("app-path"), "chat-content"],
+          appResources: [
+            readAppResource("app-path"),
+            readAppResource("repository-ref"),
+            "chat-content",
+          ],
           workspaceResources: ["repository"],
         },
         async () => {
           await assertCanUndoChatTurn(chatId, fromUserMessageId);
+          // A branch rename can finish while Undo waits for the app's ref claim.
+          const { turns, blockedReason } = await getWorkspaceTurnsToUndo(
+            getWorkspaceForChat(chatId) ?? workspace,
+            fromUserMessageId,
+          );
+          if (blockedReason) {
+            throw new DyadError(blockedReason, DyadErrorKind.Precondition);
+          }
           const appPath = getWorkspaceAppPath(workspace);
           const health = await inspectRepositoryHealth({ path: appPath });
           if (health.operationInProgress) {
@@ -172,20 +253,7 @@ export async function undoIsolatedChatTurns({
           }
           let undoCommit: string | null;
           try {
-            const undone = await db.query.messages.findMany({
-              columns: {
-                id: true,
-                sourceCommitHash: true,
-                commitHash: true,
-              },
-              where: and(
-                eq(messages.chatId, chatId),
-                eq(messages.role, "assistant"),
-                gt(messages.id, fromUserMessageId),
-              ),
-              orderBy: desc(messages.id),
-            });
-            for (const turn of undone) {
+            for (const turn of turns) {
               if (!turn.commitHash) continue;
               const own = turn.sourceCommitHash
                 ? await listCommitsNotIn({

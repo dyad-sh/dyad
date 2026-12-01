@@ -47,7 +47,7 @@ vi.mock("@/ipc/services/workspace_validation", async (importOriginal) => {
   };
 });
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { chatStreamDefinition } from "@/chat_stream/definition";
 import { planHandoffDefinition } from "@/plan_handoff/definition";
 import { remoteMachineHost } from "@/ipc/services/distributed_machine_actor_host";
@@ -845,9 +845,9 @@ describe("worktree isolation (integration)", () => {
       getWorkspaceForChat(featureChatId)!,
     );
     const head = git(["rev-parse", "HEAD"], workspacePath);
-    const [firstUserMessage] = await harness.db.query.messages.findMany({
+    const lastPrompt = await harness.db.query.messages.findFirst({
       where: and(eq(messages.chatId, featureChatId), eq(messages.role, "user")),
-      orderBy: [asc(messages.id)],
+      orderBy: desc(messages.id),
     });
     // Made in the worktree outside Dyad, after the chat's last turn finished.
     const notes = path.join(workspacePath, "notes.txt");
@@ -856,14 +856,14 @@ describe("worktree isolation (integration)", () => {
       await expect(
         undoIsolatedChatTurns({
           chatId: featureChatId,
-          fromUserMessageId: firstUserMessage.id,
+          fromUserMessageId: lastPrompt!.id,
         }),
       ).rejects.toThrow(/uncommitted changes/);
       expect(fs.readFileSync(notes, "utf8")).toBe("my own notes\n");
       expect(git(["rev-parse", "HEAD"], workspacePath)).toBe(head);
       expect(
         await harness.db.query.messages.findFirst({
-          where: eq(messages.id, firstUserMessage.id),
+          where: eq(messages.id, lastPrompt!.id),
         }),
       ).toBeTruthy();
     } finally {
@@ -873,11 +873,12 @@ describe("worktree isolation (integration)", () => {
 
   it("undoes only the chat's own commits and merges the undo", async () => {
     await waitForQuietApp();
-    const workspacePath = getWorkspaceAppPath(
-      getWorkspaceForChat(featureChatId)!,
-    );
+    const chatId = await createChat();
+    await harness.streamChat("tc=local-agent/dyad-write-angle", { chatId });
+    await waitForMerged(chatId);
+    const workspacePath = getWorkspaceAppPath(getWorkspaceForChat(chatId)!);
     const [firstUserMessage] = await harness.db.query.messages.findMany({
-      where: and(eq(messages.chatId, featureChatId), eq(messages.role, "user")),
+      where: and(eq(messages.chatId, chatId), eq(messages.role, "user")),
       orderBy: [asc(messages.id)],
     });
     // The worktree preview's install rewrote a lockfile: not the chat's
@@ -887,11 +888,11 @@ describe("worktree isolation (integration)", () => {
       '{"lockfileVersion":3}\n',
     );
     const { undoCommit } = await undoIsolatedChatTurns({
-      chatId: featureChatId,
+      chatId,
       fromUserMessageId: firstUserMessage.id,
     });
     expect(undoCommit).toBeTruthy();
-    expect(fs.existsSync(path.join(workspacePath, "src/feature-b.ts"))).toBe(
+    expect(fs.existsSync(path.join(workspacePath, "src/foo/bar.tsx"))).toBe(
       false,
     );
     expect(
@@ -901,16 +902,14 @@ describe("worktree isolation (integration)", () => {
     // The undone turns' messages are gone; other chats are untouched.
     expect(
       await harness.db.query.messages.findMany({
-        where: eq(messages.chatId, featureChatId),
+        where: eq(messages.chatId, chatId),
       }),
     ).toEqual([]);
 
     await vi.waitFor(
       () => {
-        expect(getWorkspaceForChat(featureChatId)?.integrationStatus).toBe(
-          "merged",
-        );
-        expect(harness.appFileExists("src/feature-b.ts")).toBe(false);
+        expect(getWorkspaceForChat(chatId)?.integrationStatus).toBe("merged");
+        expect(harness.appFileExists("src/foo/bar.tsx")).toBe(false);
       },
       { timeout: 30_000, interval: 50 },
     );
@@ -919,6 +918,83 @@ describe("worktree isolation (integration)", () => {
     expect(harness.readAppFile("src/shared.ts")).toBe(
       'export const shared = "A and B";\n',
     );
+    await discardWorkspace(chatId);
+  }, 60_000);
+
+  it("blocks undo and retry after the target advances past the turn's squash, even after sync", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    const turn = await chatWorkspaceService.prepareTurnWorkspace({
+      appId: harness.appId,
+      chatId,
+      originalAppPath: harness.appDir,
+      writable: true,
+      allowIsolation: true,
+      signal: new AbortController().signal,
+    });
+    const [prompt] = await harness.db
+      .insert(messages)
+      .values({
+        chatId,
+        role: "user",
+        content: "Add A",
+      })
+      .returning();
+    const input = { chatId, fromUserMessageId: prompt.id };
+    const reason = async () => {
+      const handler = h.ipcHandlers.get("workspace:get-undo-block-reason");
+      const reply = await handler(createFakeIpcEvent([]), input);
+      expect(reply.ok).toBe(true);
+      return reply.value;
+    };
+    try {
+      const sourceCommitHash = git(["rev-parse", "HEAD"], turn.appPath);
+      commitInWorkspace(turn.appPath, "undo-a.ts", "export const a = 1;\n");
+      await harness.db.insert(messages).values({
+        chatId,
+        role: "assistant",
+        content: "Added A",
+        sourceCommitHash,
+        commitHash: git(["rev-parse", "HEAD"], turn.appPath),
+      });
+      commitInApp(
+        { "unrelated-to-a.txt": "new" },
+        "Another commit before A lands",
+      );
+      expect(await reason()).toBeNull();
+      turn.outcome.completed = true;
+    } finally {
+      await turn.settle();
+    }
+    await waitForMerged(chatId);
+    expect(await reason()).toBeNull();
+
+    const { squash } = expectSquashOf(chatId);
+    commitInApp(
+      { "uses-a.ts": 'import { a } from "./undo-a";\n' },
+      "Depend on A",
+    );
+    const targetTip = git(["rev-parse", targetBranch]);
+    const blocked = `Newer changes have landed on ${targetBranch} since this response was merged.`;
+    expect(await reason()).toBe(blocked);
+    await expect(undoIsolatedChatTurns(input)).rejects.toThrow(blocked);
+
+    await chatWorkspaceService.synchronizeIdleWorkspace(chatId);
+    expect(isAncestor(targetTip, "HEAD", turn.appPath)).toBe(true);
+    // The target still contains A's squash, even while Version History shows A.
+    git(["checkout", "--detach", squash]);
+    try {
+      expect(await reason()).toBe(blocked);
+      await expect(
+        undoIsolatedChatTurns({ ...input, requestIntegration: false }),
+      ).rejects.toThrow(blocked);
+    } finally {
+      git(["checkout", targetBranch]);
+    }
+    expect(git(["rev-parse", targetBranch])).toBe(targetTip);
+    expect(fs.existsSync(path.join(turn.appPath, "undo-a.ts"))).toBe(true);
+    expect((await lastAssistant(chatId)).content).toBe("Added A");
+    await discardWorkspace(chatId);
   }, 60_000);
 
   it("keeps merged worktrees until the user deletes one", async () => {
@@ -1552,10 +1628,9 @@ describe("worktree isolation (integration)", () => {
     const validationsBefore = validation.calls;
     try {
       expect(shared.kind).toBe("original");
-      const turn = await harness.streamChat(
-        "tc=local-agent/workspace-isolation-fast-feature",
-        { chatId: isolatedChatId },
-      );
+      const turn = await harness.streamChat("tc=local-agent/dyad-write-angle", {
+        chatId: isolatedChatId,
+      });
       expect(turn.event("chat:response:error")).toBeUndefined();
       await vi.waitFor(
         () =>

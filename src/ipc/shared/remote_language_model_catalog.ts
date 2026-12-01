@@ -17,11 +17,13 @@ import {
   GPT_5_2_MODEL_NAME,
   GPT_5_5_MODEL_NAME,
   GPT_5_NANO,
+  FALLBACK_FREE_OPENROUTER_MODEL_NAMES,
   MODEL_OPTIONS,
-  NEMOTRON_3_SUPER_FREE,
+  NEMOTRON_3_5_SUPER_VL_FREE,
   OPUS_4_6,
   OPUS_4_8,
   PROVIDER_TO_ENV_VAR,
+  isFreeOpenRouterModelName,
 } from "./language_model_constants";
 
 const logger = log.scope("remote_language_model_catalog");
@@ -120,6 +122,15 @@ const LanguageModelCatalogResponseSchema = z.object({
   curatedSelections: z
     .object({
       themeGenerationOptions: z.array(ThemeGenerationModelOptionSchema),
+      freeOpenRouterModels: z
+        .array(z.string())
+        .optional()
+        .catch(() => {
+          logger.warn(
+            "Ignoring invalid freeOpenRouterModels in remote language model catalog",
+          );
+          return undefined;
+        }),
     })
     .optional(),
 });
@@ -134,6 +145,7 @@ type BuiltinLanguageModelCatalog = {
   codexClientVersion?: string;
   aliases: LanguageModelCatalogResponse["aliases"];
   themeGenerationOptions: ThemeGenerationModelOption[];
+  freeOpenRouterModels: string[];
   expiresAt: number;
   source: "fallback" | "remote";
   version?: string;
@@ -255,7 +267,7 @@ function buildFallbackCatalog(): BuiltinLanguageModelCatalog {
         id: "dyad/auto/openrouter",
         resolvedModel: {
           providerId: "openrouter",
-          apiName: NEMOTRON_3_SUPER_FREE,
+          apiName: NEMOTRON_3_5_SUPER_VL_FREE,
         },
         displayName: "Auto OpenRouter",
         purpose: "auto-mode",
@@ -281,9 +293,28 @@ function buildFallbackCatalog(): BuiltinLanguageModelCatalog {
       },
     ],
     themeGenerationOptions: DEFAULT_THEME_GENERATION_OPTIONS,
+    freeOpenRouterModels: FALLBACK_FREE_OPENROUTER_MODEL_NAMES,
     expiresAt: Date.now() + FALLBACK_CACHE_TTL_MS,
     source: "fallback",
   };
+}
+
+/**
+ * These requests use the user's own OpenRouter key, so only $0 routes are
+ * accepted; anything else in the remote list is dropped rather than billed.
+ */
+function getUsableFreeOpenRouterModels(remoteModels: string[] | undefined) {
+  const usableModels = [
+    ...new Set((remoteModels ?? []).filter(isFreeOpenRouterModelName)),
+  ];
+  if (remoteModels && usableModels.length < remoteModels.length) {
+    logger.warn(
+      "Ignoring non-free or duplicate freeOpenRouterModels in remote language model catalog",
+    );
+  }
+  return usableModels.length > 0
+    ? usableModels
+    : FALLBACK_FREE_OPENROUTER_MODEL_NAMES;
 }
 
 function convertRemoteCatalog(
@@ -366,6 +397,9 @@ function convertRemoteCatalog(
       ?.themeGenerationOptions?.length
       ? remoteCatalog.curatedSelections.themeGenerationOptions
       : DEFAULT_THEME_GENERATION_OPTIONS,
+    freeOpenRouterModels: getUsableFreeOpenRouterModels(
+      remoteCatalog.curatedSelections?.freeOpenRouterModels,
+    ),
     expiresAt:
       Number.isFinite(parsedExpiresAt) && parsedExpiresAt > Date.now()
         ? parsedExpiresAt
@@ -557,6 +591,12 @@ export async function getThemeGenerationModelOptions(): Promise<
 > {
   const catalog = await getBuiltinLanguageModelCatalog();
   return catalog.themeGenerationOptions;
+}
+
+/** Ordered OpenRouter models tried by "Free (OpenRouter)". */
+export async function getFreeOpenRouterModelNames(): Promise<string[]> {
+  const catalog = await getBuiltinLanguageModelCatalog();
+  return catalog.freeOpenRouterModels;
 }
 
 export async function resolveBuiltinModelAlias(

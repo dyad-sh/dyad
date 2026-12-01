@@ -544,3 +544,89 @@ describe("remote language model catalog", () => {
     ).toBe(GPT_5_5_MODEL_NAME);
   });
 });
+
+describe("free OpenRouter models", () => {
+  async function loadWithCuratedSelections(curatedSelections?: unknown) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          ...remoteCatalogBody({ expiresInMs: 60_000 }),
+          ...(curatedSelections === undefined ? {} : { curatedSelections }),
+        }),
+      ),
+    );
+    return import("./remote_language_model_catalog");
+  }
+
+  it("uses the remote list in order", async () => {
+    const mod = await loadWithCuratedSelections({
+      themeGenerationOptions: [],
+      freeOpenRouterModels: ["vendor/next-model:free", "openrouter/free"],
+    });
+
+    expect(await mod.getFreeOpenRouterModelNames()).toEqual([
+      "vendor/next-model:free",
+      "openrouter/free",
+    ]);
+  });
+
+  it("drops paid and duplicate entries so a user's own key is never billed", async () => {
+    const mod = await loadWithCuratedSelections({
+      themeGenerationOptions: [],
+      freeOpenRouterModels: [
+        "vendor/paid-model",
+        "vendor/next-model:free",
+        "vendor/next-model:free",
+        "openrouter/free",
+      ],
+    });
+
+    expect(await mod.getFreeOpenRouterModelNames()).toEqual([
+      "vendor/next-model:free",
+      "openrouter/free",
+    ]);
+  });
+
+  it.each([
+    ["is missing", { themeGenerationOptions: [] }],
+    [
+      "has only paid models",
+      { themeGenerationOptions: [], freeOpenRouterModels: ["vendor/paid"] },
+    ],
+    [
+      "is malformed",
+      { themeGenerationOptions: [], freeOpenRouterModels: "openrouter/free" },
+    ],
+  ])(
+    "falls back to the app list when the remote list %s",
+    async (_, curatedSelections) => {
+      const mod = await loadWithCuratedSelections(curatedSelections);
+      const { FALLBACK_FREE_OPENROUTER_MODEL_NAMES } =
+        await import("./language_model_constants");
+
+      expect((await mod.getBuiltinLanguageModelCatalog()).source).toBe(
+        "remote",
+      );
+      expect(await mod.getFreeOpenRouterModelNames()).toEqual(
+        FALLBACK_FREE_OPENROUTER_MODEL_NAMES,
+      );
+    },
+  );
+
+  it("keeps the offline catalog off the delisted Nemotron 3 Super free route", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("outage")));
+    const mod = await import("./remote_language_model_catalog");
+
+    expect(await mod.getFreeOpenRouterModelNames()).toEqual([
+      "nvidia/nemotron-3.5-super-vl:free",
+      "openrouter/free",
+    ]);
+    expect(
+      (await mod.resolveBuiltinModelAlias("dyad/auto/openrouter"))?.apiName,
+    ).toBe("nvidia/nemotron-3.5-super-vl:free");
+    expect(
+      JSON.stringify(await mod.getBuiltinLanguageModelCatalog()),
+    ).not.toContain("nemotron-3-super-120b-a12b:free");
+  });
+});

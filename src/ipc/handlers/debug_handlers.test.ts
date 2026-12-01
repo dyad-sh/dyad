@@ -124,7 +124,7 @@ describe("getSessionDebugBundle", () => {
 
   it("includes the latest performance snapshot", async () => {
     const lastKnownPerformance = {
-      timestamp: 1751500000000,
+      timestamp: Date.now(),
       memoryUsageMB: 400,
       processCpuPercent: { browser: 0.3, tab: 85 },
       uiRendererCpuPercent: 80,
@@ -141,6 +141,26 @@ describe("getSessionDebugBundle", () => {
     const bundle = await handler({}, { chatId: 1 });
 
     expect(bundle.performance).toEqual(lastKnownPerformance);
+  });
+
+  it("leaves out a snapshot written by an earlier session", async () => {
+    const settings = {
+      selectedModel: { provider: "auto", name: "auto" },
+      providerSettings: {},
+      lastKnownPerformance: {
+        // Before this process started.
+        timestamp: Date.now() - process.uptime() * 1000 - 60_000,
+        memoryUsageMB: 400,
+        processCpuPercent: { tab: 85 },
+      },
+    };
+    mocks.readSettings.mockReturnValue(settings);
+    mocks.readEffectiveSettings.mockResolvedValue(settings);
+
+    const handler = mocks.handlers.get(miscContracts.getSessionDebugBundle)!;
+    const bundle = await handler({}, { chatId: 1 });
+
+    expect(bundle.performance).toBeNull();
   });
 
   it("reports no performance snapshot before the first heartbeat", async () => {

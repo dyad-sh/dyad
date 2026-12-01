@@ -550,8 +550,8 @@ export const SessionDebugBundleSchema = z.object({
   memoryDiagnostics: ProcessMemoryDiagnosticsSchema.nullable(),
   /**
    * The latest performance heartbeat (taken every 30s) with session peaks:
-   * memory and CPU per Electron process. Null before the first heartbeat
-   * has been written. Absent in bundles from older versions.
+   * memory and CPU per Electron process. Null until this session's first
+   * heartbeat has been written. Absent in bundles from older versions.
    */
   performance: LastKnownPerformanceSchema.nullable().optional(),
   /**

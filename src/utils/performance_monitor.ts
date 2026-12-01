@@ -392,6 +392,9 @@ function getSystemCpuUsagePercent(): number | null {
 function capturePerformanceMetrics() {
   try {
     const memoryUsageMB = getMemoryUsageMB();
+    // Taken before the metrics are read, so a process started while they
+    // are being read is newer than the CPU baseline built from them.
+    const sampledAt = Date.now();
     const appMetrics = readAppMetrics();
     const processMetrics = appMetrics
       ? getProcessMemoryMetrics(appMetrics)
@@ -399,7 +402,7 @@ function capturePerformanceMetrics() {
     // Taken before the first-heartbeat return below so that heartbeat sets
     // the CPU baseline.
     const processCpu = appMetrics
-      ? getProcessCpuUsage(appMetrics, Date.now())
+      ? getProcessCpuUsage(appMetrics, sampledAt)
       : null;
     const processWorkingSetsMB = processMetrics?.workingSetsMB ?? null;
     const allProcessesMemoryMB = processWorkingSetsMB
@@ -423,6 +426,7 @@ function capturePerformanceMetrics() {
         ? Math.round((heapUsedMB / heapLimitMB) * 10000) / 100
         : 0;
     const kernelPeakRssMB = getKernelPeakRssMB();
+    const logicalCpuCount = os.cpus().length;
     const activity = snapshotActivity();
     // The user data volume is the system volume, which is the disk we want
     // to measure. The apps folder is user-configurable and can sit on a
@@ -471,7 +475,7 @@ function capturePerformanceMetrics() {
       peakTimestamp = Date.now();
     }
     if (processCpu) {
-      updateCpuPeaks(peakProcessCpu, processCpu, Date.now());
+      updateCpuPeaks(peakProcessCpu, processCpu, sampledAt);
     }
 
     writeSettings({
@@ -482,7 +486,8 @@ function capturePerformanceMetrics() {
         systemMemoryUsageMB: systemMemory.usedMemoryMB,
         systemMemoryTotalMB: systemMemory.totalMemoryMB,
         systemCpuPercent,
-        logicalCpuCount: os.cpus().length,
+        // os.cpus() is empty in some sandboxes; 0 would make a bad divisor.
+        ...(logicalCpuCount > 0 && { logicalCpuCount }),
         ...(processCpu && {
           processCpuPercent: processCpu.byType,
           ...(processCpu.uiRenderer !== null && {

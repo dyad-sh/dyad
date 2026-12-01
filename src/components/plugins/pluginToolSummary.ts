@@ -51,3 +51,26 @@ export function pluginToolSummary(
     discovering,
   };
 }
+
+/**
+ * One connection's tools, in a few words, for the header of its collapsed
+ * tools list. Mirrors the messages the expanded list shows.
+ */
+export function toolsListSummary(
+  discoveredTools: McpTool[] | undefined,
+  status: McpListToolsResult["status"] | undefined,
+): string {
+  if (discoveredTools) {
+    const count = discoveredTools.length;
+    if (count === 0) return "None found";
+    return `${count} tool${count === 1 ? "" : "s"}`;
+  }
+  switch (status) {
+    case "unauthorized":
+      return "Not connected";
+    case "error":
+      return "Discovery failed";
+    default:
+      return "Discovering…";
+  }
+}

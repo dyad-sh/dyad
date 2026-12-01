@@ -1,6 +1,13 @@
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import { ChevronRight } from "lucide-react";
+import { cn } from "@/lib/utils";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -16,6 +23,7 @@ import { OauthPlaintextStorageAlert } from "./OauthPlaintextStorageAlert";
 import { KeyValueEditor, arrayToJsonObject } from "./KeyValueEditor";
 import { PluginSetupSection } from "./PluginSetupSection";
 import { connectionSetupState, unfilledOptionalInputs } from "./pluginSetup";
+import { toolsListSummary } from "./pluginToolSummary";
 import { usePluginConnect, type ConnectFeedback } from "./usePluginConnect";
 
 // Keyed on the full kind union so adding a feedback kind forces a
@@ -313,62 +321,81 @@ export function PluginConnectionPanel({
         />
       )}
 
-      <div className="mt-6">
-        <div className="text-sm font-medium mb-2">Tools</div>
-        <div className="space-y-2">
-          {tools.map((t) => (
-            <div key={t.name} className="border rounded p-2">
-              <div className="flex items-center gap-4">
-                <div className="font-mono text-sm truncate">{t.name}</div>
-                <div className="flex items-center gap-2">
-                  <Select
-                    value={
-                      consentsMap[mcpConsentKey(s.connection, t.name)] || "ask"
-                    }
-                    onValueChange={(v) => {
-                      // The mutation already shows an error toast.
-                      onSetToolConsent(
-                        t.name,
-                        v as McpToolConsent["consent"],
-                      ).catch(() => {});
-                    }}
-                  >
-                    <SelectTrigger className="w-[140px] h-8">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="ask">Ask</SelectItem>
-                      <SelectItem value="always">Always allow</SelectItem>
-                      <SelectItem value="denied">Deny</SelectItem>
-                    </SelectContent>
-                  </Select>
+      <Collapsible className="mt-6 rounded-lg border">
+        <CollapsibleTrigger
+          data-testid="plugin-tools-toggle"
+          className="group flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors outline-none hover:bg-muted/60 focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[panel-open]:rounded-b-none"
+        >
+          <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-data-[panel-open]:rotate-90" />
+          <span className="font-medium">Tools</span>
+          <span
+            className={cn(
+              "rounded-full px-2 py-0.5 text-xs",
+              statusByServer[key] === "error" && !discoveredTools
+                ? "bg-destructive/10 text-destructive"
+                : "bg-muted text-muted-foreground",
+            )}
+          >
+            {toolsListSummary(discoveredTools, statusByServer[key])}
+          </span>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <div className="space-y-2 px-3 pb-3">
+            {tools.map((t) => (
+              <div key={t.name} className="border rounded p-2">
+                <div className="flex items-center gap-4">
+                  <div className="font-mono text-sm truncate">{t.name}</div>
+                  <div className="flex items-center gap-2">
+                    <Select
+                      value={
+                        consentsMap[mcpConsentKey(s.connection, t.name)] ||
+                        "ask"
+                      }
+                      onValueChange={(v) => {
+                        // The mutation already shows an error toast.
+                        onSetToolConsent(
+                          t.name,
+                          v as McpToolConsent["consent"],
+                        ).catch(() => {});
+                      }}
+                    >
+                      <SelectTrigger className="w-[140px] h-8">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="ask">Ask</SelectItem>
+                        <SelectItem value="always">Always allow</SelectItem>
+                        <SelectItem value="denied">Deny</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
                 </div>
+                {t.description && (
+                  <div className="mt-1 text-xs max-w-[500px] text-muted-foreground truncate">
+                    {t.description}
+                  </div>
+                )}
               </div>
-              {t.description && (
-                <div className="mt-1 text-xs max-w-[500px] text-muted-foreground truncate">
-                  {t.description}
-                </div>
-              )}
-            </div>
-          ))}
-          {tools.length === 0 && (
-            <div className="text-xs text-muted-foreground">
-              {discoveredTools
-                ? "No tools discovered."
-                : statusByServer[key] === "unauthorized"
-                  ? "Tools will be listed once the server is connected."
-                  : statusByServer[key] === "error"
-                    ? "Tool discovery failed."
-                    : "Discovering tools…"}
-              {errorByServer[key] && (
-                <p className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words">
-                  {errorByServer[key]}
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
+            ))}
+            {tools.length === 0 && (
+              <div className="text-xs text-muted-foreground">
+                {discoveredTools
+                  ? "No tools discovered."
+                  : statusByServer[key] === "unauthorized"
+                    ? "Tools will be listed once the server is connected."
+                    : statusByServer[key] === "error"
+                      ? "Tool discovery failed."
+                      : "Discovering tools…"}
+                {errorByServer[key] && (
+                  <p className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words">
+                    {errorByServer[key]}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
     </>
   );
 }

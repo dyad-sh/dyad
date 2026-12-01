@@ -5,7 +5,7 @@ import {
   appConfigConnection,
   pluginConnection,
 } from "@/shared/mcp_connection_ref";
-import { pluginToolSummary } from "./pluginToolSummary";
+import { pluginToolSummary, toolsListSummary } from "./pluginToolSummary";
 
 const plugin = pluginConnection(1);
 const lab = appConfigConnection(1, 3);
@@ -70,5 +70,19 @@ describe("pluginToolSummary", () => {
       discoveryFailed: false,
       discovering: true,
     });
+  });
+});
+
+describe("toolsListSummary", () => {
+  it("counts listed tools", () => {
+    expect(toolsListSummary(tools("deploy"), "ok")).toBe("1 tool");
+    expect(toolsListSummary(tools("deploy", "logs"), "ok")).toBe("2 tools");
+    expect(toolsListSummary([], "ok")).toBe("None found");
+  });
+
+  it("says why there is no list yet", () => {
+    expect(toolsListSummary(undefined, "unauthorized")).toBe("Not connected");
+    expect(toolsListSummary(undefined, "error")).toBe("Discovery failed");
+    expect(toolsListSummary(undefined, undefined)).toBe("Discovering…");
   });
 });

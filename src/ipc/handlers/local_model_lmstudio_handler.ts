@@ -29,9 +29,11 @@ export interface LMStudioModel {
 }
 
 function getPositiveContextLength(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? Math.floor(value)
-    : undefined;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return undefined;
+  }
+  const floored = Math.floor(value);
+  return floored > 0 ? floored : undefined;
 }
 
 function extractLMStudioContextWindow(
@@ -45,9 +47,12 @@ function extractLMStudioContextWindow(
   );
 }
 
-export async function fetchLMStudioModels(): Promise<{ models: LocalModel[] }> {
+export async function fetchLMStudioModels(options?: {
+  signal?: AbortSignal;
+}): Promise<{ models: LocalModel[] }> {
   const modelsResponse: Response = await fetch(
     `${getLmStudioBaseUrl()}/api/v0/models`,
+    options?.signal ? { signal: options.signal } : undefined,
   );
   if (!modelsResponse.ok) {
     throw new DyadError(

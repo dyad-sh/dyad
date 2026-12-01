@@ -7,6 +7,36 @@ import { fetchLMStudioModels } from "../handlers/local_model_lmstudio_handler";
 
 const logger = log.scope("find_language_model");
 
+const LM_STUDIO_CACHE_TTL_MS = 5_000;
+const LM_STUDIO_FETCH_TIMEOUT_MS = 2_000;
+
+let lmStudioModelsCache:
+  | {
+      models: Awaited<ReturnType<typeof fetchLMStudioModels>>["models"];
+      expiresAt: number;
+    }
+  | undefined;
+
+export function clearLMStudioModelsCacheForTests(): void {
+  lmStudioModelsCache = undefined;
+}
+
+async function getLMStudioModelsWithCache() {
+  const now = Date.now();
+  if (lmStudioModelsCache && lmStudioModelsCache.expiresAt > now) {
+    return lmStudioModelsCache.models;
+  }
+
+  const { models } = await fetchLMStudioModels({
+    signal: AbortSignal.timeout(LM_STUDIO_FETCH_TIMEOUT_MS),
+  });
+  lmStudioModelsCache = {
+    models,
+    expiresAt: now + LM_STUDIO_CACHE_TTL_MS,
+  };
+  return models;
+}
+
 export async function findLanguageModel(
   model: LargeLanguageModel,
 ): Promise<LanguageModel | undefined> {
@@ -31,7 +61,7 @@ export async function findLanguageModel(
 
   if (runtimeModel.provider === "lmstudio") {
     try {
-      const { models: lmStudioModels } = await fetchLMStudioModels();
+      const lmStudioModels = await getLMStudioModelsWithCache();
       const lmStudioModel = lmStudioModels.find(
         (m) => m.modelName === runtimeModel.name,
       );

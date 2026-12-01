@@ -104,6 +104,14 @@ describe("fetchLMStudioModels", () => {
         state: "not-loaded",
         max_context_length: 0,
       },
+      {
+        id: "fractional-loaded-context",
+        object: "model",
+        type: "llm",
+        state: "loaded",
+        loaded_context_length: 0.5,
+        max_context_length: 32_768,
+      },
     ]);
 
     const { models } = await fetchLMStudioModels();
@@ -125,6 +133,12 @@ describe("fetchLMStudioModels", () => {
         modelName: "invalid-context",
         displayName: "invalid-context",
         provider: "lmstudio",
+      },
+      {
+        modelName: "fractional-loaded-context",
+        displayName: "fractional-loaded-context",
+        provider: "lmstudio",
+        contextWindow: 32_768,
       },
     ]);
   });

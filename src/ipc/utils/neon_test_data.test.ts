@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   neon: vi.fn(),
   testBuild: false,
   listProjectBranchEndpoints: vi.fn(),
+  warn: vi.fn(),
 }));
 vi.mock("@neondatabase/serverless", () => ({ neon: mocks.neon }));
 vi.mock("../../neon_admin/neon_management_client", () => ({
@@ -20,7 +21,7 @@ vi.mock("./test_utils", () => ({
 }));
 
 vi.mock("electron-log", () => ({
-  default: { scope: () => ({ warn: vi.fn() }) },
+  default: { scope: () => ({ warn: mocks.warn }) },
 }));
 
 import { createNeonTestDataCleaner } from "./neon_test_data";
@@ -101,6 +102,7 @@ beforeEach(() => {
     .mockReset()
     .mockReturnValue({ query: mocks.query, transaction: mocks.transaction });
   mocks.testBuild = false;
+  mocks.warn.mockReset();
   mocks.listProjectBranchEndpoints.mockReset().mockResolvedValue({
     data: { endpoints: [{ host: "temporary", branch_id: "test-branch" }] },
   });
@@ -243,6 +245,8 @@ describe("clearNeonTestData", () => {
       'TRUNCATE TABLE "public"."todos" RESTART IDENTITY RESTRICT',
     );
     expect(mocks.query.mock.calls[0][0]).toContain("d.deptype = 'e'");
+    // Keeping preserved tables is intended, so it isn't reported.
+    expect(mocks.warn).not.toHaveBeenCalled();
   });
 
   it("deletes rows from Neon Auth tables the app role can't truncate, after truncating app tables", async () => {
@@ -331,11 +335,16 @@ describe("clearNeonTestData", () => {
     {
       kind: "a table the role can neither truncate nor delete from",
       overrides: { can_truncate: false, can_delete: false },
+      warns: true,
     },
-    { kind: "a preserved table", overrides: { extension_owned: true } },
+    {
+      kind: "a preserved table",
+      overrides: { extension_owned: true },
+      warns: false,
+    },
   ])(
     "deletes rows from tables that $kind references",
-    async ({ overrides }) => {
+    async ({ overrides, warns }) => {
       // TRUNCATE ... RESTRICT refuses todos, and then users, while a table
       // outside the statement references them, even one that keeps its rows.
       mocks.query.mockResolvedValueOnce([
@@ -356,6 +365,13 @@ describe("clearNeonTestData", () => {
         'DELETE FROM "public"."todos"',
         'DELETE FROM "public"."users"',
       ]);
+      if (warns) {
+        expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining('leaves rows in "vendor"."audit" between'),
+        );
+      } else {
+        expect(mocks.warn).not.toHaveBeenCalled();
+      }
     },
   );
 
@@ -384,15 +400,20 @@ describe("clearNeonTestData", () => {
       'DELETE FROM "vendor"."audit"',
       'DELETE FROM "public"."orgs"',
     ]);
+    // Its rows carry over into the next case, so the log names it.
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('leaves rows in "public"."users" between'),
+    );
   });
 
-  it("leaves tables the role can neither truncate nor delete from", async () => {
+  it("leaves tables the role can neither truncate nor delete from, and logs them", async () => {
     mocks.query.mockResolvedValueOnce([
       discovered("neon_auth", "service_state", {
         can_truncate: false,
         can_delete: false,
       }),
       discovered("public", "todos"),
+      discovered("vendor", "locks", { can_truncate: false, can_delete: false }),
     ]);
 
     await clearNeonTestData(target.databaseUrl);
@@ -402,6 +423,25 @@ describe("clearNeonTestData", () => {
       'TRUNCATE TABLE "public"."todos" RESTART IDENTITY RESTRICT',
     );
     expect(mocks.transaction).not.toHaveBeenCalled();
+    // One warning names every table left uncleared.
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(
+        'leaves rows in "neon_auth"."service_state", "vendor"."locks" between',
+      ),
+    );
+  });
+
+  it("logs tables it leaves even when there is nothing else to clear", async () => {
+    mocks.query.mockResolvedValueOnce([
+      discovered("vendor", "locks", { can_truncate: false, can_delete: false }),
+    ]);
+
+    await clearNeonTestData(target.databaseUrl);
+
+    expect(mocks.query).toHaveBeenCalledTimes(1);
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('leaves rows in "vendor"."locks" between'),
+    );
   });
 
   it.each([

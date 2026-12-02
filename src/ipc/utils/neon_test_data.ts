@@ -1,8 +1,11 @@
 import { neon } from "@neondatabase/serverless";
+import log from "electron-log";
 import { IS_TEST_BUILD } from "./test_utils";
 import { retryTestDatabaseCleanup } from "./test_database_cleanup_retry";
 import { getNeonClient } from "../../neon_admin/neon_management_client";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
+
+const logger = log.scope("neon_test_data");
 
 interface TestDatabaseTable {
   /** The table's `pg_class` oid, as text. */
@@ -117,7 +120,14 @@ async function clearNeonTestData(
        AND n.nspname <> 'information_schema'
      ORDER BY n.nspname, c.relname
   `)) as TestDatabaseTable[];
-  const statements = planCleanup(tables);
+  const { statements, skipped } = planCleanup(tables);
+  if (skipped.length > 0) {
+    // Their rows carry over into the next case; say so, so a failure caused
+    // by leftover rows can be traced back here.
+    logger.warn(
+      `Test cleanup leaves rows in ${skipped.map(qualifiedName).join(", ")} between cases: the connected role can't delete from these tables, and either can't truncate them or another table references them.`,
+    );
+  }
   if (statements.length === 0) return;
   if (statements.length === 1) {
     await sql.query(statements[0]);
@@ -148,8 +158,12 @@ function qualifiedName({ schema_name, table_name }: TestDatabaseTable): string {
  * TRUNCATE what the connected role may truncate and DELETE the rest. On a
  * branch with Neon Auth provisioned, the `neon_auth` role owns the auth
  * tables, and the app role may delete their rows but not truncate them.
+ * `skipped` lists the non-preserved tables that keep their rows.
  */
-function planCleanup(tables: TestDatabaseTable[]): string[] {
+function planCleanup(tables: TestDatabaseTable[]): {
+  statements: string[];
+  skipped: TestDatabaseTable[];
+} {
   const byId = new Map(tables.map((table) => [table.id, table]));
   const truncating = new Set(
     tables
@@ -169,15 +183,14 @@ function planCleanup(tables: TestDatabaseTable[]): string[] {
     }
   }
   // A table the role can't clear either way is left as it is rather than
-  // failing every case over rows the cleaner can't remove.
-  const deleting = new Set(
-    tables
-      .filter(
-        (table) =>
-          !isPreserved(table) && !truncating.has(table.id) && table.can_delete,
-      )
-      .map((table) => table.id),
+  // failing every case over rows the cleaner can't remove; the caller logs it.
+  const uncleared = tables.filter(
+    (table) => !isPreserved(table) && !truncating.has(table.id),
   );
+  const deleting = new Set(
+    uncleared.filter((table) => table.can_delete).map((table) => table.id),
+  );
+  const skipped = uncleared.filter((table) => !table.can_delete);
   // Unlike TRUNCATE ... RESTRICT, DELETE follows a key's ON DELETE action into
   // a table that keeps its rows, silently changing them; refuse instead. Any
   // other key makes Postgres refuse the DELETE while its rows point at one.
@@ -235,5 +248,5 @@ function planCleanup(tables: TestDatabaseTable[]): string[] {
         .map((id) => `DELETE FROM ${qualifiedName(byId.get(id)!)}`),
     );
   }
-  return statements;
+  return { statements, skipped };
 }

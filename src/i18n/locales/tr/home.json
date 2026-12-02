@@ -198,7 +198,7 @@
     "performanceSnapshot": "Performans Anlık Görüntüsü",
     "dyadProcesses": "Dyad İşlemleri",
     "otherProgramsTitle": "Çalışan diğer programlar",
-    "otherProgramsSubtitle": "Dyad'ın başlatmadığı en yoğun programların adları ile CPU ve bellek kullanımı; bilgisayarınızı başka bir şeyin yavaşlatıp yavaşlatmadığını gösterir.",
+    "otherProgramsSubtitle": "Bu bilgisayardaki en yoğun programların adları ile CPU ve bellek kullanımı; bilgisayarı başka bir şeyin yavaşlatıp yavaşlatmadığını gösterir.",
     "otherProgramsNeedSession": "Sohbet oturumuyla birlikte gönderilir.",
     "otherProgramsByCpu": "CPU'ya göre en yoğun",
     "otherProgramsByMemory": "Belleğe göre en büyük",

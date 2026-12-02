@@ -23,6 +23,9 @@ const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 // `ps` returns at once; PowerShell needs a few seconds just to start.
 const PS_TIMEOUT_MS = 3_000;
 const POWERSHELL_TIMEOUT_MS = 15_000;
+// A session export waits for its snapshot, so it gives up sooner and uses
+// the last periodic one instead.
+const EXPORT_POWERSHELL_TIMEOUT_MS = 5_000;
 
 // A full process-table snapshot costs a shell-out (and on Windows a
 // PowerShell start-up), so it is taken every few minutes rather than on
@@ -70,7 +73,9 @@ function execCapture(
   });
 }
 
-export async function snapshotProcessTable(): Promise<CensusEntry[]> {
+export async function snapshotProcessTable({
+  powershellTimeoutMs = POWERSHELL_TIMEOUT_MS,
+}: { powershellTimeoutMs?: number } = {}): Promise<CensusEntry[]> {
   if (process.platform === "win32") {
     const systemRoot =
       process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows";
@@ -83,16 +88,17 @@ export async function snapshotProcessTable(): Promise<CensusEntry[]> {
     );
     // execFile hands the whole command to PowerShell as one argument, so
     // it holds no double quotes. Fields are joined with tabs ([char]9)
-    // because Name and CommandLine can contain spaces.
+    // because Name and CommandLine can contain spaces. Output is UTF-8 so
+    // names outside the console code page survive.
     const output = await execCapture(
       powershell,
       [
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        "Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,PrivatePageCount,KernelModeTime,UserModeTime,Name,CommandLine | ForEach-Object { $_.ProcessId, $_.ParentProcessId, $_.PrivatePageCount, $_.KernelModeTime, $_.UserModeTime, $_.Name, $_.CommandLine -join [char]9 }",
+        "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,PrivatePageCount,KernelModeTime,UserModeTime,Name,CommandLine | ForEach-Object { $_.ProcessId, $_.ParentProcessId, $_.PrivatePageCount, $_.KernelModeTime, $_.UserModeTime, $_.Name, $_.CommandLine -join [char]9 }",
       ],
-      POWERSHELL_TIMEOUT_MS,
+      powershellTimeoutMs,
     );
     return parseWindowsCensusTable(output);
   }
@@ -136,6 +142,8 @@ let latestOtherPrograms: OtherProgramsSample | null = null;
 // Dev-server and MCP-server processes seen so far, for spotting the ones
 // still running after Dyad stopped them.
 let tracked = new Map<number, TrackedProcess>();
+// When each root not yet seen by a snapshot was first reported.
+let unseenRootsSince = new Map<number, number>();
 
 // Dev-server memory is keyed by the set of root pids it measured, so a
 // sample for dev servers that have since stopped or restarted is never
@@ -165,9 +173,10 @@ function rootsKey(roots: CensusRoots): string {
 
 // Roots are known from the heartbeat before any snapshot sees them, so one
 // stopped between two snapshots can still be found running later.
-function trackRoots(roots: CensusRoots): void {
+function trackRoots(roots: CensusRoots, now: number): void {
   for (const { appId, pid } of roots.devServers) {
     if (!tracked.has(pid)) {
+      unseenRootsSince.set(pid, now);
       tracked.set(pid, {
         kind: "dev-server",
         label: `app ${appId}`,
@@ -177,6 +186,7 @@ function trackRoots(roots: CensusRoots): void {
   }
   for (const { name, pid } of roots.mcpServers) {
     if (!tracked.has(pid)) {
+      unseenRootsSince.set(pid, now);
       tracked.set(pid, { kind: "mcp-server", label: name, name: null });
     }
   }
@@ -200,7 +210,7 @@ export function getProcessSample(input: ProcessSampleInput): ProcessSample {
   const { roots, now, systemCpuPercent } = input;
   const devServersKey = pidSetKey(roots.devServers.map(({ pid }) => pid));
   requestedDevServersKey = devServersKey;
-  trackRoots(roots);
+  trackRoots(roots, now);
 
   if (roots.devServers.length === 0) {
     // No dev server: the answer is known without a snapshot.
@@ -259,14 +269,23 @@ function startSample(
       previousSnapshot = { entries, sampledAt };
       latestCensus = result.census;
       latestOtherPrograms = result.otherPrograms;
-      // Roots the heartbeat saw while this snapshot ran are kept for the
-      // next one.
+      // A root this snapshot did not find has exited and is forgotten,
+      // unless it was first reported after the snapshot started.
       for (const [pid, owner] of tracked) {
-        if (owner.name === null && !result.tracked.has(pid)) {
+        const since = unseenRootsSince.get(pid);
+        if (
+          owner.name === null &&
+          !result.tracked.has(pid) &&
+          since !== undefined &&
+          since > now
+        ) {
           result.tracked.set(pid, owner);
         }
       }
       tracked = result.tracked;
+      for (const pid of unseenRootsSince.keys()) {
+        if (tracked.get(pid)?.name !== null) unseenRootsSince.delete(pid);
+      }
       if (requestedDevServersKey === devServersKey) {
         latestDevServers = summarizeDevServerMemory(
           roots.devServers.map(({ pid }) => pid),
@@ -298,7 +317,12 @@ export async function collectProcessCensusNow(
   census: DyadProcessCensus;
   otherPrograms: OtherProgramsSample;
 } | null> {
-  const { snapshot = snapshotProcessTable } = input;
+  const {
+    snapshot = () =>
+      snapshotProcessTable({
+        powershellTimeoutMs: EXPORT_POWERSHELL_TIMEOUT_MS,
+      }),
+  } = input;
   try {
     const entries = await snapshot();
     const { census, otherPrograms } = buildProcessCensus({
@@ -326,6 +350,7 @@ export function resetProcessSamplerForTesting(): void {
   latestCensus = null;
   latestOtherPrograms = null;
   tracked = new Map();
+  unseenRootsSince = new Map();
   latestDevServers = null;
   latestDevServersKey = null;
   requestedDevServersKey = null;

@@ -143,34 +143,54 @@ const FLAGS_WITH_VALUE = new Set([
   "-X",
 ]);
 // Inline code: there is no script, and the code itself must never be sent.
-const INLINE_CODE_FLAGS = new Set(["-e", "--eval", "-p", "--print", "-c"]);
+// Short flags can be combined (`node -pe`, `python -uc`, `ruby -ne`).
+const INLINE_CODE_FLAG = /^(-[A-Za-z]*[cep]|--eval|--print)$|^--(eval|print)=/;
 // `bun run x`, `deno run x`: the subcommand is not the script.
 const RUNTIME_SUBCOMMANDS = new Set(["run", "x", "exec"]);
 const MAX_SCRIPT_NAME_LENGTH = 80;
+// Only plain file-name characters, so a URL, a token or code never passes.
+const SAFE_SCRIPT_NAME = /^[\w.-]+$/;
 
 /**
  * The file name of the script a runtime process runs, from its arguments
- * (without the executable). Undefined for other programs, and for inline
- * code.
+ * (without the executable). Undefined for other programs, for inline code,
+ * and whenever the argument does not look like a file: it may be the value
+ * of a flag this function does not know.
  */
 export function scriptOf(program: string, args: string[]): string | undefined {
   if (!SCRIPT_RUNTIMES.test(program)) return undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (INLINE_CODE_FLAGS.has(arg)) return undefined;
+    if (INLINE_CODE_FLAG.test(arg)) return undefined;
     if (arg === "-m") {
       // python -m <module>
-      const module = args[i + 1];
-      return module ? module.slice(0, MAX_SCRIPT_NAME_LENGTH) : undefined;
+      return safeScriptName(args[i + 1], { bareNameOk: true });
     }
     if (FLAGS_WITH_VALUE.has(arg)) {
       i++;
       continue;
     }
     if (arg.startsWith("-") || RUNTIME_SUBCOMMANDS.has(arg)) continue;
-    return programName(arg).slice(0, MAX_SCRIPT_NAME_LENGTH);
+    // `bun run dev` names a package.json script, which has no extension.
+    const afterSubcommand = i > 0 && RUNTIME_SUBCOMMANDS.has(args[i - 1]);
+    return safeScriptName(arg, { bareNameOk: afterSubcommand });
   }
   return undefined;
+}
+
+// A script is a path or a name with an extension. A bare name is taken only
+// after `-m` or a subcommand such as `run`. URLs never count.
+function safeScriptName(
+  arg: string | undefined,
+  { bareNameOk }: { bareNameOk: boolean },
+): string | undefined {
+  if (!arg || arg.includes("://")) return undefined;
+  const name = programName(arg);
+  if (!SAFE_SCRIPT_NAME.test(name) || name.length > MAX_SCRIPT_NAME_LENGTH) {
+    return undefined;
+  }
+  const looksLikeFile = /[\\/]/.test(arg) || /\.\w+$/.test(name);
+  return looksLikeFile || bareNameOk ? name : undefined;
 }
 
 /** Splits a command line into arguments, honoring double quotes. */
@@ -254,7 +274,8 @@ export function parsePsCensusTable(
  */
 export function parseWindowsCensusTable(output: string): CensusEntry[] {
   const entries: CensusEntry[] = [];
-  for (const line of output.split(/\r?\n/)) {
+  // PowerShell may start UTF-8 output with a byte-order mark.
+  for (const line of output.replace(/^\uFEFF/, "").split(/\r?\n/)) {
     const [pid, ppid, privateBytes, kernel, user, name, commandLine = ""] =
       line.split("\t");
     if (!name || ![pid, ppid, privateBytes, kernel, user].every(isDigits)) {
@@ -327,11 +348,14 @@ export function buildProcessCensus(input: {
   const cpuOf = (entry: CensusEntry): number | null => {
     if (intervalSeconds === null) return null;
     const before = previousByPid.get(entry.pid);
-    // A process missing from the last snapshot (or whose pid was reused
-    // under a new name) started since then, so all its CPU time counts.
-    const since =
-      before && before.command === entry.command ? before.cpuSeconds : 0;
-    const used = Math.max(0, entry.cpuSeconds - since);
+    // A process missing from the last snapshot started since then, so all
+    // its CPU time counts. So does one whose pid was reused: its name
+    // changed, or its CPU time went down.
+    const sameProcess =
+      before !== undefined &&
+      before.command === entry.command &&
+      before.cpuSeconds <= entry.cpuSeconds;
+    const used = entry.cpuSeconds - (sameProcess ? before.cpuSeconds : 0);
     return (used / intervalSeconds) * 100;
   };
   const usageOf = (entries: CensusEntry[]): ProcessGroupUsage => {

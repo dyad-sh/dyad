@@ -246,7 +246,13 @@ export function ReportDisclosures({
               <Detail
                 title={t("home:report.memoryDiagnostics")}
                 // The other programs it lists are shown, and chosen, below.
-                data={{ ...bundle.memoryDiagnostics, topProcesses: undefined }}
+                data={{
+                  ...bundle.memoryDiagnostics,
+                  topProcesses: {
+                    ...bundle.memoryDiagnostics.topProcesses,
+                    processes: undefined,
+                  },
+                }}
               />
             )}
             {bundle.performance && (

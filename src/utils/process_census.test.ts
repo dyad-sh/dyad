@@ -78,6 +78,19 @@ describe("scriptOf", () => {
   it("never returns inline code", () => {
     expect(scriptOf("node", ["-e", "secret()"])).toBeUndefined();
     expect(scriptOf("python", ["-c", "print(1)"])).toBeUndefined();
+    expect(scriptOf("node", ["-pe", "require.resolve"])).toBeUndefined();
+    expect(scriptOf("python3", ["-uc", "x.py"])).toBeUndefined();
+    expect(scriptOf("ruby", ["-ne", "puts.rb"])).toBeUndefined();
+    expect(scriptOf("node", ["--eval=1", "a.js"])).toBeUndefined();
+  });
+
+  it("returns nothing for an argument that is not a file", () => {
+    // The value of a flag it does not know: a URL, a token.
+    expect(
+      scriptOf("bun", ["--fetch-preconnect", "http://user:secret@host/a.js"]),
+    ).toBeUndefined();
+    expect(scriptOf("node", ["--token", "abc123", "a.js"])).toBeUndefined();
+    expect(scriptOf("node", ["--x", "a b(c).js"])).toBeUndefined();
   });
 
   it("is only for script runtimes", () => {
@@ -122,6 +135,14 @@ describe("addScriptsFromPsArgs", () => {
 });
 
 describe("parseWindowsCensusTable", () => {
+  it("ignores a byte-order mark at the start", () => {
+    expect(
+      parseWindowsCensusTable("\uFEFF4\t0\t40960\t0\t0\tSystem\t"),
+    ).toEqual([
+      { pid: 4, ppid: 0, rssKb: 40, cpuSeconds: 0, command: "System" },
+    ]);
+  });
+
   it("converts private bytes to KB and 100 ns ticks to seconds", () => {
     expect(
       parseWindowsCensusTable(
@@ -330,6 +351,17 @@ describe("buildProcessCensus", () => {
     ]);
     expect(otherPrograms.topByCpu).toEqual([
       expect.objectContaining({ name: "Teams", cpuPercent: 50 }),
+    ]);
+  });
+
+  it("treats a same-name process whose CPU time went down as new", () => {
+    // Slack (100 CPU-seconds before) restarted under the same pid.
+    const { otherPrograms } = census([
+      entry(MAIN, 1, "dyad", 100),
+      entry(90, 1, "Slack", 30),
+    ]);
+    expect(otherPrograms.topByCpu).toEqual([
+      expect.objectContaining({ name: "Slack", cpuPercent: 30 }),
     ]);
   });
 

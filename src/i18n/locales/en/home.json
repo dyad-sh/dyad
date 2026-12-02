@@ -200,7 +200,7 @@
     "performanceSnapshot": "Performance Snapshot",
     "dyadProcesses": "Dyad's Processes",
     "otherProgramsTitle": "Other running programs",
-    "otherProgramsSubtitle": "Names and CPU and memory use of the busiest programs Dyad didn't start, to show whether something else is slowing your computer down.",
+    "otherProgramsSubtitle": "Names and CPU and memory use of the busiest programs on this computer, to show whether something else is slowing it down.",
     "otherProgramsNeedSession": "Sent with the chat session.",
     "otherProgramsByCpu": "Busiest by CPU",
     "otherProgramsByMemory": "Largest by Memory",

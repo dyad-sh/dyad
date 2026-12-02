@@ -198,7 +198,7 @@
     "performanceSnapshot": "Instantánea de rendimiento",
     "dyadProcesses": "Procesos de Dyad",
     "otherProgramsTitle": "Otros programas en ejecución",
-    "otherProgramsSubtitle": "Nombres y uso de CPU y memoria de los programas más activos que Dyad no inició, para ver si otra cosa está ralentizando tu equipo.",
+    "otherProgramsSubtitle": "Nombres y uso de CPU y memoria de los programas más activos en este equipo, para ver si otra cosa lo está ralentizando.",
     "otherProgramsNeedSession": "Se envían con la sesión de chat.",
     "otherProgramsByCpu": "Más activos por CPU",
     "otherProgramsByMemory": "Más grandes por memoria",

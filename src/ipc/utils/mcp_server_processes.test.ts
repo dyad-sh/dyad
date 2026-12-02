@@ -29,6 +29,17 @@ describe("getMcpServerProcessPids", () => {
     expect(getMcpServerProcessPids()).toEqual([]);
   });
 
+  it("forgets a server that never got a pid", () => {
+    const transport: { pid: number | null } = { pid: null };
+    registerMcpServerProcess(transport, "never-started", 0);
+    getMcpServerProcessPids(59_000);
+    // Past the grace period it is dropped, so a pid appearing later on
+    // this transport is no longer reported.
+    getMcpServerProcessPids(60_000);
+    transport.pid = process.pid;
+    expect(getMcpServerProcessPids(61_000)).toEqual([]);
+  });
+
   it("forgets a server whose process has exited", () => {
     // Far above any real pid limit, so it cannot exist.
     registerMcpServerProcess({ pid: 2 ** 30 }, "broken");

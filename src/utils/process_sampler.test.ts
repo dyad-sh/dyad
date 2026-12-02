@@ -149,6 +149,36 @@ describe("getProcessSample", () => {
     expect(snapshot).toHaveBeenCalledTimes(3);
   });
 
+  it("forgets a root that exited before any snapshot found it", async () => {
+    // The dev server is gone by the time the snapshot runs.
+    sample([100], 0, async () => entriesFor([]));
+    await flush();
+    // Later, an unrelated program gets the same pid.
+    sample([], PROCESS_SAMPLE_INTERVAL_MS, async () => [
+      ...entriesFor([]),
+      { pid: 100, ppid: 1, rssKb: 1024, cpuSeconds: 5, command: "Teams" },
+    ]);
+    await flush();
+    const { census } = sample([], PROCESS_SAMPLE_INTERVAL_MS + 1, vi.fn());
+    expect(census?.leftovers).toEqual([]);
+  });
+
+  it("keeps a root first reported while a snapshot was running", async () => {
+    const running = deferredSnapshot();
+    sample([], 0, running.snapshot);
+    // The dev server starts mid-snapshot, and Dyad stops it before the
+    // next one; its process keeps running.
+    sample([100], 1000, running.snapshot);
+    running.resolve(entriesFor([]));
+    await flush();
+    sample([], PROCESS_SAMPLE_INTERVAL_MS, async () => entriesFor([100]));
+    await flush();
+    const { census } = sample([], PROCESS_SAMPLE_INTERVAL_MS + 1, vi.fn());
+    expect(census?.leftovers).toEqual([
+      expect.objectContaining({ kind: "dev-server", pid: 100 }),
+    ]);
+  });
+
   it("measures CPU between two snapshots", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

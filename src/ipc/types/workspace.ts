@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineContract, createClient } from "../contracts/core";
-import { INTEGRATION_PHASES } from "@/workspace_integration/state";
+import { INTEGRATION_PHASES } from "../../workspace_integration/state";
 
 // =============================================================================
 // Isolated chat workspace schemas

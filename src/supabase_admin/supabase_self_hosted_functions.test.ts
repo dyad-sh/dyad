@@ -296,12 +296,17 @@ describe("parseWorkerLifetimeMs", () => {
     expect(
       parseWorkerLifetimeMs("  const workerTimeoutMs = 1 * 60 * 1000"),
     ).toBe(60_000);
+    expect(
+      parseWorkerLifetimeMs("const workerTimeoutMs = 400_000; // 400s\r"),
+    ).toBe(400_000);
   });
 
   it("falls back to upstream's lifetime for anything else", () => {
     for (const line of [
       "",
       "const workerTimeoutMs = getTimeout()",
+      "const workerTimeoutMs = 60_000 + 5_000",
+      "const workerTimeoutMs = 60_000 * getScale()",
       "const workerTimeoutMs = 5",
       "const workerTimeoutMs = 99 * 60 * 60 * 1000",
     ]) {

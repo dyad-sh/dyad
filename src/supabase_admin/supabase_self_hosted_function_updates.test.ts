@@ -52,6 +52,19 @@ describe("reported worker lifetime", () => {
     expect(getSupabaseSelfHostedWorkerLifetimeMs("instance-1")).toBe(400_000);
     expect(getSupabaseSelfHostedWorkerLifetimeMs("instance-2")).toBeNull();
   });
+
+  it("reports nothing when every deploy only assumed a lifetime", () => {
+    recordSupabaseSelfHostedFunctionDeploy({
+      projectId: "instance-1",
+      functionName: "hello",
+      replacedExisting: true,
+      workerLifetimeMs: 400_000,
+      workerLifetimeRead: false,
+      nowMs: T0,
+    });
+
+    expect(getSupabaseSelfHostedWorkerLifetimeMs("instance-1")).toBeNull();
+  });
 });
 
 describe("pending self-hosted function updates", () => {

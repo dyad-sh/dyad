@@ -140,7 +140,10 @@ export function getSupabaseSelfHostedWorkerLifetimeMs(
   return reportedLifetimes.get(projectId) ?? null;
 }
 
-/** How many projects have anything tracked. For tests. */
+/**
+ * How many projects have pending updates or deleted workers tracked, which
+ * expire. Reported lifetimes are kept on purpose and not counted. For tests.
+ */
 export function countTrackedSupabaseSelfHostedProjects(): number {
   return new Set([...pendingUpdates.keys(), ...deletedWorkers.keys()]).size;
 }

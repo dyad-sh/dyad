@@ -341,7 +341,10 @@ export function parseWorkerLifetimeMs(line: string): number {
 
 /** The lifetime the router's line sets, or null when Dyad can't read it. */
 function readWorkerLifetimeMs(line: string): number | null {
-  const expression = /workerTimeoutMs\s*=\s*([\d_*\s]+)/.exec(line)?.[1];
+  // The whole value must be numbers and `*`, so `60_000 + 5_000` isn't read
+  // as 60 seconds.
+  const expression =
+    /workerTimeoutMs\s*=\s*([\d_*\s]+?)\s*;?\s*(?:\/\/.*)?$/.exec(line)?.[1];
   if (!expression) return null;
   const factors = expression
     .split("*")

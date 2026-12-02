@@ -3,6 +3,10 @@ import path from "node:path";
 import log from "electron-log";
 import { z } from "zod";
 import { getDyadAppPath } from "../paths/paths";
+import {
+  DYAD_INTERNAL_DIR_NAME,
+  DYAD_QUEUE_SUBDIR,
+} from "../ipc/utils/media_path_utils";
 import { getDb } from "../db";
 import { apps, chats } from "../db/schema";
 import {
@@ -23,7 +27,7 @@ const ChatQueueSchema = z.array(PersistedQueuedMessageSchema);
  * Layout: `<appPath>/.dyad/queue/<chatId>.json`
  */
 function getChatQueueDir(appPath: string): string {
-  return path.join(appPath, ".dyad", "queue");
+  return path.join(appPath, DYAD_INTERNAL_DIR_NAME, DYAD_QUEUE_SUBDIR);
 }
 
 interface QueueFileRef {

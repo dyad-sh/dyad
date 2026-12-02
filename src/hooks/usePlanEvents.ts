@@ -1,13 +1,21 @@
 import { useEffect } from "react";
 import { useSetAtom } from "jotai";
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
   planAcceptInNewChatByChatIdAtom,
   planStateAtom,
+  savedPlanFileByChatIdAtom,
 } from "@/atoms/planAtoms";
 import { previewModeAtom } from "@/atoms/appAtoms";
 import { selectedChatIdAtom } from "@/atoms/chatAtoms";
-import { planEventClient, type PlanUpdatePayload } from "@/ipc/types/plan";
+import {
+  planEventClient,
+  type Plan,
+  type PlanUpdatePayload,
+} from "@/ipc/types/plan";
+import { queryKeys } from "@/lib/queryKeys";
+import { canonicalPlanSlug } from "@/shared/plan_slug";
 
 /**
  * Hook to handle plan mode IPC events.
@@ -21,6 +29,8 @@ export function usePlanEvents() {
   const setPlanAcceptInNewChat = useSetAtom(planAcceptInNewChatByChatIdAtom);
   const setPreviewMode = useSetAtom(previewModeAtom);
   const setSelectedChatId = useSetAtom(selectedChatIdAtom);
+  const setSavedPlanFiles = useSetAtom(savedPlanFileByChatIdAtom);
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -49,6 +59,30 @@ export function usePlanEvents() {
             ...prev,
             plansByChatId: nextPlans,
           };
+        });
+
+        // Main has just saved this plan as the chat's canonical draft, also
+        // when it matches the plan on screen (for example on a retry). The
+        // chat's plan no longer comes from a loaded legacy file.
+        queryClient.setQueriesData<Plan | null>(
+          { queryKey: queryKeys.plans.all },
+          (plan) =>
+            plan?.chatId === payload.chatId
+              ? {
+                  ...plan,
+                  id: canonicalPlanSlug(payload.chatId),
+                  title: payload.title,
+                  summary: payload.summary ?? null,
+                  content: payload.plan,
+                  status: "draft",
+                }
+              : plan,
+        );
+        setSavedPlanFiles((prev) => {
+          if (!prev.has(payload.chatId)) return prev;
+          const next = new Map(prev);
+          next.delete(payload.chatId);
+          return next;
         });
 
         // Switch to plan preview mode
@@ -89,6 +123,8 @@ export function usePlanEvents() {
     setPlanAcceptInNewChat,
     setPreviewMode,
     setSelectedChatId,
+    setSavedPlanFiles,
+    queryClient,
     navigate,
   ]);
 }

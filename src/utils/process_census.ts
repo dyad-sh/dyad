@@ -31,8 +31,8 @@ export interface CensusEntry extends PsProcessEntry {
   // For a script runtime such as node or python: the file name of the
   // script it runs. Never inline code.
   script?: string;
-  // When the process started, where known (Linux, in clock ticks since
-  // boot). Tells a process apart from a later one with the same pid.
+  // When the process started, where known: Linux and Windows, each in its
+  // own units. Tells a process apart from a later one with the same pid.
   startTime?: number;
 }
 
@@ -230,14 +230,22 @@ export function addScriptsFromPsArgs(
     if (!SCRIPT_RUNTIMES.test(entry.command)) continue;
     const args = argsByPid.get(entry.pid);
     if (!args) continue;
-    const tokens = splitCommandLine(args);
-    // Skip past the executable, whose path may itself have been split.
-    const executableEnd = tokens.findIndex(
-      (token) => programName(token) === entry.command,
+    const script = scriptOf(
+      entry.command,
+      argsAfterExecutable(splitCommandLine(args), entry.command),
     );
-    const script = scriptOf(entry.command, tokens.slice(executableEnd + 1));
     if (script) entry.script = script;
   }
+}
+
+// The arguments after the executable, whose path may have been split at
+// its spaces when it was not quoted.
+function argsAfterExecutable(tokens: string[], program: string): string[] {
+  const bare = (name: string) => name.toLowerCase().replace(/\.exe$/, "");
+  const executable = tokens.findIndex(
+    (token) => bare(programName(token)) === bare(program),
+  );
+  return tokens.slice(executable >= 0 ? executable + 1 : 1);
 }
 
 /**
@@ -274,8 +282,9 @@ export interface LinuxProcUnits {
  * cmdline separates arguments with NUL bytes, so a path with spaces stays
  * whole. It is empty for kernel threads, which are named `[name]` as `ps`
  * does, without the part after "/": a worker's name changes with its
- * task. A process that rewrote its title into one string with spaces is
- * named by stat's name instead.
+ * task. A process that has exited but not been reaped (state Z) also has
+ * an empty cmdline, and one that rewrote its title has a single string
+ * with spaces; both are named by stat's name.
  */
 export function parseLinuxProcess(
   pid: number,
@@ -302,7 +311,7 @@ export function parseLinuxProcess(
   let command: string;
   let script: string | undefined;
   if (args.length === 0) {
-    command = `[${statName.split("/")[0]}]`;
+    command = fields[0] === "Z" ? statName : `[${statName.split("/")[0]}]`;
   } else if (args.length === 1 && args[0].includes(" ")) {
     command = statName;
   } else {
@@ -322,20 +331,36 @@ export function parseLinuxProcess(
 
 /**
  * Parses the Win32_Process query's tab-separated lines: pid, parent pid,
- * private bytes, kernel time, user time (100 ns units), name, and command
- * line. Name and command line can hold spaces, hence the tabs.
+ * private bytes, kernel time, user time (100 ns units), start time (ms,
+ * 0 when unknown), name, and command line. Name and command line can hold
+ * spaces, hence the tabs.
  */
 export function parseWindowsCensusTable(output: string): CensusEntry[] {
   const entries: CensusEntry[] = [];
   // PowerShell may start UTF-8 output with a byte-order mark.
   for (const line of output.replace(/^\uFEFF/, "").split(/\r?\n/)) {
-    const [pid, ppid, privateBytes, kernel, user, name, commandLine = ""] =
-      line.split("\t");
-    if (!name || ![pid, ppid, privateBytes, kernel, user].every(isDigits)) {
+    const [
+      pid,
+      ppid,
+      privateBytes,
+      kernel,
+      user,
+      started,
+      name,
+      commandLine = "",
+    ] = line.split("\t");
+    if (
+      !name ||
+      ![pid, ppid, privateBytes, kernel, user, started].every(isDigits)
+    ) {
       continue;
     }
     const command = programName(name.trim());
-    const script = scriptOf(command, splitCommandLine(commandLine).slice(1));
+    const script = scriptOf(
+      command,
+      argsAfterExecutable(splitCommandLine(commandLine), command),
+    );
+    const startTime = Number(started);
     entries.push({
       pid: Number(pid),
       ppid: Number(ppid),
@@ -344,6 +369,7 @@ export function parseWindowsCensusTable(output: string): CensusEntry[] {
       cpuSeconds: (Number(kernel) + Number(user)) / WINDOWS_TICKS_PER_SECOND,
       command,
       ...(script && { script }),
+      ...(startTime > 0 && { startTime }),
     });
   }
   return entries;
@@ -370,6 +396,20 @@ function round1(value: number): number {
 
 function toMB(kb: number): number {
   return Math.round(kb / KB_PER_MB);
+}
+
+/**
+ * A snapshot without the process that took it, and anything under it (on
+ * Windows, PowerShell's console host). That is the cost of measuring, not
+ * load, and as a new process all of its CPU would otherwise count.
+ */
+export function withoutProcessTree(
+  entries: CensusEntry[],
+  pid: number | undefined,
+): CensusEntry[] {
+  if (pid === undefined) return entries;
+  const own = new Set(collectProcessTree(pid, entries).map((e) => e.pid));
+  return entries.filter((entry) => !own.has(entry.pid));
 }
 
 /**

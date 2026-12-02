@@ -18,6 +18,7 @@ import {
   type LinuxProcUnits,
   type OtherProgramsSample,
   type TrackedProcess,
+  withoutProcessTree,
 } from "./process_census";
 
 const logger = log.scope("process_sampler");
@@ -31,6 +32,7 @@ const POWERSHELL_TIMEOUT_MS = 15_000;
 // A session export waits for its snapshot, so it gives up sooner and uses
 // the last periodic one instead.
 const EXPORT_POWERSHELL_TIMEOUT_MS = 5_000;
+const MIN_EXPORT_INTERVAL_MS = 30_000;
 
 // A full process-table snapshot costs a shell-out (and on Windows a
 // PowerShell start-up), so it is taken every few minutes rather than on
@@ -57,13 +59,14 @@ export interface ProcessSampleInput {
 // Collector
 // =============================================================================
 
+// Output, and the pid of the process that produced it.
 function execCapture(
   file: string,
   args: string[],
   timeoutMs: number,
-): Promise<string> {
+): Promise<{ stdout: string; pid: number | undefined }> {
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       file,
       args,
       { timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true },
@@ -71,7 +74,7 @@ function execCapture(
         if (error) {
           reject(error);
         } else {
-          resolve(stdout);
+          resolve({ stdout, pid: child.pid });
         }
       },
     );
@@ -94,32 +97,33 @@ export async function snapshotProcessTable({
     // execFile hands the whole command to PowerShell as one argument, so
     // it holds no double quotes. Fields are joined with tabs ([char]9)
     // because Name and CommandLine can contain spaces. Output is UTF-8 so
-    // names outside the console code page survive.
-    const output = await execCapture(
+    // names outside the console code page survive. The start time is in
+    // milliseconds, 0 when Windows does not give one.
+    const { stdout, pid } = await execCapture(
       powershell,
       [
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,PrivatePageCount,KernelModeTime,UserModeTime,Name,CommandLine | ForEach-Object { $_.ProcessId, $_.ParentProcessId, $_.PrivatePageCount, $_.KernelModeTime, $_.UserModeTime, $_.Name, $_.CommandLine -join [char]9 }",
+        "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,PrivatePageCount,KernelModeTime,UserModeTime,CreationDate,Name,CommandLine | ForEach-Object { $_.ProcessId, $_.ParentProcessId, $_.PrivatePageCount, $_.KernelModeTime, $_.UserModeTime, [long]($_.CreationDate.Ticks / 10000), $_.Name, $_.CommandLine -join [char]9 }",
       ],
       powershellTimeoutMs,
     );
-    return parseWindowsCensusTable(output);
+    return withoutProcessTree(parseWindowsCensusTable(stdout), pid);
   }
   if (process.platform === "linux") return snapshotLinuxProcesses();
-  const output = await execCapture(
+  const { stdout, pid } = await execCapture(
     "ps",
     ["-axo", "pid=,ppid=,rss=,time=,comm="],
     PS_TIMEOUT_MS,
   );
-  const entries = parsePsCensusTable(output);
+  const entries = withoutProcessTree(parsePsCensusTable(stdout), pid);
   // Runtimes' scripts come from a second listing, since `comm` and `args`
   // can both hold spaces. Without it, only the scripts are missing.
   try {
     addScriptsFromPsArgs(
       entries,
-      await execCapture("ps", ["-axo", "pid=,args="], PS_TIMEOUT_MS),
+      (await execCapture("ps", ["-axo", "pid=,args="], PS_TIMEOUT_MS)).stdout,
     );
   } catch (error) {
     logger.debug("Could not read process command lines:", error);
@@ -134,7 +138,7 @@ let linuxUnits: Promise<LinuxProcUnits> | null = null;
 async function getconf(name: string, fallback: number): Promise<number> {
   try {
     const value = Number(
-      (await execCapture("getconf", [name], PS_TIMEOUT_MS)).trim(),
+      (await execCapture("getconf", [name], PS_TIMEOUT_MS)).stdout.trim(),
     );
     return value > 0 ? value : fallback;
   } catch {
@@ -370,7 +374,9 @@ function startSample(
 /**
  * A census taken now, for a session export: CPU is averaged since the last
  * periodic snapshot, so it describes the minutes just before the report.
- * Leaves the periodic baseline alone. Null if the snapshot fails.
+ * Leaves the periodic baseline alone. When that snapshot is only seconds
+ * old, its own census is returned instead, since CPU averaged over a few
+ * seconds says little. Null if the snapshot fails.
  */
 export async function collectProcessCensusNow(
   input: Omit<ProcessSampleInput, "now" | "systemCpuPercent">,
@@ -384,6 +390,14 @@ export async function collectProcessCensusNow(
         powershellTimeoutMs: EXPORT_POWERSHELL_TIMEOUT_MS,
       }),
   } = input;
+  if (
+    previousSnapshot &&
+    Date.now() - previousSnapshot.sampledAt < MIN_EXPORT_INTERVAL_MS &&
+    latestCensus &&
+    latestOtherPrograms
+  ) {
+    return { census: latestCensus, otherPrograms: latestOtherPrograms };
+  }
   try {
     const entries = await snapshot();
     const { census, otherPrograms } = buildProcessCensus({

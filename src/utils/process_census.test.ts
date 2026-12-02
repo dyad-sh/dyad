@@ -9,6 +9,7 @@ import {
   scriptOf,
   splitCommandLine,
   summarizeProcessCensus,
+  withoutProcessTree,
   type CensusEntry,
   type TrackedProcess,
 } from "@/utils/process_census";
@@ -96,6 +97,11 @@ describe("parseLinuxProcess", () => {
         units,
       )?.command,
     ).toBe("postgres");
+  });
+
+  it("names a zombie by its program, not as a kernel thread", () => {
+    const zombie = stat("node", 1, 0, 0).replace(") S ", ") Z ");
+    expect(parseLinuxProcess(100, zombie, "", units)?.command).toBe("node");
   });
 
   it("is null for a stat it cannot read", () => {
@@ -186,7 +192,7 @@ describe("addScriptsFromPsArgs", () => {
 describe("parseWindowsCensusTable", () => {
   it("ignores a byte-order mark at the start", () => {
     expect(
-      parseWindowsCensusTable("\uFEFF4\t0\t40960\t0\t0\tSystem\t"),
+      parseWindowsCensusTable("\uFEFF4\t0\t40960\t0\t0\t0\tSystem\t"),
     ).toEqual([
       { pid: 4, ppid: 0, rssKb: 40, cpuSeconds: 0, command: "System" },
     ]);
@@ -197,8 +203,8 @@ describe("parseWindowsCensusTable", () => {
       parseWindowsCensusTable(
         [
           "",
-          "0\t0\t0\t0\t0\tSystem Idle Process\t",
-          '1234\t4\t104857600\t20000000\t10000000\tnode.exe\t"C:\\Program Files\\nodejs\\node.exe" C:\\app\\server.js',
+          "0\t0\t0\t0\t0\t0\tSystem Idle Process\t",
+          '1234\t4\t104857600\t20000000\t10000000\t63900000000000\tnode.exe\t"C:\\Program Files\\nodejs\\node.exe" C:\\app\\server.js',
           "not a row",
         ].join("\r\n"),
       ),
@@ -217,8 +223,33 @@ describe("parseWindowsCensusTable", () => {
         cpuSeconds: 3,
         command: "node.exe",
         script: "server.js",
+        startTime: 63900000000000,
       },
     ]);
+  });
+
+  it("finds the script after an unquoted executable path with spaces", () => {
+    expect(
+      parseWindowsCensusTable(
+        "1234\t4\t0\t0\t0\t0\tnode.exe\tC:\\Program Files\\nodejs\\node.exe C:\\app\\server.js",
+      )[0].script,
+    ).toBe("server.js");
+  });
+});
+
+describe("withoutProcessTree", () => {
+  it("leaves out the snapshot's own process and its children", () => {
+    const entries = [
+      entry(MAIN, 1, "dyad", 0),
+      entry(50, MAIN, "powershell.exe", 1),
+      entry(51, 50, "conhost.exe", 0),
+      entry(60, MAIN, "git", 0),
+    ];
+    expect(withoutProcessTree(entries, 50).map((e) => e.pid)).toEqual([
+      MAIN,
+      60,
+    ]);
+    expect(withoutProcessTree(entries, undefined)).toBe(entries);
   });
 });
 

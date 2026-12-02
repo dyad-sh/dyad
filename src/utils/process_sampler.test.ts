@@ -233,6 +233,28 @@ describe("collectProcessCensusNow", () => {
     }
   });
 
+  it("returns the periodic census when it is only seconds old", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(0);
+      sample([100], 0, async () => entriesFor([100], 0));
+      await flush();
+      const periodic = sample([100], 1, vi.fn()).census;
+      vi.setSystemTime(5_000);
+      const snapshot = vi.fn(async () => entriesFor([100], 5));
+      const now = await collectProcessCensusNow({
+        roots: { devServers: [{ appId: 1, pid: 100 }], mcpServers: [] },
+        electronPids: [MAIN],
+        mainPid: MAIN,
+        snapshot,
+      });
+      expect(snapshot).not.toHaveBeenCalled();
+      expect(now?.census).toBe(periodic);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("is null when the snapshot fails and none was taken before", async () => {
     await expect(
       collectProcessCensusNow({

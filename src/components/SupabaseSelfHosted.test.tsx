@@ -135,6 +135,18 @@ describe("SupabaseSelfHostedLinkSection", () => {
     });
   });
 
+  it("opens the setup guide in the browser", () => {
+    renderWithQuery(
+      <SupabaseSelfHostedLinkSection appId={7} onLinked={vi.fn()} />,
+    );
+
+    fireEvent.click(screen.getByRole("link", { name: "See the setup guide" }));
+
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith(
+      "https://www.dyad.sh/docs/integrations/supabase-self-hosted",
+    );
+  });
+
   it("warns about plain HTTP before anything is sent", () => {
     renderWithQuery(
       <SupabaseSelfHostedLinkSection appId={7} onLinked={vi.fn()} />,

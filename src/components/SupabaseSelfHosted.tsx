@@ -51,6 +51,9 @@ import {
 
 // Experimental UI: English only, like the other experiment surfaces.
 
+const SELF_HOSTED_GUIDE_URL =
+  "https://www.dyad.sh/docs/integrations/supabase-self-hosted";
+
 const EMAIL_NOTE =
   "Email isn't set up by default on self-hosted Supabase. To use email sign-up, configure SMTP on your instance.";
 
@@ -649,7 +652,20 @@ export function SupabaseSelfHostedLinkSection({
       <p className="text-sm text-muted-foreground">
         Connect this app to a Supabase instance you run yourself. This feature
         supports instances deployed with Docker Compose or Coolify; other
-        instances may not work as intended.
+        instances may not work as intended.{" "}
+        <a
+          href={SELF_HOSTED_GUIDE_URL}
+          onClick={(event) => {
+            event.preventDefault();
+            ipc.system.openExternalUrl(SELF_HOSTED_GUIDE_URL);
+          }}
+          className="cursor-pointer text-blue-600 hover:underline dark:text-blue-400"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          See the setup guide
+        </a>
+        .
       </p>
       {instances.length > 0 && (
         <div className="flex items-end gap-2">

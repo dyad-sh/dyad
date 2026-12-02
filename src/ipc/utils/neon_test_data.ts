@@ -15,7 +15,13 @@ interface TestDatabaseTable {
   extension_owned: boolean;
   can_truncate: boolean;
   can_delete: boolean;
-  /** Oids of the other tables this table's foreign keys reference. */
+  can_select: boolean;
+  /**
+   * Oids of the other tables this table's foreign keys reference. A key on a
+   * partition counts as its partitioned table's, and a key referencing a
+   * partition as referencing its partitioned table: discovery lists only
+   * those, and clearing one clears all of its partitions.
+   */
   referenced_ids: string[];
   /**
    * The subset whose keys change this table's rows when the referenced rows
@@ -92,6 +98,15 @@ async function clearNeonTestData(
   // organization data while preserving the managed auth service itself.
   const sql = neon(databaseUrl, { fetchOptions: { signal } });
   const tables = (await sql.query(`
+    WITH foreign_keys AS (
+      SELECT COALESCE(pg_partition_root(con.conrelid)::oid, con.conrelid)
+               AS table_id,
+             COALESCE(pg_partition_root(con.confrelid)::oid, con.confrelid)
+               AS referenced_id,
+             con.confdeltype
+        FROM pg_constraint con
+       WHERE con.contype = 'f'
+    )
     SELECT c.oid::text AS id, n.nspname AS schema_name, c.relname AS table_name,
            EXISTS (
              SELECT 1 FROM pg_depend d
@@ -102,15 +117,16 @@ async function clearNeonTestData(
              AND has_table_privilege(c.oid, 'TRUNCATE') AS can_truncate,
            has_schema_privilege(n.oid, 'USAGE')
              AND has_table_privilege(c.oid, 'DELETE') AS can_delete,
+           has_schema_privilege(n.oid, 'USAGE')
+             AND has_table_privilege(c.oid, 'SELECT') AS can_select,
            ARRAY(
-             SELECT con.confrelid::text FROM pg_constraint con
-              WHERE con.contype = 'f' AND con.conrelid = c.oid
-                AND con.confrelid <> c.oid
+             SELECT DISTINCT fk.referenced_id::text FROM foreign_keys fk
+              WHERE fk.table_id = c.oid AND fk.referenced_id <> c.oid
            ) AS referenced_ids,
            ARRAY(
-             SELECT con.confrelid::text FROM pg_constraint con
-              WHERE con.contype = 'f' AND con.conrelid = c.oid
-                AND con.confrelid <> c.oid AND con.confdeltype IN ('c', 'n', 'd')
+             SELECT DISTINCT fk.referenced_id::text FROM foreign_keys fk
+              WHERE fk.table_id = c.oid AND fk.referenced_id <> c.oid
+                AND fk.confdeltype IN ('c', 'n', 'd')
            ) AS cascading_ids
       FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -120,7 +136,7 @@ async function clearNeonTestData(
        AND n.nspname <> 'information_schema'
      ORDER BY n.nspname, c.relname
   `)) as TestDatabaseTable[];
-  const { statements, skipped } = planCleanup(tables);
+  const { statements, skipped, verified } = planCleanup(tables);
   if (skipped.length > 0) {
     // Their rows carry over into the next case; say so, so a failure caused
     // by leftover rows can be traced back here.
@@ -134,7 +150,19 @@ async function clearNeonTestData(
     return;
   }
   // One round trip, and SET LOCAL needs a transaction.
-  await sql.transaction(statements.map((statement) => sql.query(statement)));
+  const results = await sql.transaction(
+    statements.map((statement) => sql.query(statement)),
+  );
+  if (verified.length === 0) return;
+  const remaining = (results.at(-1) as { table_index: number }[]).map(
+    ({ table_index }) => verified[table_index],
+  );
+  if (remaining.length > 0) {
+    throw new DyadError(
+      `Can't clear ${remaining.map(qualifiedName).join(", ")} before the next test: rows remain after deleting them. A trigger or rule that runs on DELETE may be keeping them.`,
+      DyadErrorKind.Precondition,
+    );
+  }
 }
 
 function isPreserved({
@@ -158,11 +186,14 @@ function qualifiedName({ schema_name, table_name }: TestDatabaseTable): string {
  * TRUNCATE what the connected role may truncate and DELETE the rest. On a
  * branch with Neon Auth provisioned, the `neon_auth` role owns the auth
  * tables, and the app role may delete their rows but not truncate them.
- * `skipped` lists the non-preserved tables that keep their rows.
+ * `skipped` lists the non-preserved tables that keep their rows. When
+ * `verified` isn't empty, the last statement returns the `table_index` in it
+ * of each of those tables that still has rows.
  */
 function planCleanup(tables: TestDatabaseTable[]): {
   statements: string[];
   skipped: TestDatabaseTable[];
+  verified: TestDatabaseTable[];
 } {
   const byId = new Map(tables.map((table) => [table.id, table]));
   const truncating = new Set(
@@ -206,6 +237,7 @@ function planCleanup(tables: TestDatabaseTable[]): {
   }
 
   const statements: string[] = [];
+  const verified: TestDatabaseTable[] = [];
   if (truncating.size > 0) {
     // Truncate first: app tables often reference Neon Auth's users, whose
     // rows can't be deleted while those references remain. A single statement
@@ -247,6 +279,24 @@ function planCleanup(tables: TestDatabaseTable[]): {
         .reverse()
         .map((id) => `DELETE FROM ${qualifiedName(byId.get(id)!)}`),
     );
+    // A DELETE can succeed and still leave rows: a BEFORE DELETE trigger that
+    // returns NULL (a soft delete) or a DO INSTEAD rule keeps them. Check, so
+    // that cleanup fails instead of the next case running on them. The DELETE
+    // passing with row security off means it doesn't apply to the role here
+    // either; reading the table takes its own privilege.
+    verified.push(
+      ...postorder.map((id) => byId.get(id)!).filter((t) => t.can_select),
+    );
+    if (verified.length > 0) {
+      statements.push(
+        `SELECT table_index FROM (VALUES ${verified
+          .map(
+            (table, index) =>
+              `(${index}, EXISTS (SELECT 1 FROM ${qualifiedName(table)}))`,
+          )
+          .join(", ")}) AS cleared(table_index, has_rows) WHERE has_rows`,
+      );
+    }
   }
-  return { statements, skipped };
+  return { statements, skipped, verified };
 }

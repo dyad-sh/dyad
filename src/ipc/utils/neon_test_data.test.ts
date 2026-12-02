@@ -25,6 +25,7 @@ vi.mock("electron-log", () => ({
 }));
 
 import { createNeonTestDataCleaner } from "./neon_test_data";
+import { DyadErrorKind } from "@/errors/dyad_error";
 
 const target = {
   databaseUrl: "postgres://temporary",
@@ -44,6 +45,7 @@ interface DiscoveredTable {
   extension_owned: boolean;
   can_truncate: boolean;
   can_delete: boolean;
+  can_select: boolean;
   referenced_ids: string[];
   cascading_ids: string[];
 }
@@ -61,6 +63,7 @@ function discovered(
     extension_owned: false,
     can_truncate: true,
     can_delete: true,
+    can_select: true,
     referenced_ids: [],
     cascading_ids: [],
     ...overrides,
@@ -93,11 +96,22 @@ function transactionStatements(): string[] {
   return statements;
 }
 
+/** The statement that ends cleanup by looking for rows left in `tables`. */
+function remainingRowsCheck(...tables: string[]): string {
+  const values = tables
+    .map((table, index) => `(${index}, EXISTS (SELECT 1 FROM ${table}))`)
+    .join(", ");
+  return `SELECT table_index FROM (VALUES ${values}) AS cleared(table_index, has_rows) WHERE has_rows`;
+}
+
 beforeEach(() => {
   // A query that a test doesn't answer stands for its statement, the way the
   // driver's deferred queries reach `transaction`.
   mocks.query.mockReset().mockImplementation((statement: string) => statement);
-  mocks.transaction.mockReset().mockResolvedValue([]);
+  // Every statement returns no rows: no table has rows left.
+  mocks.transaction
+    .mockReset()
+    .mockImplementation(async (queries: unknown[]) => queries.map(() => []));
   mocks.neon
     .mockReset()
     .mockReturnValue({ query: mocks.query, transaction: mocks.transaction });
@@ -281,7 +295,13 @@ describe("clearNeonTestData", () => {
       'TRUNCATE TABLE "public"."tasks" RESTART IDENTITY RESTRICT',
       "SET LOCAL row_security = off",
     ]);
-    const deletes = statements.slice(2);
+    const deletes = statements.slice(2, -1);
+    // Then each table deleted from is checked for rows left behind.
+    expect(statements.at(-1)).toBe(
+      remainingRowsCheck(
+        ...deletes.map((statement) => statement.replace("DELETE FROM ", "")),
+      ),
+    );
     expect([...deletes].sort()).toEqual(
       [
         "account",
@@ -328,6 +348,11 @@ describe("clearNeonTestData", () => {
       'DELETE FROM "vendor"."audit"',
       'DELETE FROM "public"."todos"',
       'DELETE FROM "public"."users"',
+      remainingRowsCheck(
+        '"vendor"."audit"',
+        '"public"."todos"',
+        '"public"."users"',
+      ),
     ]);
   });
 
@@ -364,6 +389,7 @@ describe("clearNeonTestData", () => {
         "SET LOCAL row_security = off",
         'DELETE FROM "public"."todos"',
         'DELETE FROM "public"."users"',
+        remainingRowsCheck('"public"."todos"', '"public"."users"'),
       ]);
       if (warns) {
         expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
@@ -399,6 +425,7 @@ describe("clearNeonTestData", () => {
       "SET LOCAL row_security = off",
       'DELETE FROM "vendor"."audit"',
       'DELETE FROM "public"."orgs"',
+      remainingRowsCheck('"vendor"."audit"', '"public"."orgs"'),
     ]);
     // Its rows carry over into the next case, so the log names it.
     expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
@@ -484,6 +511,88 @@ describe("clearNeonTestData", () => {
     expect(transactionStatements()).toEqual([
       "SET LOCAL row_security = off",
       'DELETE FROM "neon_auth"."user"',
+      remainingRowsCheck('"neon_auth"."user"'),
+    ]);
+  });
+
+  it("attributes foreign keys on or to a partition to its partitioned table", async () => {
+    // Discovery lists only partitioned tables, not their partitions, yet a
+    // partition can carry a key of its own. One cascading from Neon Auth's
+    // users into a migration table's partition must still be refused.
+    mocks.query.mockResolvedValueOnce([
+      discovered("drizzle", "events", {
+        referenced_ids: ["neon_auth.user"],
+        cascading_ids: ["neon_auth.user"],
+      }),
+      neonAuthTable("user"),
+    ]);
+
+    await expect(clearNeonTestData(target.databaseUrl)).rejects.toThrow(
+      `Can't clear "neon_auth"."user" before the next test: deleting its rows would change "drizzle"."events"`,
+    );
+    const discovery = mocks.query.mock.calls[0][0] as string;
+    expect(discovery).toContain("pg_partition_root(con.conrelid)");
+    expect(discovery).toContain("pg_partition_root(con.confrelid)");
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it("fails when rows remain after deleting, as a soft-delete trigger leaves them", async () => {
+    mocks.query.mockResolvedValueOnce([
+      neonAuthTable("session", ["user"]),
+      neonAuthTable("user"),
+    ]);
+    // A BEFORE DELETE trigger returning NULL kept the users.
+    mocks.transaction.mockImplementationOnce(async (queries: unknown[]) => [
+      ...queries.slice(0, -1).map(() => []),
+      [{ table_index: 1 }],
+    ]);
+
+    const clearing = clearNeonTestData(target.databaseUrl);
+
+    await expect(clearing).rejects.toThrow(
+      `Can't clear "neon_auth"."user" before the next test: rows remain after deleting them.`,
+    );
+    await expect(clearing).rejects.toMatchObject({
+      kind: DyadErrorKind.Precondition,
+    });
+    expect(transactionStatements().at(-1)).toBe(
+      remainingRowsCheck('"neon_auth"."session"', '"neon_auth"."user"'),
+    );
+  });
+
+  it("checks only the tables the role can read for rows left after deleting", async () => {
+    mocks.query.mockResolvedValueOnce([
+      discovered("neon_auth", "session", {
+        can_truncate: false,
+        can_select: false,
+        referenced_ids: ["neon_auth.user"],
+        cascading_ids: ["neon_auth.user"],
+      }),
+      neonAuthTable("user"),
+      discovered("vendor", "log", { can_truncate: false, can_select: false }),
+    ]);
+
+    await clearNeonTestData(target.databaseUrl);
+
+    expect(transactionStatements()).toEqual([
+      "SET LOCAL row_security = off",
+      'DELETE FROM "vendor"."log"',
+      'DELETE FROM "neon_auth"."session"',
+      'DELETE FROM "neon_auth"."user"',
+      remainingRowsCheck('"neon_auth"."user"'),
+    ]);
+  });
+
+  it("skips the check when the role can read none of the tables it deleted from", async () => {
+    mocks.query.mockResolvedValueOnce([
+      discovered("vendor", "log", { can_truncate: false, can_select: false }),
+    ]);
+
+    await clearNeonTestData(target.databaseUrl);
+
+    expect(transactionStatements()).toEqual([
+      "SET LOCAL row_security = off",
+      'DELETE FROM "vendor"."log"',
     ]);
   });
 

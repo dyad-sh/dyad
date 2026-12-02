@@ -3,7 +3,7 @@ CREATE TABLE `supabase_self_hosted_instances` (
 	`name` text NOT NULL,
 	`url` text NOT NULL,
 	`studio_url` text,
-	`anon_key_encrypted` text NOT NULL,
+	`anon_key` text NOT NULL,
 	`service_key_encrypted` text NOT NULL,
 	`ssh_host` text,
 	`ssh_port` integer,

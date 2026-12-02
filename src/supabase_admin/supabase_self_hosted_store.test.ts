@@ -129,11 +129,12 @@ function writeAppFunction(name: string, text: string) {
 }
 
 describe("self-hosted instance store", () => {
-  it("stores keys encrypted and never lists them", async () => {
+  it("encrypts the service key, keeps the public anon key as is, and lists neither", async () => {
     const instance = await addInstance();
 
     const row = db.select().from(supabaseSelfHostedInstances).get()!;
     expect(row.serviceKeyEncrypted).toBe("enc:sb_secret_service");
+    expect(row.anonKey).toBe("sb_publishable_anon");
     expect(await listSupabaseSelfHostedInstances()).toEqual([
       {
         id: instance.id,

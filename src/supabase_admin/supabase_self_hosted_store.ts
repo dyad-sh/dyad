@@ -138,7 +138,7 @@ export function getSupabaseSelfHostedInstance(
     name: row.name,
     url: row.url,
     studioUrl: row.studioUrl,
-    anonKey: decryptFromString(row.anonKeyEncrypted),
+    anonKey: row.anonKey,
     serviceKey: decryptFromString(row.serviceKeyEncrypted),
     ssh: hasSsh(row)
       ? {
@@ -222,7 +222,7 @@ export async function insertSupabaseSelfHostedInstance(input: {
       name: input.name,
       url: input.url,
       studioUrl: input.studioUrl,
-      anonKeyEncrypted: encryptToString(input.anonKey),
+      anonKey: input.anonKey,
       serviceKeyEncrypted: encryptToString(input.serviceKey),
       sshHost: input.ssh?.host ?? null,
       sshPort: input.ssh?.port ?? null,

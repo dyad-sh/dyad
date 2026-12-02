@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "8ae61275-0fc3-4719-9dfc-77faa147c104",
+  "id": "e4586b30-4d6e-4939-827e-e998d9b9fc10",
   "prevId": "b63b8a4b-9a65-41d2-a530-f1441992944e",
   "tables": {
     "agent_activities": {
@@ -2594,8 +2594,8 @@
           "notNull": false,
           "autoincrement": false
         },
-        "anon_key_encrypted": {
-          "name": "anon_key_encrypted",
+        "anon_key": {
+          "name": "anon_key",
           "type": "text",
           "primaryKey": false,
           "notNull": true,

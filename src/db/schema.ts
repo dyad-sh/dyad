@@ -160,7 +160,9 @@ export const testUserCleanup = sqliteTable("test_user_cleanup", {
 
 // Self-hosted Supabase instances. An app links to one by storing the instance
 // id in apps.supabaseProjectId; an id found here marks the app as self-hosted.
-// Both keys are encrypted with secret_storage's encryptToString.
+// The anon key is public (apps ship it in their client code), so it is stored
+// as is. The service key and SSH key are encrypted with secret_storage's
+// encryptToString.
 export const supabaseSelfHostedInstances = sqliteTable(
   "supabase_self_hosted_instances",
   {
@@ -168,7 +170,7 @@ export const supabaseSelfHostedInstances = sqliteTable(
     name: text("name").notNull(),
     url: text("url").notNull(),
     studioUrl: text("studio_url"),
-    anonKeyEncrypted: text("anon_key_encrypted").notNull(),
+    anonKey: text("anon_key").notNull(),
     serviceKeyEncrypted: text("service_key_encrypted").notNull(),
     // SSH access for deploying edge functions. All null when the instance
     // was added without it; then functions are saved but not deployed.

@@ -19,6 +19,8 @@ export interface PendingSupabaseFunctionUpdate {
 const pendingUpdates = new Map<string, Map<string, number>>();
 /** projectId -> functionName -> latest time a worker may still be running. */
 const deletedWorkers = new Map<string, Map<string, number>>();
+/** projectId -> the worker lifetime its router reported on the latest deploy. */
+const reportedLifetimes = new Map<string, number>();
 
 function entriesFor(
   store: Map<string, Map<string, number>>,
@@ -54,14 +56,17 @@ export function recordSupabaseSelfHostedFunctionDeploy({
   functionName,
   replacedExisting,
   workerLifetimeMs,
+  workerLifetimeRead = false,
   nowMs = Date.now(),
 }: {
   projectId: string;
   functionName: string;
   replacedExisting: boolean;
   workerLifetimeMs: number;
+  workerLifetimeRead?: boolean;
   nowMs?: number;
 }): void {
+  if (workerLifetimeRead) reportedLifetimes.set(projectId, workerLifetimeMs);
   const deletedUntil = deletedWorkers.get(projectId)?.get(functionName);
   removeEntry(deletedWorkers, projectId, functionName);
   const liveByMs = replacedExisting
@@ -125,6 +130,16 @@ export function listPendingSupabaseSelfHostedFunctionUpdates(
   );
 }
 
+/**
+ * The worker lifetime the project's router reported on its latest deploy, or
+ * null when Dyad hasn't read one this session.
+ */
+export function getSupabaseSelfHostedWorkerLifetimeMs(
+  projectId: string,
+): number | null {
+  return reportedLifetimes.get(projectId) ?? null;
+}
+
 /** How many projects have anything tracked. For tests. */
 export function countTrackedSupabaseSelfHostedProjects(): number {
   return new Set([...pendingUpdates.keys(), ...deletedWorkers.keys()]).size;
@@ -134,4 +149,5 @@ export function countTrackedSupabaseSelfHostedProjects(): number {
 export function resetSupabaseSelfHostedFunctionUpdates(): void {
   pendingUpdates.clear();
   deletedWorkers.clear();
+  reportedLifetimes.clear();
 }

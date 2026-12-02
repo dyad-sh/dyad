@@ -39,11 +39,24 @@ await supabase.auth.signUp({ email, password, options: { emailRedirectTo: callba
 await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: callbackUrl } });
 await supabase.auth.resetPasswordForEmail(email, { redirectTo: resetUrl });`;
 
+/** Rounded up, so the agent never promises an update sooner than it is live. */
+function describeWorkerLifetime(ms: number | null): string {
+  if (ms === null) return "a few minutes";
+  if (ms < 60_000) return `up to ${Math.ceil(ms / 1000)} seconds`;
+  const minutes = Math.ceil(ms / 60_000);
+  return `up to ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+}
+
 /** What the Supabase instructions need to know about a self-hosted instance. */
 export interface SupabaseSelfHostedPromptOptions {
   url: string;
   /** Whether Dyad deploys edge functions, which needs SSH access. */
   functionsDeployed: boolean;
+  /**
+   * How long a worker can keep running a function's previous code, as the
+   * instance reported on a deploy; null until Dyad has read it.
+   */
+  workerLifetimeMs: number | null;
   /**
    * Updated functions that may still run their previous code. Names only, so
    * the prompt stays the same from turn to turn while they are pending.
@@ -73,7 +86,8 @@ function supabasePromptPassages(
         "https://SUPABASE_PROJECT_ID.supabase.co/functions/v1/EDGE_FUNCTION_NAME",
     };
   }
-  const { url, functionsDeployed, pendingFunctions } = selfHosted;
+  const { url, functionsDeployed, workerLifetimeMs, pendingFunctions } =
+    selfHosted;
   const pending =
     pendingFunctions.length > 0
       ? `\n- These functions were just updated and may still answer with their previous code: ${pendingFunctions.join(", ")}. A result from calling one may not reflect the latest code yet. Don't change working code because of such a result.`
@@ -82,7 +96,7 @@ function supabasePromptPassages(
     intro: `\nThis app uses a self-hosted Supabase instance at ${url}, not Supabase Cloud.\n`,
     authRedirects: `Dyad doesn't add callback URLs to a self-hosted instance's allowlist. Preview and deployment callback URLs must be allowed in the instance's ADDITIONAL_REDIRECT_URLS setting (GOTRUE_URI_ALLOW_LIST on its auth service).`,
     deploys: functionsDeployed
-      ? `- Edge Functions are deployed automatically after edits. After an update, the function's previous version can keep answering for up to a minute after its last request, or a few minutes under steady traffic, so a test right after an update may still show the old behavior.${pending}
+      ? `- Edge Functions are deployed automatically after edits. After an update, the function's previous version can keep answering for ${describeWorkerLifetime(workerLifetimeMs)}, so a test right after an update may still show the old behavior.${pending}
 - Do NOT tell the user to manually deploy the edge function. It's unhelpful and not needed.`
       : `- Edge Functions are NOT deployed to this instance because it was added without SSH access. Their code is saved but does not run. Prefer database features such as RLS policies and Postgres functions.`,
     newSecrets: `  - Secrets can't be set from Dyad or Supabase Studio on this instance

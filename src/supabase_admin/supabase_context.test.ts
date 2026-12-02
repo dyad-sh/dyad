@@ -372,13 +372,14 @@ describe("getSupabaseSelfHostedPromptOptions", () => {
           functionName,
           replacedExisting: true,
           workerLifetimeMs: 60_000,
+          workerLifetimeRead: true,
           nowMs: now + offset,
         });
       }
 
-      expect(
-        getSupabaseSelfHostedPromptOptions("instance-1")?.pendingFunctions,
-      ).toEqual(["charge", "send-email"]);
+      const options = getSupabaseSelfHostedPromptOptions("instance-1");
+      expect(options?.pendingFunctions).toEqual(["charge", "send-email"]);
+      expect(options?.workerLifetimeMs).toBe(60_000);
     } finally {
       vi.mocked(getSupabaseSelfHostedInstanceSummary).mockReset();
       resetSupabaseSelfHostedFunctionUpdates();

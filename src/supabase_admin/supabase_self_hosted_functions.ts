@@ -336,22 +336,23 @@ export function deployCommand(
  * which upstream writes as `400_000` and Coolify as `1 * 60 * 1000`.
  */
 export function parseWorkerLifetimeMs(line: string): number {
+  return readWorkerLifetimeMs(line) ?? DEFAULT_WORKER_LIFETIME_MS;
+}
+
+/** The lifetime the router's line sets, or null when Dyad can't read it. */
+function readWorkerLifetimeMs(line: string): number | null {
   const expression = /workerTimeoutMs\s*=\s*([\d_*\s]+)/.exec(line)?.[1];
-  if (!expression) return DEFAULT_WORKER_LIFETIME_MS;
+  if (!expression) return null;
   const factors = expression
     .split("*")
     .map((factor) => factor.replace(/[_\s]/g, ""));
-  if (factors.some((factor) => !/^\d+$/.test(factor))) {
-    return DEFAULT_WORKER_LIFETIME_MS;
-  }
+  if (factors.some((factor) => !/^\d+$/.test(factor))) return null;
   const value = factors.reduce(
     (product, factor) => product * Number(factor),
     1,
   );
   // Anything outside a second to an hour is not a lifetime Dyad understands.
-  return value >= 1_000 && value <= MAX_WORKER_LIFETIME_MS
-    ? value
-    : DEFAULT_WORKER_LIFETIME_MS;
+  return value >= 1_000 && value <= MAX_WORKER_LIFETIME_MS ? value : null;
 }
 
 export interface SupabaseSelfHostedDeployResult {
@@ -359,21 +360,27 @@ export interface SupabaseSelfHostedDeployResult {
   replacedExisting: boolean;
   /** The longest a worker started before this deploy keeps serving. */
   workerLifetimeMs: number;
+  /** Whether that lifetime was read from the server rather than assumed. */
+  workerLifetimeRead: boolean;
 }
 
 function parseDeployOutput(output: string): SupabaseSelfHostedDeployResult {
   let replacedExisting = true;
-  let workerLifetimeMs = DEFAULT_WORKER_LIFETIME_MS;
+  let readLifetimeMs: number | null = null;
   for (const line of output.split("\n")) {
     if (line.startsWith(EXISTED_MARKER)) {
       replacedExisting = line.slice(EXISTED_MARKER.length).trim() !== "0";
     } else if (line.startsWith(WORKER_LIFETIME_MARKER)) {
-      workerLifetimeMs = parseWorkerLifetimeMs(
+      readLifetimeMs = readWorkerLifetimeMs(
         line.slice(WORKER_LIFETIME_MARKER.length),
       );
     }
   }
-  return { replacedExisting, workerLifetimeMs };
+  return {
+    replacedExisting,
+    workerLifetimeMs: readLifetimeMs ?? DEFAULT_WORKER_LIFETIME_MS,
+    workerLifetimeRead: readLifetimeMs !== null,
+  };
 }
 
 export async function deploySupabaseSelfHostedFunction({

@@ -11,7 +11,10 @@ import {
   getSupabaseProjectUrl,
   getSupabaseSelfHostedInstanceSummary,
 } from "./supabase_self_hosted_store";
-import { listPendingSupabaseSelfHostedFunctionUpdates } from "./supabase_self_hosted_function_updates";
+import {
+  getSupabaseSelfHostedWorkerLifetimeMs,
+  listPendingSupabaseSelfHostedFunctionUpdates,
+} from "./supabase_self_hosted_function_updates";
 import type { SupabaseSelfHostedPromptOptions } from "@/prompts/supabase_prompt";
 import {
   SUPABASE_SCHEMA_QUERY,
@@ -156,6 +159,7 @@ export function getSupabaseSelfHostedPromptOptions(
   return {
     url: instance.url,
     functionsDeployed: instance.ssh !== null,
+    workerLifetimeMs: getSupabaseSelfHostedWorkerLifetimeMs(projectId),
     pendingFunctions: listPendingSupabaseSelfHostedFunctionUpdates(projectId)
       .map(({ functionName }) => functionName)
       // By name, so redeploying a pending function doesn't reorder them.

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  getSupabaseSelfHostedWorkerLifetimeMs,
   countTrackedSupabaseSelfHostedProjects,
   listPendingSupabaseSelfHostedFunctionUpdates,
   recordSupabaseSelfHostedFunctionDelete,
@@ -26,6 +27,32 @@ function deploy(
     nowMs,
   });
 }
+
+describe("reported worker lifetime", () => {
+  it("keeps the lifetime read on a deploy, and ignores an assumed one", () => {
+    expect(getSupabaseSelfHostedWorkerLifetimeMs("instance-1")).toBeNull();
+
+    recordSupabaseSelfHostedFunctionDeploy({
+      projectId: "instance-1",
+      functionName: "hello",
+      replacedExisting: true,
+      workerLifetimeMs: 400_000,
+      workerLifetimeRead: true,
+      nowMs: T0,
+    });
+    recordSupabaseSelfHostedFunctionDeploy({
+      projectId: "instance-1",
+      functionName: "hello",
+      replacedExisting: true,
+      workerLifetimeMs: 60_000,
+      workerLifetimeRead: false,
+      nowMs: T0,
+    });
+
+    expect(getSupabaseSelfHostedWorkerLifetimeMs("instance-1")).toBe(400_000);
+    expect(getSupabaseSelfHostedWorkerLifetimeMs("instance-2")).toBeNull();
+  });
+});
 
 describe("pending self-hosted function updates", () => {
   it("is live by the deploy time plus the worker lifetime", () => {

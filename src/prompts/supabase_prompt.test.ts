@@ -72,10 +72,12 @@ describe("self-hosted Supabase prompt", () => {
   const selfHosted = (
     functionsDeployed: boolean,
     pendingFunctions: string[] = [],
+    workerLifetimeMs: number | null = null,
   ) =>
     getSupabaseAvailableSystemPrompt("// client", {
       url,
       functionsDeployed,
+      workerLifetimeMs,
       pendingFunctions,
     });
 
@@ -122,6 +124,19 @@ describe("self-hosted Supabase prompt", () => {
       "- Edge Functions are NOT deployed to this instance",
     );
     expect(withoutSsh).not.toContain("deployed automatically");
+  });
+
+  it("says how long an update can take to go live, rounded up", () => {
+    const delay = (workerLifetimeMs: number | null) =>
+      /previous version can keep answering for ([^,]+),/.exec(
+        selfHosted(true, [], workerLifetimeMs),
+      )?.[1];
+
+    expect(delay(400_000)).toBe("up to 7 minutes");
+    expect(delay(60_000)).toBe("up to 1 minute");
+    expect(delay(61_000)).toBe("up to 2 minutes");
+    expect(delay(30_500)).toBe("up to 31 seconds");
+    expect(delay(null)).toBe("a few minutes");
   });
 
   it("names functions whose update may not be live yet", () => {

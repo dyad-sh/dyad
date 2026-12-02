@@ -382,6 +382,20 @@ describe("deploying over SSH", () => {
     ssh = await startFakeEdgeRuntimeSsh();
   });
 
+  it("assumes the default lifetime, and says so, when the router doesn't set one", async () => {
+    await expect(
+      deploySupabaseSelfHostedFunction({
+        instance: instanceFor(ssh!),
+        functionName: "hello",
+        files: [{ relativePath: "hello/index.ts", content: encode("v1") }],
+      }),
+    ).resolves.toEqual({
+      replacedExisting: false,
+      workerLifetimeMs: DEFAULT_WORKER_LIFETIME_MS,
+      workerLifetimeRead: false,
+    });
+  });
+
   it("deploys the function with its shared files and reports what it replaced", async () => {
     const container = ssh!.containers[0].name;
     ssh!.files.set(
@@ -401,10 +415,12 @@ describe("deploying over SSH", () => {
     await expect(deployHello("v1")).resolves.toEqual({
       replacedExisting: false,
       workerLifetimeMs: 60_000,
+      workerLifetimeRead: true,
     });
     await expect(deployHello("v2")).resolves.toEqual({
       replacedExisting: true,
       workerLifetimeMs: 60_000,
+      workerLifetimeRead: true,
     });
     expect(currentFunctionFiles(ssh!, container, "hello")).toEqual(
       new Map([

@@ -54,6 +54,13 @@ import {
 const SELF_HOSTED_GUIDE_URL =
   "https://www.dyad.sh/docs/integrations/supabase-self-hosted";
 
+/** Opens a link in the browser, showing an error if the system can't. */
+function openInBrowser(url: string) {
+  void ipc.system
+    .openExternalUrl(url)
+    .catch((error: unknown) => toast.error(getErrorMessage(error)));
+}
+
 const EMAIL_NOTE =
   "Email isn't set up by default on self-hosted Supabase. To use email sign-up, configure SMTP on your instance.";
 
@@ -257,7 +264,7 @@ export function SupabaseSelfHostedConnectedCard({
               variant="outline"
               size="sm"
               className="gap-2"
-              onClick={() => ipc.system.openExternalUrl(instance.studioUrl!)}
+              onClick={() => openInBrowser(instance.studioUrl!)}
             >
               Studio
               <ExternalLink className="h-4 w-4" />
@@ -657,7 +664,7 @@ export function SupabaseSelfHostedLinkSection({
           href={SELF_HOSTED_GUIDE_URL}
           onClick={(event) => {
             event.preventDefault();
-            ipc.system.openExternalUrl(SELF_HOSTED_GUIDE_URL);
+            openInBrowser(SELF_HOSTED_GUIDE_URL);
           }}
           className="cursor-pointer text-blue-600 hover:underline dark:text-blue-400"
           target="_blank"

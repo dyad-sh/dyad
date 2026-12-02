@@ -147,6 +147,19 @@ describe("SupabaseSelfHostedLinkSection", () => {
     );
   });
 
+  it("says so when the system can't open the setup guide", async () => {
+    mocks.openExternalUrl.mockRejectedValueOnce(new Error("No browser found"));
+    renderWithQuery(
+      <SupabaseSelfHostedLinkSection appId={7} onLinked={vi.fn()} />,
+    );
+
+    fireEvent.click(screen.getByRole("link", { name: "See the setup guide" }));
+
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith("No browser found"),
+    );
+  });
+
   it("warns about plain HTTP before anything is sent", () => {
     renderWithQuery(
       <SupabaseSelfHostedLinkSection appId={7} onLinked={vi.fn()} />,

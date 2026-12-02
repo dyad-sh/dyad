@@ -5,6 +5,10 @@ import { createTestOnlyLoggedHandler } from "./safe_handle";
 import { createTypedHandler } from "./base";
 import type { IpcContract } from "../contracts/core";
 import { handleNeonOAuthReturn } from "../../neon_admin/neon_return_handler";
+import {
+  NEON_PROJECT_ACCESS_DENIED_MESSAGE,
+  NEON_PROJECT_NOT_FOUND_MESSAGE,
+} from "@/shared/neon_auth";
 import { runOAuthReturnExchange } from "./connection_flow_handlers";
 import {
   getCachedEmailPasswordConfig,
@@ -19,6 +23,7 @@ import { apps } from "../../db/schema";
 import { and, eq } from "drizzle-orm";
 import { EndpointType } from "@neondatabase/api-client";
 import { retryOnLocked } from "../utils/retryOnLocked";
+import { reportingNeonBranchCreate } from "../utils/neon_branch_telemetry";
 import {
   createRootBranch,
   getDevelopmentBranchStatus,
@@ -35,6 +40,7 @@ import {
   prepareSchemaOnlyBranchForNeonAuth,
 } from "../utils/neon_branch_data";
 import { DyadError, DyadErrorKind, isDyadError } from "@/errors/dyad_error";
+import { isNeonAuthError } from "@/neon_admin/neon_errors";
 import { canUseUnsafeNeonBranch } from "@/shared/neon_branch_protection";
 import { readSettings } from "@/main/settings";
 import {
@@ -334,16 +340,20 @@ export function registerNeonHandlers() {
         }
 
         // Create preview branch as a child of development
-        const previewBranchResponse = await retryOnLocked(
+        const previewBranchResponse = await reportingNeonBranchCreate(
+          "preview",
           () =>
-            neonClient.createProjectBranch(project.id, {
-              endpoints: [{ type: EndpointType.ReadWrite }],
-              branch: {
-                name: "preview",
-                parent_id: developmentBranch.id,
-              },
-            }),
-          `Create preview branch for project ${project.id}`,
+            retryOnLocked(
+              () =>
+                neonClient.createProjectBranch(project.id, {
+                  endpoints: [{ type: EndpointType.ReadWrite }],
+                  branch: {
+                    name: "preview",
+                    parent_id: developmentBranch.id,
+                  },
+                }),
+              `Create preview branch for project ${project.id}`,
+            ),
         );
 
         if (
@@ -586,8 +596,33 @@ export function registerNeonHandlers() {
         branches,
       };
     } catch (error) {
-      logger.error(`Failed to get Neon project info for app ${appId}:`, error);
-      throw error;
+      // Log only the message: the raw SDK error carries the request config,
+      // including the Authorization header with the user's access token.
+      const errorMessage = getNeonErrorMessage(error);
+      logger.error(
+        `Failed to get Neon project info for app ${appId}: ${errorMessage}`,
+      );
+      // Includes the reconnect error the Neon client raises for a 401.
+      if (isDyadError(error)) throw error;
+      const status = (error as { response?: { status?: number } })?.response
+        ?.status;
+      if (status === 403) {
+        throw new DyadError(
+          NEON_PROJECT_ACCESS_DENIED_MESSAGE,
+          DyadErrorKind.Auth,
+        );
+      }
+      if (status === 404) {
+        // Deleted projects and projects hidden from this account look alike.
+        throw new DyadError(
+          NEON_PROJECT_NOT_FOUND_MESSAGE,
+          DyadErrorKind.NotFound,
+        );
+      }
+      throw new DyadError(
+        `Failed to get Neon project info: ${errorMessage}`,
+        isNeonAuthError(error) ? DyadErrorKind.Auth : DyadErrorKind.External,
+      );
     }
   });
 
@@ -623,6 +658,7 @@ export function registerNeonHandlers() {
         })),
       };
     } catch (error: any) {
+      if (error instanceof DyadError) throw error;
       const errorMessage = getNeonErrorMessage(error);
       logger.error(`Failed to list Neon projects: ${errorMessage}`);
       throw new DyadError(
@@ -1292,10 +1328,12 @@ export function registerNeonHandlers() {
         success: true,
         // An interrupted attempt may be finished without a new backup.
         backupPath: result.backupSaved ? backupFilePath : undefined,
-        warning:
+        warning: combineWarnings(
           result.notCopied.length > 0
             ? `Migrated the development database, but these Neon Auth settings could not be copied to the new branch: ${result.notCopied.join(", ")}. Set them up again in the Neon console.`
             : undefined,
+          ...result.warnings,
+        ),
       };
     },
   );

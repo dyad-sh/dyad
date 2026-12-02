@@ -126,7 +126,7 @@ vi.mock("../shared/remote_language_model_catalog", () => ({
       case "dyad/auto/openrouter":
         return {
           providerId: "openrouter",
-          apiName: "nvidia/nemotron-3-super-120b-a12b:free",
+          apiName: "nvidia/nemotron-3.5-super-vl:free",
         };
       case "dyad/auto/balanced":
         return {
@@ -138,6 +138,10 @@ vi.mock("../shared/remote_language_model_catalog", () => ({
         return null;
     }
   }),
+  getFreeOpenRouterModelNames: vi.fn(async () => [
+    "vendor/catalog-free-model:free",
+    "openrouter/free",
+  ]),
 }));
 
 describe("getModelClient", () => {
@@ -897,7 +901,39 @@ describe("getModelClient", () => {
     ).settings.models;
 
     expect(fallbackModels.map((model) => model.modelId)).toEqual([
-      "nvidia/nemotron-3-super-120b-a12b:free",
+      "nvidia/nemotron-3.5-super-vl:free",
+      "openrouter/free",
+    ]);
+    expect(modelClient.builtinProviderId).toBe("openrouter");
+    expect(isEngineEnabled).toBeFalsy();
+  });
+
+  test("tries the catalog's free OpenRouter models in order outside Dyad Pro", async () => {
+    const { modelClient, isEngineEnabled } = await getModelClient(
+      {
+        provider: "auto",
+        name: "free",
+      },
+      {
+        enableDyadPro: false,
+        providerSettings: {
+          openrouter: {
+            apiKey: {
+              value: "openrouter-key",
+            },
+          },
+        },
+      } as unknown as UserSettings,
+    );
+
+    const fallbackModels = (
+      modelClient.model as unknown as {
+        settings: { models: Array<{ modelId: string }> };
+      }
+    ).settings.models;
+
+    expect(fallbackModels.map((model) => model.modelId)).toEqual([
+      "vendor/catalog-free-model:free",
       "openrouter/free",
     ]);
     expect(modelClient.builtinProviderId).toBe("openrouter");

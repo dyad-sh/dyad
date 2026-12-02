@@ -35,6 +35,8 @@ export function getSharedSettingsDiagnostics(settings: UserSettings) {
     enableGitlabPublishing: settings.enableGitlabPublishing ?? null,
     enableTestRunInPreview: settings.enableTestRunInPreview ?? null,
     disableSandboxedE2eTests: settings.disableSandboxedE2eTests ?? null,
+    enableParallelTestRuns: settings.enableParallelTestRuns ?? null,
+    maxConcurrentTestRuns: settings.maxConcurrentTestRuns ?? null,
     enableAppPreviewDomains: settings.enableAppPreviewDomains ?? null,
     enablePreviewCookieIsolation: settings.enablePreviewCookieIsolation ?? null,
     proModelUsage: settings.proModelUsage ?? null,
@@ -45,6 +47,8 @@ export function getSharedSettingsDiagnostics(settings: UserSettings) {
       settings.disablePreviewNodeAutoInstall ?? null,
     previewIdleTimeoutPolicy: settings.previewIdleTimeoutPolicy ?? null,
     maxToolCallSteps: settings.maxToolCallSteps ?? null,
+    autoFetchSupabaseEdgeFunctionLogs:
+      settings.autoFetchSupabaseEdgeFunctionLogs ?? null,
     // Whether a credential is stored, never the credential or its account.
     githubConnected: !!settings.githubAccessToken?.value,
     gitlabConnected: !!settings.gitlab?.accessToken?.value,

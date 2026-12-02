@@ -27,6 +27,7 @@ export const SETTING_IDS = {
   appBlueprint: "setting-app-blueprint",
   testingForNewApps: "setting-testing-for-new-apps",
   sandboxedE2eTests: "setting-sandboxed-e2e-tests",
+  parallelTestRuns: "setting-parallel-test-runs",
   chatEventNotification: "setting-chat-event-notification",
   suggestedPrompts: "setting-suggested-prompts",
   maxToolCallSteps: "setting-max-tool-call-steps",
@@ -37,6 +38,8 @@ export const SETTING_IDS = {
   vercel: "setting-vercel",
   cloudflare: "setting-cloudflare",
   supabase: "setting-supabase",
+  autoFetchSupabaseEdgeFunctionLogs:
+    "setting-auto-fetch-supabase-edge-function-logs",
   neon: "setting-neon",
   enableCloudSandbox: "setting-enable-cloud-sandbox",
   autoApproveNonSchemaSql: "setting-auto-approve-non-schema-sql",
@@ -76,6 +79,23 @@ type SearchableSettingItem = {
 };
 
 export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
+  {
+    id: SETTING_IDS.parallelTestRuns,
+    label: "Parallel E2E test runs",
+    description:
+      "Choose the maximum number of E2E test runs that can run at the same time",
+    keywords: [
+      "tests",
+      "e2e",
+      "parallel",
+      "concurrent",
+      "concurrency",
+      "limit",
+      "simultaneous",
+    ],
+    sectionId: SECTION_IDS.workflow,
+    sectionLabel: "Workflow",
+  },
   {
     id: SETTING_IDS.showSystemResourceUsage,
     label: "System resource usage",
@@ -397,6 +417,26 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
       "backend",
       "connect",
       "postgres",
+    ],
+    sectionId: SECTION_IDS.integrations,
+    sectionLabel: "Integrations",
+  },
+  {
+    id: SETTING_IDS.autoFetchSupabaseEdgeFunctionLogs,
+    label: "Automatically fetch Supabase Edge Function logs",
+    description:
+      "Poll Supabase Edge Function logs while the app's Preview tab is visible. Polling uses a lot of Supabase log quota. When off, the agent can still fetch logs on demand",
+    keywords: [
+      "supabase",
+      "edge function",
+      "functions",
+      "logs",
+      "polling",
+      "poll",
+      "background",
+      "console",
+      "quota",
+      "usage",
     ],
     sectionId: SECTION_IDS.integrations,
     sectionLabel: "Integrations",

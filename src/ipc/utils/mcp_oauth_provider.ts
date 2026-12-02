@@ -1,16 +1,27 @@
 import { shell } from "electron";
 import log from "electron-log";
-import { eq } from "drizzle-orm";
+import { z } from "zod";
+import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import type {
   OAuthClientInformation,
   OAuthClientMetadata,
   OAuthClientProvider,
   OAuthTokens,
 } from "@ai-sdk/mcp";
-import { db } from "../../db";
-import { mcpServers } from "../../db/schema";
 import { DEFAULT_OAUTH_CALLBACK_PORT } from "../types/mcp";
-import { encryptToString, decryptFromString } from "./secret_storage";
+import {
+  mcpConnectionKey,
+  type McpConnectionRef,
+} from "@/shared/mcp_connection_ref";
+import {
+  readMcpConnectionOAuthState,
+  writeMcpConnectionOAuthColumns,
+} from "./mcp_connection_store";
+import {
+  encryptToString,
+  decryptFromString,
+  PLAINTEXT_PREFIX,
+} from "./secret_storage";
 
 export { encryptToString, decryptFromString } from "./secret_storage";
 
@@ -21,6 +32,48 @@ const logger = log.scope("mcp_oauth_provider");
 interface StoredOAuthState {
   tokens?: OAuthTokens;
   clientInformation?: OAuthClientInformation;
+}
+
+// Validate the structures we use before any read-modify-write. Passthrough
+// preserves SDK metadata (expiry, scopes, registration endpoints, etc.).
+const StoredOAuthStateSchema = z
+  .object({
+    tokens: z
+      .object({
+        access_token: z.string().min(1),
+        token_type: z.string().default("Bearer"),
+        refresh_token: z.string().optional(),
+        id_token: z.string().optional(),
+        expires_in: z.number().optional(),
+        scope: z.string().optional(),
+        authorization_server: z.string().optional(),
+        token_endpoint: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
+    clientInformation: z
+      .object({
+        client_id: z.string().min(1),
+        client_secret: z.string().optional(),
+        client_id_issued_at: z.number().optional(),
+        client_secret_expires_at: z.number().optional(),
+        authorization_server: z.string().optional(),
+        token_endpoint: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+
+function parseStoredState(raw: string): StoredOAuthState {
+  try {
+    return StoredOAuthStateSchema.parse(JSON.parse(decryptFromString(raw)));
+  } catch {
+    throw new DyadError(
+      "Saved MCP OAuth credentials could not be opened. Unlock or restore your OS keyring and retry, or disconnect OAuth to replace them.",
+      DyadErrorKind.Precondition,
+    );
+  }
 }
 
 // PKCE code verifiers live on the provider instance so a superseded
@@ -45,56 +98,70 @@ function formUrlEncode(s: string): string {
 // registered client ID with no tokens yet. Drives the
 // "OAuth: connected" badge.
 export function oauthStateHasTokens(stored: string | null): boolean {
-  if (!stored) return false;
-  const json = decryptFromString(stored);
-  if (!json) return false;
+  return getOAuthStateStatus(stored).oauthConnected;
+}
+
+/** Expose recovery actions without sending stored credentials to the renderer. */
+export function getOAuthStateStatus(stored: string | null): {
+  oauthConnected: boolean;
+  oauthUnreadable: boolean;
+} {
+  if (!stored) return { oauthConnected: false, oauthUnreadable: false };
   try {
-    const parsed = JSON.parse(json) as StoredOAuthState;
-    return Boolean(parsed.tokens?.access_token);
+    const parsed = parseStoredState(stored);
+    return {
+      oauthConnected: Boolean(parsed.tokens?.access_token),
+      oauthUnreadable: false,
+    };
   } catch {
-    return false;
+    return { oauthConnected: false, oauthUnreadable: true };
   }
 }
 
-async function readState(serverId: number): Promise<StoredOAuthState> {
-  const rows = await db
-    .select({ oauthState: mcpServers.oauthState })
-    .from(mcpServers)
-    .where(eq(mcpServers.id, serverId));
-  const raw = rows[0]?.oauthState;
+async function readState(
+  connection: McpConnectionRef,
+): Promise<StoredOAuthState> {
+  const raw = await readMcpConnectionOAuthState(connection);
   if (!raw) return {};
-  const json = decryptFromString(raw);
-  if (!json) return {};
-  try {
-    return JSON.parse(json) as StoredOAuthState;
-  } catch {
-    return {};
-  }
+  return parseStoredState(raw);
 }
 
 async function writeState(
-  serverId: number,
+  connection: McpConnectionRef,
   state: StoredOAuthState,
 ): Promise<void> {
   // No tokens and no client info: store NULL instead of an encrypted
   // empty object, so the column clearly means "nothing stored".
   const isEmpty = !state.tokens && !state.clientInformation;
   const blob = isEmpty ? null : encryptToString(JSON.stringify(state));
-  await db
-    .update(mcpServers)
-    .set({ oauthState: blob })
-    .where(eq(mcpServers.id, serverId));
+  // Inspect the actual output, not an availability precheck: the keyring can
+  // disappear between two calls. Never replace encrypted state with plaintext.
+  if (blob?.startsWith(PLAINTEXT_PREFIX)) {
+    const current = await readMcpConnectionOAuthState(connection);
+    if (
+      current &&
+      /^v\d\d$/.test(
+        Buffer.from(current, "base64").subarray(0, 3).toString("ascii"),
+      )
+    ) {
+      throw new DyadError(
+        "Secure storage is unavailable. Unlock your OS keyring before updating saved MCP OAuth credentials.",
+        DyadErrorKind.Precondition,
+      );
+    }
+  }
+  await writeMcpConnectionOAuthColumns(connection, { oauthState: blob });
 }
 
-// Per-server queue so concurrent read-modify-write callers on the same
-// `oauth_state` row don't trample each other's writes. Single-process
+// Per-configuration queue so concurrent read-modify-write callers on the
+// same `oauth_state` row don't trample each other's writes. Single-process
 // Electron app means an in-memory chain is enough; SQLite doesn't give
-// us row-level locking.
-const stateLocks = new Map<number, Promise<unknown>>();
-const writeAuthorityGenerations = new Map<number, number>();
+// us row-level locking. Both maps are keyed by mcpConnectionKey.
+const stateLocks = new Map<string, Promise<unknown>>();
+const writeAuthorityGenerations = new Map<string, number>();
 
 export interface McpOAuthWriteAuthority {
-  serverId: number;
+  connectionKey: string;
   generation: number;
 }
 
@@ -104,32 +171,35 @@ export interface McpOAuthWriteAuthority {
  * work from a cancelled flow cannot commit after a row mutation.
  */
 export function issueMcpOAuthWriteAuthority(
-  serverId: number,
+  connection: McpConnectionRef,
 ): McpOAuthWriteAuthority {
-  const generation = (writeAuthorityGenerations.get(serverId) ?? 0) + 1;
-  writeAuthorityGenerations.set(serverId, generation);
-  return { serverId, generation };
+  const connectionKey = mcpConnectionKey(connection);
+  const generation = (writeAuthorityGenerations.get(connectionKey) ?? 0) + 1;
+  writeAuthorityGenerations.set(connectionKey, generation);
+  return { connectionKey, generation };
 }
 
 /** Captures the current epoch without replacing another provider's authority. */
 export function captureMcpOAuthWriteAuthority(
-  serverId: number,
+  connection: McpConnectionRef,
 ): McpOAuthWriteAuthority {
+  const connectionKey = mcpConnectionKey(connection);
   return {
-    serverId,
-    generation: writeAuthorityGenerations.get(serverId) ?? 0,
+    connectionKey,
+    generation: writeAuthorityGenerations.get(connectionKey) ?? 0,
   };
 }
 
 async function withStateLock<T>(
-  serverId: number,
+  connection: McpConnectionRef,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const prev = stateLocks.get(serverId) ?? Promise.resolve();
+  const connectionKey = mcpConnectionKey(connection);
+  const prev = stateLocks.get(connectionKey) ?? Promise.resolve();
   // Catch so a rejected previous task doesn't block the queue.
   const next = prev.catch(() => undefined).then(fn);
   stateLocks.set(
-    serverId,
+    connectionKey,
     next.catch(() => undefined),
   );
   return next;
@@ -137,11 +207,11 @@ async function withStateLock<T>(
 
 /** The client the stored state will hand back, shadowing the row's columns. */
 export async function readStoredOAuthClient(
-  serverId: number,
+  connection: McpConnectionRef,
 ): Promise<OAuthClientInformation | undefined> {
   return withStateLock(
-    serverId,
-    async () => (await readState(serverId)).clientInformation,
+    connection,
+    async () => (await readState(connection)).clientInformation,
   );
 }
 
@@ -154,28 +224,28 @@ export async function readStoredOAuthClient(
  * knows it even when the state holds no client to compare against.
  */
 export async function applyOAuthClientChange(
-  serverId: number,
+  connection: McpConnectionRef,
   client: {
     clientId: string;
     clientSecret: string | null;
     clientIdChanged: boolean;
   },
 ): Promise<void> {
-  await withStateLock(serverId, async () => {
-    const state = await readState(serverId);
+  await withStateLock(connection, async () => {
+    const state = await readState(connection);
     const replacesClient =
       client.clientIdChanged ||
       (state.clientInformation !== undefined &&
         state.clientInformation.client_id !== client.clientId);
     if (replacesClient) {
       if (state.tokens || state.clientInformation) {
-        await writeState(serverId, {});
+        await writeState(connection, {});
       }
       return;
     }
     // Nothing stored to bring in line; the columns carry the new secret.
     if (!state.clientInformation) return;
-    await writeState(serverId, {
+    await writeState(connection, {
       ...state,
       clientInformation: {
         client_id: client.clientId,
@@ -186,19 +256,21 @@ export async function applyOAuthClientChange(
 }
 
 export async function revokeMcpOAuthWriteAuthority(
-  serverId: number,
+  connection: McpConnectionRef,
 ): Promise<void> {
+  const connectionKey = mcpConnectionKey(connection);
   writeAuthorityGenerations.set(
-    serverId,
-    (writeAuthorityGenerations.get(serverId) ?? 0) + 1,
+    connectionKey,
+    (writeAuthorityGenerations.get(connectionKey) ?? 0) + 1,
   );
-  // Join the per-server queue so every write that began under the revoked
-  // authority has either committed before this barrier or observed staleness.
-  await withStateLock(serverId, async () => undefined);
+  // Join the per-configuration queue so every write that began under the
+  // revoked authority has either committed before this barrier or observed
+  // staleness.
+  await withStateLock(connection, async () => undefined);
 }
 
 interface ProviderConfig {
-  serverId: number;
+  connection: McpConnectionRef;
   callbackPort?: number;
   scope?: string;
   // Client ID the user registered by hand, for servers that don't
@@ -221,7 +293,8 @@ interface ProviderConfig {
 }
 
 export class DyadOAuthClientProvider implements OAuthClientProvider {
-  private readonly serverId: number;
+  private readonly connection: McpConnectionRef;
+  private readonly connectionKey: string;
   private readonly callbackPort: number;
   private readonly scope: string | undefined;
   private readonly preregisteredClientId: string | undefined;
@@ -245,7 +318,8 @@ export class DyadOAuthClientProvider implements OAuthClientProvider {
   private aborted = false;
 
   constructor(config: ProviderConfig) {
-    this.serverId = config.serverId;
+    this.connection = config.connection;
+    this.connectionKey = mcpConnectionKey(config.connection);
     this.callbackPort = config.callbackPort ?? DEFAULT_OAUTH_CALLBACK_PORT;
     this.scope = config.scope;
     this.preregisteredClientId = config.preregisteredClientId;
@@ -253,14 +327,14 @@ export class DyadOAuthClientProvider implements OAuthClientProvider {
     this.flowState = config.flowState;
     this.allowInteractive = config.allowInteractive ?? false;
     this.writeAuthority =
-      config.writeAuthority ?? captureMcpOAuthWriteAuthority(config.serverId);
+      config.writeAuthority ?? captureMcpOAuthWriteAuthority(config.connection);
   }
 
   private canWrite(): boolean {
     return (
       !this.aborted &&
-      this.writeAuthority?.serverId === this.serverId &&
-      (writeAuthorityGenerations.get(this.serverId) ?? 0) ===
+      this.writeAuthority?.connectionKey === this.connectionKey &&
+      (writeAuthorityGenerations.get(this.connectionKey) ?? 0) ===
         this.writeAuthority.generation
     );
   }
@@ -299,15 +373,15 @@ export class DyadOAuthClientProvider implements OAuthClientProvider {
   }
 
   async tokens(): Promise<OAuthTokens | undefined> {
-    const state = await readState(this.serverId);
+    const state = await readState(this.connection);
     return state.tokens;
   }
 
   async saveTokens(tokens: OAuthTokens): Promise<void> {
     if (!this.canWrite()) return;
-    await withStateLock(this.serverId, async () => {
+    await withStateLock(this.connection, async () => {
       if (!this.canWrite()) return;
-      const state = await readState(this.serverId);
+      const state = await readState(this.connection);
       // Servers that don't rotate refresh tokens omit `refresh_token`
       // from the response; carry the previous one forward so the SDK
       // can still silently refresh later.
@@ -316,13 +390,13 @@ export class DyadOAuthClientProvider implements OAuthClientProvider {
         next.refresh_token = state.tokens.refresh_token;
       }
       state.tokens = next;
-      await writeState(this.serverId, state);
+      await writeState(this.connection, state);
     });
   }
 
   async clientInformation(): Promise<OAuthClientInformation | undefined> {
-    return withStateLock(this.serverId, async () => {
-      const state = await readState(this.serverId);
+    return withStateLock(this.connection, async () => {
+      const state = await readState(this.connection);
       if (state.clientInformation) {
         this.cachedClientInformation = state.clientInformation;
         return state.clientInformation;
@@ -340,7 +414,7 @@ export class DyadOAuthClientProvider implements OAuthClientProvider {
         // Skip the seed write if this flow has been superseded; a
         // fresh flow will reseed on its own first read.
         if (this.canWrite()) {
-          await writeState(this.serverId, {
+          await writeState(this.connection, {
             ...state,
             clientInformation: seeded,
           });
@@ -365,27 +439,26 @@ export class DyadOAuthClientProvider implements OAuthClientProvider {
     // /authorize and /token.
     if (!this.allowInteractive) return;
     if (!this.canWrite()) return;
-    await withStateLock(this.serverId, async () => {
+    await withStateLock(this.connection, async () => {
       if (!this.canWrite()) return;
-      const state = await readState(this.serverId);
+      const state = await readState(this.connection);
       state.clientInformation = clientInformation;
-      await writeState(this.serverId, state);
+      await writeState(this.connection, state);
       // Persist the callback port the DCR client was registered with.
       // The provider's `redirectUrl` (hence the registered redirect
       // URI) is derived from this port, so later Connects must reuse
       // it or the OAuth server will reject `/authorize` with
       // "redirect_uri did not match".
-      await db
-        .update(mcpServers)
-        .set({ oauthCallbackPort: this.callbackPort })
-        .where(eq(mcpServers.id, this.serverId));
+      await writeMcpConnectionOAuthColumns(this.connection, {
+        oauthCallbackPort: this.callbackPort,
+      });
     });
   }
 
   async codeVerifier(): Promise<string> {
     if (!this.codeVerifierBuf) {
       throw new Error(
-        `No PKCE code verifier in memory for MCP server ${this.serverId}; the OAuth flow must be restarted.`,
+        `No PKCE code verifier in memory for MCP server ${this.connectionKey}; the OAuth flow must be restarted.`,
       );
     }
     return this.codeVerifierBuf;
@@ -411,7 +484,7 @@ export class DyadOAuthClientProvider implements OAuthClientProvider {
     // tab for an aborted attempt.
     if (this.aborted) {
       logger.info(
-        `Skipping authorize redirect for MCP server ${this.serverId}: flow was superseded.`,
+        `Skipping authorize redirect for MCP server ${this.connectionKey}: flow was superseded.`,
       );
       return;
     }
@@ -453,7 +526,7 @@ export class DyadOAuthClientProvider implements OAuthClientProvider {
     const info = this.cachedClientInformation;
     if (!info) {
       logger.warn(
-        `addClientAuthentication invoked without cached clientInformation for MCP server ${this.serverId}; token exchange will fail.`,
+        `addClientAuthentication invoked without cached clientInformation for MCP server ${this.connectionKey}; token exchange will fail.`,
       );
       return;
     }
@@ -509,7 +582,7 @@ export class DyadOAuthClientProvider implements OAuthClientProvider {
     scope: "all" | "client" | "tokens" | "verifier",
   ): Promise<void> {
     logger.debug(
-      `invalidateCredentials(${scope}) for MCP server ${this.serverId}`,
+      `invalidateCredentials(${scope}) for MCP server ${this.connectionKey}`,
     );
     // The SDK only ever calls with "all" or "tokens"; warn (rather
     // than silently no-op) if that ever changes so we notice.
@@ -527,16 +600,27 @@ export class DyadOAuthClientProvider implements OAuthClientProvider {
     // floor.
     if (scope === "all" && !this.allowInteractive) return;
     if (!this.canWrite()) return;
-    await withStateLock(this.serverId, async () => {
+    await withStateLock(this.connection, async () => {
       if (!this.canWrite()) return;
-      const state = await readState(this.serverId);
+      const state = await readState(this.connection);
       delete state.tokens;
       if (scope === "all") {
         this.codeVerifierBuf = undefined;
         delete state.clientInformation;
         this.cachedClientInformation = undefined;
       }
-      await writeState(this.serverId, state);
+      await writeState(this.connection, state);
+    });
+  }
+
+  /** Only the user's explicit Disconnect action may discard unreadable state. */
+  async disconnect(): Promise<void> {
+    if (!this.allowInteractive || !this.canWrite()) return;
+    await withStateLock(this.connection, async () => {
+      if (!this.canWrite()) return;
+      await writeState(this.connection, {});
+      this.codeVerifierBuf = undefined;
+      this.cachedClientInformation = undefined;
     });
   }
 }

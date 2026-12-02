@@ -161,7 +161,8 @@ const BOOM = "HEADLESS_SMOKE_BOOM";
     let logs = "";
     for (let attempt = 0; attempt < 30; attempt++) {
       logs = await readLogs({ searchTerm: BOOM });
-      if (!logs.startsWith("No logs found")) break;
+      // read_logs output leads with a filter summary, so match anywhere.
+      if (!logs.includes("No logs found")) break;
       await new Promise((resolve) => setTimeout(resolve, 1_000));
     }
     // eslint-disable-next-line no-console

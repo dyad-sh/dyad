@@ -31,6 +31,10 @@ import {
   shouldBypassNonProTelemetrySampling,
   shouldFilterPostHogExceptionEvent,
 } from "./lib/posthogTelemetry";
+import {
+  mergePostHogChunkIds,
+  POSTHOG_CHUNK_IDS_PROPERTY,
+} from "./shared/posthog_chunk_ids";
 import { registerRendererIpcListeners } from "./app_wiring/registerRendererIpcListeners";
 import {
   ChatStreamProvider,
@@ -46,6 +50,11 @@ import {
   ensureRecentViewedChatIdAtom,
   initializeChatTabSessionStorageAtom,
 } from "./atoms/chatAtoms";
+import {
+  startChatDraftPersistence,
+  pruneChatDrafts,
+  chatDraftCandidateChatIds,
+} from "./atoms/chatDraftStorage";
 import {
   configureChatTabWindowSession,
   promoteMostRecentChatTabSession,
@@ -238,6 +247,8 @@ function RendererServices() {
     () =>
       earlyTelemetryEvents.subscribe(({ eventName, properties }) => {
         if (eventName === "$exception") {
+          // Lets posthog-js tag main-process frames with their chunk IDs.
+          mergePostHogChunkIds(properties?.[POSTHOG_CHUNK_IDS_PROPERTY]);
           posthog.captureException(
             createExceptionFromTelemetry(properties),
             getExceptionTelemetryContext(properties),
@@ -311,6 +322,40 @@ function RendererServices() {
       if (retryTimer) clearTimeout(retryTimer);
     };
   }, []);
+
+  // Unsent composer drafts are renderer-local presentation state. Restore them
+  // before the router mounts so a reopened chat shows its prompt immediately,
+  // then keep every edit in sync with localStorage.
+  useEffect(() => startChatDraftPersistence(store), [store]);
+
+  // App deletion removes chats without the per-chat cleanup path, so drop
+  // drafts whose chat is gone. Runs after the router mounts (windowReady) so it
+  // never delays the entity-disposal subscription; the candidate snapshot taken
+  // below means a chat created while the query is in flight keeps its draft.
+  useEffect(() => {
+    if (!windowReady) return;
+    let cancelled = false;
+    const candidateChatIds = chatDraftCandidateChatIds(store);
+    void queryClient
+      .fetchQuery({
+        queryKey: queryKeys.chats.list({ appId: null }),
+        queryFn: () => ipc.chat.getChats(undefined),
+      })
+      .then((chats) => {
+        if (cancelled) return;
+        pruneChatDrafts(
+          store,
+          new Set(chats.map((chat) => chat.id)),
+          candidateChatIds,
+        );
+      })
+      .catch((error) => {
+        console.error("Failed to prune chat input drafts", error);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [queryClient, store, windowReady]);
 
   useEffect(() => {
     if (!windowReady) return;

@@ -92,6 +92,9 @@ describe("local-agent consent banner (integration)", () => {
       await expect(consent).resolves.toBe(true);
       expect(readSettings().agentToolConsents?.run_shell).toBe("always");
     },
+    // Mounting the real chat UI and exercising both IPC responses can exceed
+    // Vitest's five-second default on a loaded macOS runner.
+    15_000,
   );
 
   it("persists Always allow through the real consent response path", async () => {
@@ -238,7 +241,7 @@ describe("local-agent consent banner (integration)", () => {
     const eventBaseline = harness.bridge.sentEvents.length;
     const traceBaseline = getTraceLog("user_input").length;
     const consent = requireMcpToolConsent(harness.bridge.fakeEvent as any, {
-      serverId: 999,
+      connection: { serverId: 999, appConfigId: null },
       serverName: "race-server",
       toolName: "safe-tool",
       chatId: harness.chatId,

@@ -825,7 +825,10 @@ function usesRuntimeGetDefaultStore(sourceFile: ts.SourceFile): boolean {
   return found;
 }
 
-describe("state-machine boundaries", () => {
+// Several tests parse every production file under src/. That takes under a
+// second alone, but can exceed Vitest's five-second default while the full CI
+// suite competes for CPU.
+describe("state-machine boundaries", { timeout: 15_000 }, () => {
   it("keeps WindowRegistry main internals out of renderer production code", () => {
     const mainOnlyRoot = path.join(
       SOURCE_ROOT,
@@ -1358,9 +1361,7 @@ describe("state-machine boundaries", () => {
       visit(sourceFile);
     }
     expectExactAllowlist("atom-projection-call", violations);
-    // Parsing and walking every production AST can exceed Vitest's five-second
-    // default while the full CI suite is competing for CPU.
-  }, 15_000);
+  });
 
   it("allows only inventoried cross-machine atom reads", () => {
     type AtomAccess = {

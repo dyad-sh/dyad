@@ -29,9 +29,11 @@ import type {
 import { getEnvVar } from "./read_env";
 import { getMaxTokens, getTemperature } from "./token_utils";
 import log from "electron-log";
-import { FREE_OPENROUTER_MODEL_NAMES } from "../shared/language_model_constants";
 import { getLanguageModelProviders } from "../shared/language_model_helpers";
-import { resolveBuiltinModelAlias } from "../shared/remote_language_model_catalog";
+import {
+  getFreeOpenRouterModelNames,
+  resolveBuiltinModelAlias,
+} from "../shared/remote_language_model_catalog";
 import { LanguageModelProvider } from "@/ipc/types";
 import {
   createDyadEngine,
@@ -409,7 +411,7 @@ export async function getModelClient(
         modelClient: {
           model: createFallback({
             models: await Promise.all(
-              FREE_OPENROUTER_MODEL_NAMES.map(
+              (await getFreeOpenRouterModelNames()).map(
                 async (name: string) =>
                   (
                     await getModelClient(
@@ -1021,7 +1023,7 @@ function getRegularModelClient(
   }
 }
 
-function getProviderApiKeyForRequest(
+export function getProviderApiKeyForRequest(
   value: string | null | undefined,
   providerDisplayName: string,
 ): string | undefined {

@@ -115,6 +115,7 @@ async function readScreenshotEntries(
 }
 
 import log from "electron-log";
+import { reportFsFailure } from "../utils/fs_failure_telemetry";
 import {
   deploySupabaseFunction,
   getSupabaseProjectName,
@@ -126,7 +127,6 @@ import {
   createCloudSandboxShareLink,
   getCloudSandboxStatus,
   queueCloudSandboxSnapshotSync,
-  reconcileCloudSandboxes,
 } from "../utils/cloud_sandbox_provider";
 import { createFromTemplate } from "./createFromTemplate";
 import { getInitialChatModeForNewChat } from "./chat_mode_resolution";
@@ -159,6 +159,7 @@ import type { AppSearchResult } from "@/lib/schemas";
 import { searchApps } from "../utils/app_search";
 import { endTestsForApp } from "./tests_handlers";
 import { removeE2eTestArtifactsForApp } from "../services/e2e_test_workspace";
+import { settleE2eTestCleanupsForApp } from "../services/e2e_test_cleanup_queue";
 import { clearPreviewNamespacedCookies } from "../services/preview_storage";
 
 import {
@@ -166,6 +167,7 @@ import {
   MAX_FILE_SEARCH_SIZE,
   RIPGREP_EXCLUDED_GLOBS,
 } from "../utils/ripgrep_utils";
+import { copyPluginAssignments } from "../utils/mcp_app_configs";
 import { DyadError, DyadErrorKind, isDyadError } from "@/errors/dyad_error";
 import { detectFrameworkType } from "../utils/framework_utils";
 import { readAppFileForEditor } from "../utils/bounded_text_file";
@@ -446,8 +448,10 @@ async function removeAppFiles(appId: number, appPath: string): Promise<void> {
     });
   } catch (error: any) {
     logger.error(`Error deleting app files for app ${appId}:`, error);
+    reportFsFailure("app_delete", error, { appPath });
     throw new Error(
       `App deleted from database, but failed to delete app files. Please delete app files from ${appPath} manually.\n\nError: ${error.message}`,
+      { cause: error },
     );
   }
 }
@@ -1144,6 +1148,18 @@ export function registerAppHandlers() {
           })
           .returning();
 
+        // The copy uses the same plugin configurations as the original.
+        // Best-effort: the copy already exists, and a missing assignment
+        // only means the user picks configurations for it again.
+        try {
+          db.transaction((tx) => copyPluginAssignments(tx, appId, newDbApp.id));
+        } catch (error) {
+          logger.warn(
+            `App ${appId}: failed to copy plugin configurations to app ${newDbApp.id}`,
+            error,
+          );
+        }
+
         if (withHistory) {
           const originalVersionMetadata = await db.query.versions.findMany({
             where: eq(versions.appId, appId),
@@ -1807,6 +1823,10 @@ export function registerAppHandlers() {
         }
 
         const oldAppPath = currentResolvedPath;
+        if (newAppPath !== oldAppPath) {
+          // Before the repository moves: see `settleE2eTestCleanupsForApp`.
+          await settleE2eTestCleanupsForApp(appId);
+        }
         // A case-only rename (e.g. `MyApp` -> `myapp`) targets the same
         // physical directory on case-insensitive filesystems (macOS/Windows
         // defaults), so copy-then-delete would destroy the app. fs.rename
@@ -2405,6 +2425,8 @@ export function registerAppHandlers() {
         }
 
         await fsPromises.mkdir(normalizedParentDir, { recursive: true });
+        // Before the repository moves: see `settleE2eTestCleanupsForApp`.
+        await settleE2eTestCleanupsForApp(appId);
 
         try {
           // Copy the directory without node_modules
@@ -2611,10 +2633,6 @@ export function registerAppHandlers() {
     );
 
     return { thumbnails };
-  });
-
-  void reconcileCloudSandboxes().catch((error) => {
-    logger.warn("Failed to reconcile cloud sandboxes on startup:", error);
   });
 
   // Test-only: flip needs_app_blueprint for an imported app so E2E tests can

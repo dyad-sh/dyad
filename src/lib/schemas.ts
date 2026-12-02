@@ -374,6 +374,8 @@ export const NeonSchema = z.object({
   refreshToken: SecretSchema.optional(),
   expiresIn: z.number().optional(),
   tokenTimestamp: z.number().optional(),
+  // Set only after a definitive credential rejection; cleared by OAuth sign-in.
+  reconnectRequired: z.boolean().optional(),
 });
 export type Neon = z.infer<typeof NeonSchema>;
 
@@ -541,6 +543,24 @@ export const LastKnownPerformanceSchema = z.object({
   devServerMaxMB: z.number().optional(),
   devServerMaxProcessCount: z.number().optional(),
   devServerSampledAt: z.number().optional(),
+  // Logical CPUs on the machine. Per-process CPU below is in percent of one
+  // core, so dividing by this gives the share of the whole machine.
+  logicalCpuCount: z.number().optional(),
+  // CPU per Electron process type (browser, tab, gpu, utility), in percent
+  // of one core averaged since the previous heartbeat. Unlike
+  // cpuUsagePercent, this covers every Electron process, not just main.
+  processCpuPercent: z.record(z.string(), z.number()).optional(),
+  // The "tab" CPU above, split into Dyad's own UI and app previews.
+  uiRendererCpuPercent: z.number().optional(),
+  previewRendererCpuPercent: z.number().optional(),
+  // Session CPU highs, each with when it was reached. Keyed by process
+  // type, plus ui_renderer and preview_renderer for the split of "tab".
+  peakProcessCpu: z
+    .record(
+      z.string(),
+      z.object({ percent: z.number(), timestamp: z.number() }),
+    )
+    .optional(),
 });
 
 /**
@@ -603,6 +623,10 @@ const BaseUserSettingsFields = {
   enableShellTool: z.boolean().optional(),
   autoApproveSafeMcpTools: z.boolean().optional(),
   skipPruneEdgeFunctions: z.boolean().optional(),
+  // Background polling of Supabase Edge Function logs while a linked app's
+  // preview is open. Off by default; the agent's read_logs tool still fetches
+  // logs on demand either way.
+  autoFetchSupabaseEdgeFunctionLogs: z.boolean().optional(),
   acceptedCommunityCode: z.boolean().optional(),
   zoomLevel: ZoomLevelSchema.optional(),
   language: LanguageSchema.optional(),
@@ -628,6 +652,8 @@ const BaseUserSettingsFields = {
   // preview with the missing isolation disclosed. Neon-only apps are refused rather
   // than run against the real database either way.
   disableSandboxedE2eTests: z.boolean().optional(),
+  enableParallelTestRuns: z.boolean().optional(),
+  maxConcurrentTestRuns: z.number().int().min(1).max(128).optional(),
   autoExpandPreviewPanel: z.boolean().optional(),
   // Follow-up prompt chips above the chat input after Build and Agent turns.
   enableSuggestedPrompts: z.boolean().optional(),
@@ -682,6 +708,11 @@ const BaseUserSettingsFields = {
 export const StoredUserSettingsSchema = z
   .object({
     ...BaseUserSettingsFields,
+    // An out-of-range stored value (hand-edited or from another version) is
+    // dropped instead of failing the whole settings parse. IPC input stays
+    // strict, so an invalid update is still rejected.
+    maxConcurrentTestRuns:
+      BaseUserSettingsFields.maxConcurrentTestRuns.catch(undefined),
     // Deprecated: effort is now selected per model.
     thinkingBudget: z.enum(["low", "medium", "high"]).optional(),
     // Use StoredChatModeSchema to allow deprecated "agent" value

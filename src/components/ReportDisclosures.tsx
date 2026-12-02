@@ -243,6 +243,12 @@ export function ReportDisclosures({
                 data={bundle.memoryDiagnostics}
               />
             )}
+            {bundle.performance && (
+              <Detail
+                title={t("home:report.performanceSnapshot")}
+                data={bundle.performance}
+              />
+            )}
           </div>
         )}
         {!bundle && !bundleLoading && (

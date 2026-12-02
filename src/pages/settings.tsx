@@ -17,6 +17,7 @@ import { GitLabPublishingExperimentSwitch } from "@/components/GitLabPublishingE
 import { VercelIntegration } from "@/components/VercelIntegration";
 import { CloudflareIntegration } from "@/components/CloudflareIntegration";
 import { SupabaseIntegration } from "@/components/SupabaseIntegration";
+import { SupabaseEdgeLogPollingSwitch } from "@/components/SupabaseEdgeLogPollingSwitch";
 import { CustomAppsFolderSelector } from "@/components/CustomAppsFolderSelector";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -25,6 +26,7 @@ import { cn } from "@/lib/utils";
 import { AppBlueprintSwitch } from "@/components/AppBlueprintSwitch";
 import { TestingForNewAppsSwitch } from "@/components/TestingForNewAppsSwitch";
 import { SandboxedE2eTestsSwitch } from "@/components/SandboxedE2eTestsSwitch";
+import { ParallelTestRunSettings } from "@/components/ParallelTestRunSettings";
 import { AutoExpandPreviewSwitch } from "@/components/AutoExpandPreviewSwitch";
 import { KeepPreviewsRunningSwitch } from "@/components/KeepPreviewsRunningSwitch";
 import { ChatEventNotificationSwitch } from "@/components/ChatEventNotificationSwitch";
@@ -191,8 +193,11 @@ export default function SettingsPage() {
             <div id={SETTING_IDS.cloudflare}>
               <CloudflareIntegration />
             </div>
-            <div id={SETTING_IDS.supabase}>
+            <div id={SETTING_IDS.supabase} className="space-y-4">
               <SupabaseIntegration />
+              <div id={SETTING_IDS.autoFetchSupabaseEdgeFunctionLogs}>
+                <SupabaseEdgeLogPollingSwitch />
+              </div>
             </div>
             <div id={SETTING_IDS.neon}>
               <NeonIntegration />
@@ -552,6 +557,10 @@ export function WorkflowSettings() {
           against your normal preview, and Neon-only apps won't run at all
           rather than test against your real data.
         </p>
+      </div>
+
+      <div id={SETTING_IDS.parallelTestRuns}>
+        <ParallelTestRunSettings />
       </div>
 
       <div id={SETTING_IDS.autoExpandPreview} className="space-y-1.5">

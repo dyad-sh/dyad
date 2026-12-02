@@ -69,6 +69,9 @@ describe("getSharedSettingsDiagnostics", () => {
     expect(getSharedSettingsDiagnostics(makeSettings())).toMatchObject({
       enableShellTool: null,
       maxToolCallSteps: null,
+      enableParallelTestRuns: null,
+      maxConcurrentTestRuns: null,
+      autoFetchSupabaseEdgeFunctionLogs: null,
       githubConnected: false,
       supabaseConnected: false,
     });
@@ -99,6 +102,7 @@ describe("getSessionDebugSettings", () => {
         "autoApproveNonSchemaSql",
         "autoApproveSafeMcpTools",
         "autoExpandPreviewPanel",
+        "autoFetchSupabaseEdgeFunctionLogs",
         "autoFixReviewIssues",
         "blockUnsafeNpmPackages",
         "chatgptFastMode",
@@ -125,6 +129,7 @@ describe("getSessionDebugSettings", () => {
         "enableMcpToolSearch",
         "enableMultiWindow",
         "enableOwnServerDeployment",
+        "enableParallelTestRuns",
         "enablePnpmMinimumReleaseAgeWarning",
         "enablePreviewCookieIsolation",
         "enableProLazyEditsMode",
@@ -145,6 +150,7 @@ describe("getSessionDebugSettings", () => {
         "isTestMode",
         "language",
         "maxChatTurnsInContext",
+        "maxConcurrentTestRuns",
         "maxToolCallSteps",
         "neonConnected",
         "neverSuggestPluginSlugs",

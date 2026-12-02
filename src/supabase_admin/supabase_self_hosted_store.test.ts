@@ -31,6 +31,7 @@ import {
   deleteSupabaseSelfHostedInstance,
   getSupabaseProjectUrl,
   getSupabaseSelfHostedInstance,
+  getSupabaseSelfHostedSshAccess,
   hasSupabaseCredentialsForApp,
   insertSupabaseSelfHostedInstance,
   isSupabaseSelfHostedProject,
@@ -60,7 +61,10 @@ vi.mock("@/db", () => ({
 // Reversible stand-in for safeStorage, which needs a running Electron app.
 vi.mock("@/ipc/utils/secret_storage", () => ({
   encryptToString: (plaintext: string) => `enc:${plaintext}`,
-  decryptFromString: (stored: string) => stored.replace(/^enc:/, ""),
+  decryptFromString: (stored: string) => {
+    if (stored === "unreadable") throw new Error("could not decrypt");
+    return stored.replace(/^enc:/, "");
+  },
 }));
 
 vi.mock("@/main/settings", () => ({
@@ -405,6 +409,22 @@ describe("Supabase operations on a self-hosted project", () => {
         },
       ],
     });
+  });
+
+  it("reads SSH access without decrypting the service key", async () => {
+    const instance = await addInstanceWithSsh();
+    db.update(supabaseSelfHostedInstances)
+      .set({ serviceKeyEncrypted: "unreadable" })
+      .run();
+
+    expect(() => getSupabaseSelfHostedInstance(instance.id)).toThrow(
+      "could not decrypt",
+    );
+    expect(getSupabaseSelfHostedSshAccess(instance.id)).toMatchObject({
+      id: instance.id,
+      ssh: { privateKey: expect.stringMatching(/^-----BEGIN/) },
+    });
+    expect(getSupabaseSelfHostedSshAccess("not-an-instance")).toBeNull();
   });
 
   it("skips edge function deploys without SSH rather than failing them", async () => {

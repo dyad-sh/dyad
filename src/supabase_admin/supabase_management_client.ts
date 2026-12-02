@@ -23,6 +23,8 @@ import { SupabaseTokenRefreshError } from "./supabase_errors";
 import { abortable } from "../ipc/utils/abortable";
 import {
   getSupabaseSelfHostedInstance,
+  getSupabaseSelfHostedInstanceSummary,
+  getSupabaseSelfHostedSshAccess,
   isSupabaseSelfHostedProject,
   type SupabaseSelfHostedInstance,
 } from "./supabase_self_hosted_store";
@@ -735,7 +737,7 @@ export async function getSupabaseProjectName(
     return "Fake Supabase Project";
   }
 
-  const selfHosted = getSupabaseSelfHostedInstance(projectId);
+  const selfHosted = getSupabaseSelfHostedInstanceSummary(projectId);
   if (selfHosted) return selfHosted.name;
 
   const supabase = await getSupabaseClient({ organizationSlug });
@@ -1014,7 +1016,8 @@ export async function getSupabaseProjectLogs(
       DyadErrorKind.Validation,
     );
   }
-  const selfHosted = getSupabaseSelfHostedInstance(projectId);
+  // Polled every few seconds, so only the SSH key is decrypted.
+  const selfHosted = getSupabaseSelfHostedSshAccess(projectId);
   if (selfHosted) {
     if (!selfHosted.ssh) return { result: [] };
     const logs = await readSupabaseSelfHostedFunctionLogs({

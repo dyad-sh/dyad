@@ -22,7 +22,10 @@ export interface SupabaseSelfHostedInstance {
   studioUrl: string | null;
   /** Anon or publishable key; public by design. */
   anonKey: string;
-  /** service_role or secret key; never sent to the renderer or app code. */
+  /**
+   * service_role or secret key; never written into app code. The renderer
+   * only sees it in the add form, where the user pastes or imports it.
+   */
   serviceKey: string;
   /** SSH access for edge functions, or null when added without it. */
   ssh: SupabaseSelfHostedSsh | null;
@@ -140,17 +143,33 @@ export function getSupabaseSelfHostedInstance(
     studioUrl: row.studioUrl,
     anonKey: row.anonKey,
     serviceKey: decryptFromString(row.serviceKeyEncrypted),
-    ssh: hasSsh(row)
-      ? {
-          host: row.sshHost,
-          port: row.sshPort,
-          username: row.sshUsername,
-          privateKey: decryptFromString(row.sshPrivateKeyEncrypted),
-          hostKeyFingerprint: row.sshHostKeyFingerprint,
-          functionsContainer: row.functionsContainer,
-        }
-      : null,
+    ssh: toSsh(row),
   };
+}
+
+/**
+ * The instance's SSH access, decrypting only the SSH key, for callers such as
+ * log polling that need nothing else. Null for a Cloud project ref; `ssh` is
+ * null when the instance was added without SSH.
+ */
+export function getSupabaseSelfHostedSshAccess(
+  projectId: string | null | undefined,
+): { id: string; ssh: SupabaseSelfHostedSsh | null } | null {
+  const row = findRow(projectId);
+  return row ? { id: row.id, ssh: toSsh(row) } : null;
+}
+
+function toSsh(row: InstanceRow): SupabaseSelfHostedSsh | null {
+  return hasSsh(row)
+    ? {
+        host: row.sshHost,
+        port: row.sshPort,
+        username: row.sshUsername,
+        privateKey: decryptFromString(row.sshPrivateKeyEncrypted),
+        hostKeyFingerprint: row.sshHostKeyFingerprint,
+        functionsContainer: row.functionsContainer,
+      }
+    : null;
 }
 
 /**

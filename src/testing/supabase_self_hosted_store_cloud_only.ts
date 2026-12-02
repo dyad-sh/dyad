@@ -19,6 +19,10 @@ export const getSupabaseSelfHostedInstance = vi.fn<
   typeof Store.getSupabaseSelfHostedInstance
 >(() => null);
 
+export const getSupabaseSelfHostedSshAccess = vi.fn<
+  typeof Store.getSupabaseSelfHostedSshAccess
+>(() => null);
+
 export const getSupabaseSelfHostedInstanceSummary = vi.fn<
   typeof Store.getSupabaseSelfHostedInstanceSummary
 >(() => null);

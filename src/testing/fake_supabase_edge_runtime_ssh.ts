@@ -216,8 +216,10 @@ export async function startFakeEdgeRuntimeSsh(
       removeTree(dir, remove[2]);
       return { code: 0, stdout: lifetimeOutput(dir), stderr: "" };
     }
+    // The real command also keeps only the newest entries on the server;
+    // the fake prints every line it holds.
     if (
-      /^docker logs --timestamps --since [\d.]+ --tail \d+ \S+ 2>&1$/.test(
+      /^out=\$\(docker logs --timestamps --since [\d.]+ --until [\d.]+ \S+ 2>&1\) \|\| /.test(
         command,
       )
     ) {

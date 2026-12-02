@@ -196,6 +196,7 @@ Agent tool definitions live in `src/pro/main/ipc/handlers/local_agent/tools/`. E
 ## User-visible tool output
 
 - For terminal-output tools such as `run_tests`, include preflight warnings in the single final `onXmlComplete` card. Multiple completions overwrite the tool activity's XML or append duplicate fallback cards; test both the final card and model-visible return value.
+- Before changing a tool's model-visible return string (e.g. `read_logs` now prefixes a `Time: …` filter summary), `grep -rn "<old text>" src` for exact-match consumers outside the tool's own spec: `toBe(...)` in integration tests such as `app_runtime_log_retention.integration.test.ts`, and `startsWith(...)` retry loops in env-gated smoke tests (`headless_dev_server.smoke.test.ts`) that CI never runs.
 - Treat model-generated code as untrusted executable input whenever its prompt
   contains app-, tool-, or user-controlled text. Model provenance plus a
   one-statement/shape check is not a security boundary: before writing or

@@ -100,6 +100,7 @@ export function useSettings() {
         codexSubscriptionEnabled: subscriptionQuery.data?.connected ?? null,
         appVersion,
         platform: platform ?? null,
+        osVersion: initialLoadTelemetryContext.osVersion,
         isFirstSession: initialLoadTelemetryContext.isFirstSession,
         previousSessionAppSize:
           initialLoadTelemetryContext.previousSessionAppSize,

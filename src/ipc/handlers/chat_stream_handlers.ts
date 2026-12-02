@@ -169,7 +169,9 @@ import { ensureDyadGitignored } from "./gitignoreUtils";
 import {
   appendAttachmentManifestEntryGroups,
   createUniqueAttachmentLogicalName,
+  DYAD_INTERNAL_DIR_NAME,
   DYAD_MEDIA_DIR_NAME,
+  DYAD_PLANS_SUBDIR,
   removeUnreferencedMediaPaths,
   reserveMediaPath,
   type AttachmentManifestEntryInput,
@@ -1724,8 +1726,8 @@ export function registerChatStreamHandlers() {
           const appPath = getDyadAppPath(chat.app.path);
           const planFilePath = path.join(
             appPath,
-            ".dyad",
-            "plans",
+            DYAD_INTERNAL_DIR_NAME,
+            DYAD_PLANS_SUBDIR,
             `${planSlug}.md`,
           );
           const raw = await fs.promises.readFile(planFilePath, "utf-8");

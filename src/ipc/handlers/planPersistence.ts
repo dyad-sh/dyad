@@ -3,6 +3,10 @@ import path from "node:path";
 import { buildFrontmatter, parsePlanFile, validatePlanId } from "./planUtils";
 import { ensureDyadGitignored } from "./gitignoreUtils";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
+import {
+  DYAD_INTERNAL_DIR_NAME,
+  DYAD_PLANS_SUBDIR,
+} from "@/ipc/utils/media_path_utils";
 
 /** Shared current-draft selection for UI and acceptance. Immutable handoff
  * snapshots are references, not revisions of the editable plan. */
@@ -66,7 +70,7 @@ export function normalizePlanStatus(raw: string | undefined): PlanStatus {
 }
 
 export function planDirForAppPath(appPath: string): string {
-  return path.join(appPath, ".dyad", "plans");
+  return path.join(appPath, DYAD_INTERNAL_DIR_NAME, DYAD_PLANS_SUBDIR);
 }
 
 /**

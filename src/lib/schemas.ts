@@ -543,6 +543,24 @@ export const LastKnownPerformanceSchema = z.object({
   devServerMaxMB: z.number().optional(),
   devServerMaxProcessCount: z.number().optional(),
   devServerSampledAt: z.number().optional(),
+  // Logical CPUs on the machine. Per-process CPU below is in percent of one
+  // core, so dividing by this gives the share of the whole machine.
+  logicalCpuCount: z.number().optional(),
+  // CPU per Electron process type (browser, tab, gpu, utility), in percent
+  // of one core averaged since the previous heartbeat. Unlike
+  // cpuUsagePercent, this covers every Electron process, not just main.
+  processCpuPercent: z.record(z.string(), z.number()).optional(),
+  // The "tab" CPU above, split into Dyad's own UI and app previews.
+  uiRendererCpuPercent: z.number().optional(),
+  previewRendererCpuPercent: z.number().optional(),
+  // Session CPU highs, each with when it was reached. Keyed by process
+  // type, plus ui_renderer and preview_renderer for the split of "tab".
+  peakProcessCpu: z
+    .record(
+      z.string(),
+      z.object({ percent: z.number(), timestamp: z.number() }),
+    )
+    .optional(),
 });
 
 /**
@@ -605,6 +623,10 @@ const BaseUserSettingsFields = {
   enableShellTool: z.boolean().optional(),
   autoApproveSafeMcpTools: z.boolean().optional(),
   skipPruneEdgeFunctions: z.boolean().optional(),
+  // Background polling of Supabase Edge Function logs while a linked app's
+  // preview is open. Off by default; the agent's read_logs tool still fetches
+  // logs on demand either way.
+  autoFetchSupabaseEdgeFunctionLogs: z.boolean().optional(),
   acceptedCommunityCode: z.boolean().optional(),
   zoomLevel: ZoomLevelSchema.optional(),
   language: LanguageSchema.optional(),
@@ -660,10 +682,6 @@ const BaseUserSettingsFields = {
   // unless explicitly turned on: the integration is early, undocumented and
   // still changing, and with it off the Publish panel has no tab for it.
   enableOwnServerDeployment: z.boolean().optional(),
-  // Lets a plugin use different configurations for different apps. Off
-  // by default; with it off, plugins behave exactly as builds without the
-  // feature: only the default configuration exists, for every app.
-  enableAppScopedPlugins: z.boolean().optional(),
   // Connecting apps to self-hosted Supabase instances. Off unless explicitly
   // turned on while the integration is experimental.
   enableSupabaseSelfHosted: z.boolean().optional(),

@@ -28,7 +28,11 @@ const COMMAND_TIMEOUT_MS = 60_000;
 const PROBE_REQUEST_TIMEOUT_MS = 30_000;
 /** A pooled connection is closed after this long without a command. */
 const SESSION_IDLE_MS = 30_000;
-const LOG_LINE_LIMIT = 5_000;
+/**
+ * Entries read past the requested limit. The parser drops worker startup
+ * lines, so a page cut on the server still has at least the limit left.
+ */
+const LOG_ENTRY_MARGIN = 100;
 
 const FUNCTION_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const CONTAINER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -41,6 +45,8 @@ export interface SupabaseSelfHostedFunctionFile {
 }
 
 export interface SupabaseSelfHostedFunctionLog {
+  /** Docker's nanosecond timestamp for the entry's first line. */
+  id: string;
   timestamp: number;
   level: "info" | "warn" | "error";
   message: string;
@@ -446,25 +452,63 @@ export async function deleteSupabaseSelfHostedFunction({
   return { workerLifetimeMs: parseDeployOutput(output).workerLifetimeMs };
 }
 
-/** Function log entries the edge runtime printed at or after `sinceMs`. */
+/**
+ * Prints the edge runtime's log lines in [since, until), keeping only the
+ * newest `maxEntries` entries so a busy window is cut on the server. An entry
+ * starts at a line with a level prefix; the lines after it continue it.
+ */
+export function functionLogsCommand(
+  container: string,
+  startMs: number,
+  endMs: number,
+  maxEntries: number,
+): string {
+  const since = (Math.max(0, startMs) / 1000).toFixed(3);
+  const until = (Math.max(0, endMs) / 1000).toFixed(3);
+  return [
+    `out=$(docker logs --timestamps --since ${since} --until ${until} ${container} 2>&1) || { printf '%s\\n' "$out" >&2; exit 1; }`,
+    `printf '%s\\n' "$out" | awk -v n=${maxEntries} '{ line[NR] = $0 } $2 ~ /^\\[(Debug|Info|Warning|Error)\\]/ { start[++count] = NR } END { first = 1; if (count > n) first = start[count - n + 1]; for (i = first; i <= NR; i++) print line[i] }'`,
+  ].join("\n");
+}
+
+/**
+ * Function log entries in [startMs, endMs), newest first and at most `limit`
+ * of them, matching a page of Supabase Cloud's logs API. A full page means
+ * older entries may remain.
+ */
 export async function readSupabaseSelfHostedFunctionLogs({
   instance,
-  sinceMs,
+  startMs,
+  endMs,
+  limit,
+  signal,
 }: {
   instance: InstanceWithSsh;
-  sinceMs: number;
+  startMs: number;
+  endMs: number;
+  limit: number;
+  signal?: AbortSignal;
 }): Promise<SupabaseSelfHostedFunctionLog[]> {
   const container = instance.ssh.functionsContainer;
   assertContainerName(container);
-  const since = (Math.max(0, sinceMs) / 1000).toFixed(3);
+  const pageSize = Math.max(1, Math.floor(limit));
   const output = await withSession(instance, (session) =>
     run(
       session,
       "read function logs",
-      `docker logs --timestamps --since ${since} --tail ${LOG_LINE_LIMIT} ${container} 2>&1`,
+      functionLogsCommand(
+        container,
+        startMs,
+        endMs,
+        pageSize + LOG_ENTRY_MARGIN,
+      ),
+      { signal },
     ),
   );
-  return parseEdgeRuntimeLogs(output);
+  return parseEdgeRuntimeLogs(output)
+    .filter((entry) => entry.timestamp >= startMs && entry.timestamp < endMs)
+    .reverse()
+    .slice(0, pageSize);
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -580,8 +624,13 @@ export function parseEdgeRuntimeLogs(
   output: string,
 ): SupabaseSelfHostedFunctionLog[] {
   const entries: SupabaseSelfHostedFunctionLog[] = [];
-  let current: { timestamp: number; level: string; lines: string[] } | null =
-    null;
+  const seenIds = new Map<string, number>();
+  let current: {
+    rawTimestamp: string;
+    timestamp: number;
+    level: string;
+    lines: string[];
+  } | null = null;
   const finish = () => {
     if (!current) return;
     let message = current.lines.join("\n").replace(ANSI_ESCAPE, "").trimEnd();
@@ -589,7 +638,14 @@ export function parseEdgeRuntimeLogs(
       const owner = STACK_FUNCTION.exec(message)?.[1];
       if (owner && owner !== ROUTER_FUNCTION) message = `[${owner}] ${message}`;
     }
+    // Two entries can share a timestamp; number the later ones.
+    const repeats = seenIds.get(current.rawTimestamp) ?? 0;
+    seenIds.set(current.rawTimestamp, repeats + 1);
     entries.push({
+      id:
+        repeats === 0
+          ? current.rawTimestamp
+          : `${current.rawTimestamp}#${repeats}`,
       timestamp: current.timestamp,
       level:
         current.level === "Error"
@@ -612,7 +668,12 @@ export function parseEdgeRuntimeLogs(
       if (RUNTIME_STARTUP_LINE.test(level[2])) continue;
       const parsed = parseDockerTimestamp(timestamp);
       if (!Number.isFinite(parsed)) continue;
-      current = { timestamp: parsed, level: level[1], lines: [level[2]] };
+      current = {
+        rawTimestamp: timestamp,
+        timestamp: parsed,
+        level: level[1],
+        lines: [level[2]],
+      };
     } else if (current) {
       if (text === "") finish();
       else current.lines.push(text);

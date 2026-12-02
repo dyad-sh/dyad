@@ -9,8 +9,6 @@ import { TelemetrySwitch } from "@/components/TelemetrySwitch";
 import { MaxToolCallStepsSelector } from "@/components/MaxToolCallStepsSelector";
 import { SystemResourceUsageSwitch } from "@/components/SystemResourceUsageSwitch";
 import { useSettings } from "@/hooks/useSettings";
-import { useQueryClient } from "@tanstack/react-query";
-import { queryKeys } from "@/lib/queryKeys";
 import { useAppVersion } from "@/hooks/useAppVersion";
 import { BackButton } from "@/components/ui/back-button";
 import { GitHubIntegration } from "@/components/GitHubIntegration";
@@ -20,6 +18,7 @@ import { VercelIntegration } from "@/components/VercelIntegration";
 import { CloudflareIntegration } from "@/components/CloudflareIntegration";
 import { SupabaseIntegration } from "@/components/SupabaseIntegration";
 import { SupabaseSelfHostedInstancesSettings } from "@/components/SupabaseSelfHosted";
+import { SupabaseEdgeLogPollingSwitch } from "@/components/SupabaseEdgeLogPollingSwitch";
 import { CustomAppsFolderSelector } from "@/components/CustomAppsFolderSelector";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -106,7 +105,6 @@ function SettingsSection({
 }
 
 export default function SettingsPage() {
-  const queryClient = useQueryClient();
   const [isResetDialogOpen, setIsResetDialogOpen] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const appVersion = useAppVersion();
@@ -199,6 +197,9 @@ export default function SettingsPage() {
             </div>
             <div id={SETTING_IDS.supabase} className="space-y-4">
               <SupabaseIntegration />
+              <div id={SETTING_IDS.autoFetchSupabaseEdgeFunctionLogs}>
+                <SupabaseEdgeLogPollingSwitch />
+              </div>
               {/* Shown even with the experiment off, so saved keys can still be removed. */}
               <SupabaseSelfHostedInstancesSettings />
             </div>
@@ -354,41 +355,6 @@ export default function SettingsPage() {
                   Cannot be enabled unless sandbox script execution is on.
                 </p>
               )}
-            </div>
-
-            <div
-              id={SETTING_IDS.enableAppScopedPlugins}
-              className="space-y-1.5"
-            >
-              <div className="flex items-center gap-2">
-                <Switch
-                  id="enable-app-scoped-plugins"
-                  aria-label="Enable app-specific plugin configurations"
-                  checked={!!settings?.enableAppScopedPlugins}
-                  disabled={!settings}
-                  onCheckedChange={(checked) => {
-                    void updateSettings({
-                      enableAppScopedPlugins: checked,
-                    })
-                      // Plugin data is read differently with the experiment
-                      // on and off.
-                      .then(() =>
-                        queryClient.invalidateQueries({
-                          queryKey: queryKeys.mcp.all,
-                        }),
-                      )
-                      .catch(() => {});
-                  }}
-                />
-                <Label htmlFor="enable-app-scoped-plugins">
-                  Enable app-specific plugin configurations
-                </Label>
-              </div>
-              <p className={hint}>
-                Choose which apps each plugin is available in, and give some
-                apps a different configuration of the same plugin, such as a
-                different account or credentials.
-              </p>
             </div>
 
             <div

@@ -24,12 +24,15 @@ import {
   DEFAULT_WORKER_LIFETIME_MS,
   deleteSupabaseSelfHostedFunction,
   deployCommand,
+  functionLogsCommand,
   deploySupabaseSelfHostedFunction,
   parseEdgeRuntimeLogs,
   parseWorkerLifetimeMs,
   readSupabaseSelfHostedFunctionLogs,
 } from "./supabase_self_hosted_functions";
 import recordedLogs from "./__fixtures__/supabase_self_hosted/upstream/edge_runtime_logs.txt?raw";
+
+const logWindow = { startMs: 0, endMs: 1_794_960_000_000, limit: 1000 };
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const key = generateSshKeyPair().private;
@@ -79,6 +82,37 @@ describe("createTarArchive", () => {
 
 // The fake server below lays files out itself, so the shell script that runs
 // inside the container is exercised here with a real sh and tar.
+// Runs the part of the command after `docker logs`, which only needs sh and
+// awk. Not on Windows, where neither is available.
+describe.skipIf(process.platform === "win32")("the log command", () => {
+  function keepNewest(lines: string[], maxEntries: number): string[] {
+    const trim = functionLogsCommand("container", 0, 1, maxEntries).split(
+      "\n",
+    )[1];
+    return execFileSync("sh", ["-c", `out="$LOGS"\n${trim}`], {
+      env: { ...process.env, LOGS: lines.join("\n") },
+    })
+      .toString()
+      .split("\n")
+      .filter(Boolean);
+  }
+
+  const lines = [
+    "2026-11-17T18:00:00.000000001Z [Info] first",
+    "2026-11-17T18:00:01.000000001Z [Error] second",
+    "2026-11-17T18:00:01.000000002Z     at frame",
+    "2026-11-17T18:00:02.000000001Z [Warning] third",
+  ];
+
+  it("keeps the newest entries with their continuation lines", () => {
+    expect(keepNewest(lines, 2)).toEqual(lines.slice(1));
+  });
+
+  it("keeps everything when there are no more entries than the limit", () => {
+    expect(keepNewest(lines, 3)).toEqual(lines);
+  });
+});
+
 describe.skipIf(process.platform === "win32")("the deploy script", () => {
   const MINUTE = 60_000;
   const T0 = 1_795_000_000_000;
@@ -285,6 +319,28 @@ describe("parseEdgeRuntimeLogs", () => {
     expect(entries[0].timestamp).toBe(Date.parse("2026-11-17T17:30:44.785Z"));
   });
 
+  it("gives each entry an id that stays the same across reads", () => {
+    const first = parseEdgeRuntimeLogs(recordedLogs).map((entry) => entry.id);
+    const second = parseEdgeRuntimeLogs(recordedLogs).map((entry) => entry.id);
+
+    expect(new Set(first).size).toBe(first.length);
+    expect(second).toEqual(first);
+  });
+
+  it("numbers entries that share a timestamp", () => {
+    const entries = parseEdgeRuntimeLogs(
+      [
+        "2026-11-17T18:45:55.804643107Z [Info] one",
+        "2026-11-17T18:45:55.804643107Z [Info] two",
+      ].join("\n"),
+    );
+
+    expect(entries.map((entry) => entry.id)).toEqual([
+      "2026-11-17T18:45:55.804643107Z",
+      "2026-11-17T18:45:55.804643107Z#1",
+    ]);
+  });
+
   it("drops the runtime's own startup line", () => {
     // Recorded: Deno.serve prints this whenever a function's worker starts.
     const entries = parseEdgeRuntimeLogs(
@@ -392,29 +448,51 @@ describe("deploying over SSH", () => {
     ]);
   });
 
-  it("reads logs since a time and reuses one connection", async () => {
+  it("reads a time window, newest first, and reuses one connection", async () => {
     ssh!.logs = recordedLogs;
     const instance = instanceFor(ssh!);
 
     const logs = await readSupabaseSelfHostedFunctionLogs({
       instance,
-      sinceMs: 1_794_936_000_123,
+      startMs: 1_794_936_000_123,
+      endMs: 1_794_960_000_000,
+      limit: 1000,
     });
-    await readSupabaseSelfHostedFunctionLogs({ instance, sinceMs: 0 });
+    await readSupabaseSelfHostedFunctionLogs({ ...logWindow, instance });
 
     expect(logs).toHaveLength(8);
-    expect(ssh!.commands[0]).toContain("--since 1794936000.123 ");
+    expect(logs[0].message).toMatch(/^\[hello-logs\] Error: handler failed/);
+    expect(logs[7].timestamp).toBe(Date.parse("2026-11-17T17:30:44.785Z"));
+    expect(ssh!.commands[0]).toContain(
+      "--since 1794936000.123 --until 1794960000.000 ",
+    );
     expect(ssh!.connections).toBe(1);
+  });
+
+  it("drops entries outside the window and returns at most the limit", async () => {
+    ssh!.logs = recordedLogs;
+    const all = parseEdgeRuntimeLogs(recordedLogs);
+
+    const logs = await readSupabaseSelfHostedFunctionLogs({
+      instance: instanceFor(ssh!),
+      startMs: all[1].timestamp,
+      endMs: all[7].timestamp,
+      limit: 3,
+    });
+
+    expect(logs.map((entry) => entry.id)).toEqual(
+      [all[6], all[5], all[4]].map((entry) => entry.id),
+    );
   });
 
   it("reconnects once when the server closed a pooled connection", async () => {
     const instance = instanceFor(ssh!);
-    await readSupabaseSelfHostedFunctionLogs({ instance, sinceMs: 0 });
+    await readSupabaseSelfHostedFunctionLogs({ ...logWindow, instance });
     ssh!.dropConnections();
     await new Promise((resolve) => setTimeout(resolve, 50));
 
     await expect(
-      readSupabaseSelfHostedFunctionLogs({ instance, sinceMs: 0 }),
+      readSupabaseSelfHostedFunctionLogs({ ...logWindow, instance }),
     ).resolves.toEqual([]);
     expect(ssh!.connections).toBe(2);
   });
@@ -424,7 +502,7 @@ describe("deploying over SSH", () => {
     instance.ssh.hostKeyFingerprint = "SHA256:someone-else";
 
     await expect(
-      readSupabaseSelfHostedFunctionLogs({ instance, sinceMs: 0 }),
+      readSupabaseSelfHostedFunctionLogs({ ...logWindow, instance }),
     ).rejects.toThrow("host key changed");
     expect(ssh!.commands).toEqual([]);
   });
@@ -434,8 +512,8 @@ describe("deploying over SSH", () => {
 
     await expect(
       readSupabaseSelfHostedFunctionLogs({
+        ...logWindow,
         instance: instanceFor(ssh!),
-        sinceMs: 0,
       }),
     ).rejects.toMatchObject({
       kind: DyadErrorKind.Precondition,

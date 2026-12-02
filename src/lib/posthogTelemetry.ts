@@ -5,6 +5,7 @@ import {
   MAX_CHAT_TURNS_IN_CONTEXT,
 } from "@/constants/settings_constants";
 import {
+  DEFAULT_AUTO_FETCH_SUPABASE_EDGE_FUNCTION_LOGS,
   DEFAULT_ENABLE_SUGGESTED_PROMPTS,
   DEFAULT_ENABLE_TESTING_FOR_NEW_APPS,
   DEFAULT_MAX_CONCURRENT_TEST_RUNS,
@@ -85,6 +86,7 @@ export type InitialLoadTelemetryInput = {
   codexSubscriptionEnabled: boolean | null;
   appVersion: string;
   platform: string | null;
+  osVersion?: string | null;
   isFirstSession: boolean;
   previousSessionAppSize?: AppSizeTelemetry | null;
   pagefile?: PagefileSettings | null;
@@ -111,6 +113,9 @@ export function getSettingsPersonTelemetryProperties(settings: UserSettings) {
     enableCloudSandbox: settings.experiments?.enableCloudSandbox ?? false,
     enableSuggestedPrompts:
       settings.enableSuggestedPrompts ?? DEFAULT_ENABLE_SUGGESTED_PROMPTS,
+    autoFetchSupabaseEdgeFunctionLogs:
+      settings.autoFetchSupabaseEdgeFunctionLogs ??
+      DEFAULT_AUTO_FETCH_SUPABASE_EDGE_FUNCTION_LOGS,
     blockUnsafeNpmPackages: settings.blockUnsafeNpmPackages ?? true,
     maxToolCallSteps: settings.maxToolCallSteps ?? DEFAULT_MAX_TOOL_CALL_STEPS,
     maxConcurrentTestRuns:
@@ -159,6 +164,7 @@ export function getInitialLoadTelemetryProperties({
   codexSubscriptionEnabled,
   appVersion,
   platform,
+  osVersion,
   isFirstSession,
   previousSessionAppSize,
   pagefile,
@@ -169,6 +175,7 @@ export function getInitialLoadTelemetryProperties({
     claudeSubscriptionEnabled: settings.enableClaudeCodeSubscription ?? false,
     appVersion,
     platform,
+    osVersion: osVersion ?? null,
     releaseChannel: settings.releaseChannel,
     isFirstSession,
     modelProvider: settings.selectedModel.provider,

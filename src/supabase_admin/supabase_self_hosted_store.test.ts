@@ -388,12 +388,16 @@ describe("Supabase operations on a self-hosted project", () => {
       functionName: "hello",
       organizationSlug: null,
     });
-    const logs = await getSupabaseProjectLogs(instance.id, 0);
+    const logs = await getSupabaseProjectLogs(instance.id, {
+      timestampStart: Date.parse("2026-11-17T17:00:00Z"),
+      timestampEnd: Date.parse("2026-11-17T18:00:00Z"),
+    });
 
     expect(edgeSsh!.files.get(container)!.size).toBe(0);
     expect(logs).toEqual({
       result: [
         {
+          id: "2026-11-17T17:30:44.785834986Z",
           timestamp: Date.parse("2026-11-17T17:30:44.785Z"),
           event_message: "[hello] slow path",
           level: "warn",

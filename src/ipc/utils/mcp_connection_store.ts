@@ -1,7 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "../../db";
 import { mcpAppConfigs, mcpServers } from "../../db/schema";
-import { isAppScopedPluginsEnabled } from "./mcp_app_scoped_experiment";
 import {
   appConfigConnection,
   pluginConnection,
@@ -47,11 +46,7 @@ export function appConfigDisplayName(
   return `${pluginName} (${configName})`;
 }
 
-/**
- * The stored connection a ref points at. An app-specific configuration
- * reads as missing while the app-scoped plugins experiment is off, so no
- * channel can connect to it, list its tools or sign it in.
- */
+/** The stored connection a ref points at. */
 export async function readMcpConnection(
   ref: McpConnectionRef,
 ): Promise<McpConnectionRecord | undefined> {
@@ -82,7 +77,6 @@ export async function readMcpConnection(
       catalogSlug: row.catalogSlug,
     };
   }
-  if (!isAppScopedPluginsEnabled()) return undefined;
   const [row] = await db
     .select({
       config: mcpAppConfigs,

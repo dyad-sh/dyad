@@ -196,7 +196,7 @@ export function PreviewPanel() {
     }
   }, []);
 
-  useSupabase({
+  const { edgeLogsWarning } = useSupabase({
     // A self-hosted instance's function logs are read over SSH, so there are
     // none without it.
     edgeLogsProjectId:
@@ -205,6 +205,7 @@ export function PreviewPanel() {
         : app?.supabaseProjectId,
     edgeLogsOrganizationSlug: app?.supabaseOrganizationSlug,
     edgeLogsAppId: app?.id,
+    edgeLogsSelfHosted: !!app?.supabaseSelfHosted,
   });
 
   useEffect(() => {
@@ -362,7 +363,11 @@ export function PreviewPanel() {
                     onToggle={() => setIsConsoleOpen(false)}
                     latestMessage={latestMessage}
                   />
-                  <Console />
+                  <Console
+                    supabaseProjectId={app?.supabaseProjectId}
+                    supabaseOrganizationSlug={app?.supabaseOrganizationSlug}
+                    edgeLogsWarning={edgeLogsWarning}
+                  />
                 </div>
               </Panel>
             </>

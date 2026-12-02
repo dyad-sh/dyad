@@ -38,6 +38,8 @@ export const SETTING_IDS = {
   vercel: "setting-vercel",
   cloudflare: "setting-cloudflare",
   supabase: "setting-supabase",
+  autoFetchSupabaseEdgeFunctionLogs:
+    "setting-auto-fetch-supabase-edge-function-logs",
   neon: "setting-neon",
   enableCloudSandbox: "setting-enable-cloud-sandbox",
   autoApproveNonSchemaSql: "setting-auto-approve-non-schema-sql",
@@ -48,7 +50,6 @@ export const SETTING_IDS = {
   enablePnpmMinimumReleaseAgeWarning:
     "setting-enable-pnpm-minimum-release-age-warning",
   enableMcpToolSearch: "setting-enable-mcp-tool-search",
-  enableAppScopedPlugins: "setting-enable-app-scoped-plugins",
   enableCodeExplorer: "setting-enable-code-explorer",
   runTypeScriptForWholeProject: "setting-run-typescript-for-whole-project",
   enableMultiWindow: "setting-enable-multi-window",
@@ -422,6 +423,26 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     sectionLabel: "Integrations",
   },
   {
+    id: SETTING_IDS.autoFetchSupabaseEdgeFunctionLogs,
+    label: "Automatically fetch Supabase Edge Function logs",
+    description:
+      "Poll Supabase Edge Function logs while the app's Preview tab is visible. Polling uses a lot of Supabase log quota. When off, the agent can still fetch logs on demand",
+    keywords: [
+      "supabase",
+      "edge function",
+      "functions",
+      "logs",
+      "polling",
+      "poll",
+      "background",
+      "console",
+      "quota",
+      "usage",
+    ],
+    sectionId: SECTION_IDS.integrations,
+    sectionLabel: "Integrations",
+  },
+  {
     id: SETTING_IDS.neon,
     label: "Neon Integration",
     description: "Connect your Neon database",
@@ -584,15 +605,6 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     description:
       "When many MCP tools are enabled, let the agent search for the tools on demand instead of listing every tool in its context. Requires sandbox script execution",
     keywords: ["mcp", "search", "tools", "agent", "sandbox", "context"],
-    sectionId: SECTION_IDS.experiments,
-    sectionLabel: "Experiments",
-  },
-  {
-    id: SETTING_IDS.enableAppScopedPlugins,
-    label: "Enable app-specific plugin configurations",
-    description:
-      "Choose which apps each plugin is available in, and give some apps a different configuration of the same plugin",
-    keywords: ["mcp", "plugins", "apps", "scope", "configuration", "accounts"],
     sectionId: SECTION_IDS.experiments,
     sectionLabel: "Experiments",
   },

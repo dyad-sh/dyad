@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -239,39 +239,68 @@ describe("git worktree helpers", () => {
   });
 
   it("finds conflicts without markers that were left as Git wrote them", async () => {
-    await commitFile(repo, "src/deleted.ts", "v1\n", "add deleted");
-    await commitFile(repo, "logo.bin", "\0base\n", "add logo");
-    await createWorkspace();
-    // The chat changes a file the target deletes, a binary file both change,
-    // and a text file both change.
-    await commitFile(worktree, "src/deleted.ts", "chat\n", "chat edits");
-    await commitFile(worktree, "logo.bin", "\0chat\n", "chat logo");
-    await commitFile(worktree, "src/App.tsx", "chat\n", "chat text");
-    await git(repo, ["rm", "-q", "src/deleted.ts"]);
-    await git(repo, ["commit", "-m", "target deletes"]);
-    await commitFile(repo, "logo.bin", "\0target\n", "target logo");
-    await commitFile(repo, "src/App.tsx", "target\n", "target text");
-    const merge = await mergeIntoWorkspace({
-      worktreePath: worktree,
-      ref: "main",
-      message: "Combine main",
-      allowFastForward: false,
+    // Explicit index stages, as a merge would leave them (a merge can leave
+    // stage-0 entries on Windows): the chat changed a file the target
+    // deleted, both changed a binary file, and both changed a text file.
+    const blob = async (name: string, content: string) => {
+      const file = path.join(root, `blob-${name}`);
+      await fs.promises.writeFile(file, content);
+      return git(repo, ["hash-object", "-w", "--no-filters", file]);
+    };
+    const [deletedBase, deletedChat] = [
+      await blob("deleted-base", "v1\n"),
+      await blob("deleted-chat", "chat\n"),
+    ];
+    const [logoBase, logoChat, logoTarget] = [
+      await blob("logo-base", "\0base\n"),
+      await blob("logo-chat", "\0chat\n"),
+      await blob("logo-target", "\0target\n"),
+    ];
+    const [textBase, textChat, textTarget] = [
+      await blob("text-base", "base\n"),
+      await blob("text-chat", "chat\n"),
+      await blob("text-target", "target\n"),
+    ];
+    execFileSync("git", ["update-index", "--index-info"], {
+      cwd: repo,
+      input: [
+        `0 ${"0".repeat(40)}\tsrc/App.tsx`,
+        `100644 ${deletedBase} 1\tsrc/deleted.ts`,
+        `100644 ${deletedChat} 2\tsrc/deleted.ts`,
+        `100644 ${logoBase} 1\tlogo.bin`,
+        `100644 ${logoChat} 2\tlogo.bin`,
+        `100644 ${logoTarget} 3\tlogo.bin`,
+        `100644 ${textBase} 1\tsrc/App.tsx`,
+        `100644 ${textChat} 2\tsrc/App.tsx`,
+        `100644 ${textTarget} 3\tsrc/App.tsx`,
+        "",
+      ].join("\n"),
     });
-    expect(merge.kind).toBe("conflicts");
+    // What Git writes: the surviving and our binary side as they are, and
+    // the text conflict marked up.
+    await fs.promises.mkdir(path.join(repo, "src"), { recursive: true });
+    await fs.promises.writeFile(path.join(repo, "src/deleted.ts"), "chat\n");
+    await fs.promises.writeFile(path.join(repo, "logo.bin"), "\0chat\n");
+    await fs.promises.writeFile(
+      path.join(repo, "src/App.tsx"),
+      "<<<<<<< ours\nchat\n=======\ntarget\n>>>>>>> theirs\n",
+    );
 
     // The text conflict has markers, so only the other two are listed.
-    expect(
-      (await listUntouchedConflictsWithoutMarkers(worktree)).sort(),
-    ).toEqual(["logo.bin", "src/deleted.ts"]);
+    expect((await listUntouchedConflictsWithoutMarkers(repo)).sort()).toEqual([
+      "logo.bin",
+      "src/deleted.ts",
+    ]);
     // Keeping our side of the text conflict exactly is a resolution.
-    await fs.promises.writeFile(path.join(worktree, "src/App.tsx"), "chat\n");
-    expect(
-      (await listUntouchedConflictsWithoutMarkers(worktree)).sort(),
-    ).toEqual(["logo.bin", "src/deleted.ts"]);
+    await fs.promises.writeFile(path.join(repo, "src/App.tsx"), "chat\n");
+    expect((await listUntouchedConflictsWithoutMarkers(repo)).sort()).toEqual([
+      "logo.bin",
+      "src/deleted.ts",
+    ]);
     // Staging keeps a file as it is; deleting it resolves it too.
-    await git(worktree, ["add", "logo.bin"]);
-    await fs.promises.rm(path.join(worktree, "src/deleted.ts"));
-    expect(await listUntouchedConflictsWithoutMarkers(worktree)).toEqual([]);
+    await git(repo, ["add", "logo.bin"]);
+    await fs.promises.rm(path.join(repo, "src/deleted.ts"));
+    expect(await listUntouchedConflictsWithoutMarkers(repo)).toEqual([]);
   });
 
   it("leaves a conflicted merge in progress that linked-worktree checks can see", async () => {

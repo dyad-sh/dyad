@@ -567,6 +567,10 @@ worktree use the app's original folder.
 - `execGit` does not force `LC_ALL=C`, so Git's stderr follows the user's
   locale. Decide from exit codes and the folder/repository state, never by
   matching message text (see `removeLinkedWorktree`, `readMergeConflicts`).
+- `execGit` runs dugite's bundled Git (`node_modules/dugite/git/bin/git`,
+  2.47.3), not the system `git` that test fixtures and your shell use. Check
+  Git behavior you rely on with the bundled binary: system Git 2.53 skips the
+  index refresh in `git --no-optional-locks diff`, the bundled one does not.
 - Compare worktree paths with `fs.realpathSync.native` (or
   `fs.promises.realpath`), never `fs.realpathSync`: on Windows the JS version
   keeps 8.3 short names (`RUNNER~1`) and the caller's casing, while Git

@@ -16,6 +16,7 @@ function entryOf(overrides: Partial<McpCatalogEntry> = {}): McpCatalogEntry {
 function serverOf(overrides: Partial<McpServer> = {}): McpServer {
   return {
     id: 1,
+    connection: { serverId: overrides.id ?? 1, appConfigId: null },
     name: "Example",
     transport: "http",
     command: null,
@@ -26,11 +27,15 @@ function serverOf(overrides: Partial<McpServer> = {}): McpServer {
     enabled: true,
     oauthEnabled: false,
     oauthConnected: false,
+    oauthUnreadable: false,
     oauthCallbackPort: null,
     oauthClientId: null,
     envUnreadable: false,
     headersUnreadable: false,
     catalogSlug: "example",
+    defaultScope: "all",
+    defaultAppIds: [],
+    appConfigCount: 0,
     createdAt: new Date(0),
     updatedAt: new Date(0),
     ...overrides,
@@ -41,18 +46,18 @@ function statusFor({
   entry = entryOf(),
   server,
   added = true,
-  connectingServerId = null,
+  connectingKey = null,
 }: {
   entry?: McpCatalogEntry;
   server?: McpServer;
   added?: boolean;
-  connectingServerId?: number | null;
+  connectingKey?: string | null;
 } = {}) {
   return catalogCardStatus({
     entry,
     addedSlugs: new Set(added ? [entry.slug] : []),
     serverBySlug: new Map(server ? [[entry.slug, server]] : []),
-    connectingServerId,
+    connectingKey,
   });
 }
 
@@ -70,9 +75,20 @@ describe("catalogCardStatus", () => {
       statusFor({
         entry: entryOf({ oauth: { required: true } }),
         server: serverOf({ oauthEnabled: true }),
-        connectingServerId: 1,
+        connectingKey: "1",
       }),
     ).toBe("connecting");
+  });
+
+  it("ignores a connect in flight for one of the plugin's app-specific configurations", () => {
+    // The catalog card shows the plugin's default configuration.
+    expect(
+      statusFor({
+        entry: entryOf({ oauth: { required: true } }),
+        server: serverOf({ oauthEnabled: true, oauthConnected: true }),
+        connectingKey: "1:5",
+      }),
+    ).toBe("added");
   });
 
   it("reports a required-OAuth server that hasn't connected", () => {

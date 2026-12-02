@@ -182,6 +182,7 @@
     "sessionUploadFailed": "채팅 세션을 업로드하지 못했습니다. 세션 없이 신고서를 제출합니다.",
     "systemInfoFailed": "시스템 정보를 포함하지 못했습니다. 해당 정보 없이 신고서를 제출합니다.",
     "screenshotRestoreFailed": "스크린샷을 복원하지 못했습니다. 스크린샷 없이 신고서를 제출합니다.",
+    "screenshotClipboardRetry": "스크린샷을 복사하지 못했습니다. 다시 시도하거나 스크린샷을 제거하고 이미지 없이 신고서를 제출하세요.",
     "screenshotDropped": "스크린샷을 더 이상 복원할 수 없어 이 신고서에서 제거했습니다.",
     "screenshotUploadFailed": "스크린샷을 첨부하지 못했습니다. 대신 이슈에 붙여넣을 수 있도록 Dyad가 클립보드에 복사해 둡니다.",
     "filingFailed": "신고서를 제출하는 중 문제가 발생했습니다. 다시 시도해 주세요.",
@@ -190,6 +191,7 @@
     "providers": "사용자 지정 제공자 및 모델",
     "mcpServers": "MCP 서버",
     "memoryDiagnostics": "메모리 진단",
+    "performanceSnapshot": "성능 스냅샷",
     "settingsLabel": "설정",
     "notAvailable": "사용할 수 없음",
     "screenshot": "스크린샷",
@@ -284,6 +286,7 @@
     "queueAllTests": "모든 테스트를 대기열에 추가",
     "retryRun": "다시 시도",
     "runAgain": "다시 실행",
+    "selectionAlreadyRunning": "이미 실행 중입니다. 이 실행이 끝난 후 다시 실행하세요.",
     "testGate": {
       "settingsLoading": "설정을 불러오는 중…",
       "settingsUnavailable": "Dyad가 설정을 불러오지 못해 테스트가 어떻게 실행될지 알 수 없습니다.",
@@ -834,7 +837,14 @@
       "connectFailed": "Neon 연결에 실패했습니다",
       "removeCloudflareEnvVars": "Cloudflare에서 Neon 시크릿 제거",
       "removeCloudflareEnvVarsHelp": "연결된 Worker가 연결 해제된 데이터베이스를 가리키지 않도록 DATABASE_URL 및 NEON_AUTH_BASE_URL을 삭제합니다.",
-      "failedRemoveCloudflareEnvVars": "연결은 해제되었지만 Cloudflare에서 Neon 시크릿 제거에 실패했습니다."
+      "failedRemoveCloudflareEnvVars": "연결은 해제되었지만 Cloudflare에서 Neon 시크릿 제거에 실패했습니다.",
+      "reconnectTitle": "Neon 다시 연결",
+      "reconnectDescription": "Dyad가 Neon 프로젝트에 접근할 수 있도록 다시 로그인하세요. 기존 프로젝트 연결은 유지됩니다.",
+      "projectAccessRequired": "이 Neon 계정은 연결된 프로젝트에 접근할 수 없습니다. 접근 권한이 있는 계정으로 로그인하세요. 기존 프로젝트 연결은 유지됩니다.",
+      "projectNotFound": "Dyad에서 연결된 Neon 프로젝트를 찾을 수 없습니다. 프로젝트가 삭제되었거나 이 Neon 계정에 접근 권한이 없을 수 있습니다. 접근 권한이 있는 계정으로 로그인하거나, 앱의 Neon 데이터베이스 설정에서 프로젝트 연결 해제를 사용해 다른 프로젝트를 연결하세요.",
+      "signInAnotherAccount": "다른 계정으로 로그인",
+      "waitingForSignIn": "Neon 로그인 대기 중…",
+      "reconnectedSuccess": "Neon에 다시 연결되었습니다."
     },
     "db": {
       "projectInfo": "{{provider}} 프로젝트 정보",

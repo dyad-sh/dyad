@@ -32,7 +32,8 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { eq } from "drizzle-orm";
 
 import { apps, chats } from "@/db/schema";
-import { writeSettings } from "@/main/settings";
+import { DyadError, DyadErrorKind, isDyadError } from "@/errors/dyad_error";
+import { readSettings, writeSettings } from "@/main/settings";
 import {
   setupHybridChatHarness,
   type HybridChatHarness,
@@ -43,7 +44,15 @@ import { neonPreviewDomainService } from "@/ipc/services/neon_preview_domain_ser
 import * as appEnvVars from "@/ipc/utils/app_env_var_utils";
 import { ipc } from "@/ipc/types";
 import * as neonManagement from "@/neon_admin/neon_management_client";
+import * as rateLimitRetry from "@/ipc/utils/retryWithRateLimit";
 import * as dependencies from "@/ipc/processors/executeAddDependency";
+import { shouldFilterTelemetryException } from "@/ipc/utils/telemetry";
+import { handleNeonOAuthReturn } from "@/neon_admin/neon_return_handler";
+import {
+  NEON_PROJECT_ACCESS_DENIED_MESSAGE,
+  NEON_PROJECT_NOT_FOUND_MESSAGE,
+  NEON_RECONNECT_REQUIRED_MESSAGE,
+} from "@/shared/neon_auth";
 
 type TestApp = {
   appId: number;
@@ -163,6 +172,87 @@ describe("Neon branch actions (integration)", () => {
   async function appRow(appId: number) {
     return harness.db.query.apps.findFirst({ where: eq(apps.id, appId) });
   }
+
+  it("preserves Auth errors across the projects IPC boundary and filters them from telemetry", async () => {
+    const client = vi
+      .spyOn(neonManagement, "getNeonClient")
+      .mockRejectedValue(new DyadError("Reconnect Neon", DyadErrorKind.Auth));
+    try {
+      const error = await ipc.neon
+        .listProjects()
+        .catch((error: unknown) => error);
+      expect(error).toBeInstanceOf(DyadError);
+      expect(error).toMatchObject({ kind: DyadErrorKind.Auth });
+      expect(shouldFilterTelemetryException(error)).toBe(true);
+    } finally {
+      client.mockRestore();
+    }
+  });
+
+  it.each([
+    [401, DyadErrorKind.Auth, NEON_RECONNECT_REQUIRED_MESSAGE, true],
+    [403, DyadErrorKind.Auth, NEON_PROJECT_ACCESS_DENIED_MESSAGE, undefined],
+    [404, DyadErrorKind.NotFound, NEON_PROJECT_NOT_FOUND_MESSAGE, undefined],
+  ] as const)(
+    "keeps the linked project when Neon rejects it with HTTP %s",
+    async (status, kind, message, reconnectRequired) => {
+      const app = await createApp("reconnect-no-access", "vite");
+      await harness.db
+        .update(apps)
+        .set({
+          neonProjectId: "original-project",
+          neonActiveBranchId: "original-branch",
+        })
+        .where(eq(apps.id, app.appId));
+      writeSettings({
+        neon: { accessToken: { value: "old" }, reconnectRequired: true },
+      });
+      handleNeonOAuthReturn({
+        token: "new-access",
+        refreshToken: "new-refresh",
+        expiresIn: 3600,
+      });
+      // Test builds use a mock Neon client, so build the real one from the
+      // stored credentials and fail it at the HTTP layer: its own 401
+      // handling must run.
+      const client = neonManagement.createNeonApiClient(
+        "new-access",
+        readSettings(),
+      );
+      client.instance.defaults.adapter = async (config) => {
+        throw Object.assign(
+          new Error(`Request failed with status code ${status}`),
+          { config, response: { status, data: {}, headers: {} } },
+        );
+      };
+      const mockClient = vi
+        .spyOn(neonManagement, "getNeonClient")
+        .mockResolvedValue(client);
+      const refresh = vi
+        .spyOn(rateLimitRetry, "fetchWithRetry")
+        .mockResolvedValue(
+          new Response(JSON.stringify({ error: "invalid_grant" }), {
+            status: 400,
+          }),
+        );
+      try {
+        await expect(
+          ipc.neon.getProject({ appId: app.appId }),
+        ).rejects.toMatchObject({ kind, message });
+        expect(await appRow(app.appId)).toMatchObject({
+          neonProjectId: "original-project",
+          neonActiveBranchId: "original-branch",
+        });
+        // Only a rejected token (401) asks the user to sign in again.
+        expect(readSettings().neon?.reconnectRequired).toBe(reconnectRequired);
+        expect(readSettings().neon?.accessToken?.value).toBe("new-access");
+        expect(refresh).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+      } finally {
+        mockClient.mockRestore();
+        refresh.mockRestore();
+      }
+    },
+  );
 
   async function waitForEnv(appDir: string, expected: string): Promise<string> {
     let contents = "";
@@ -503,4 +593,65 @@ describe("Neon branch actions (integration)", () => {
     row = await appRow(app.appId);
     expect(row?.neonActiveBranchId).toBe("test-development-branch-id");
   }, 90_000);
+
+  it("classifies getProject failures instead of rethrowing the raw Neon SDK error", async () => {
+    const app = await createApp("get-project-errors");
+    await harness.db
+      .update(apps)
+      .set({ neonProjectId: "test-project-id" })
+      .where(eq(apps.id, app.appId));
+    connectNeonAccount();
+    // Shaped like the AxiosError the Neon SDK throws, including the request
+    // config that carries the access token.
+    const sdkError = (status: number) =>
+      Object.assign(new Error(`Request failed with status code ${status}`), {
+        name: "AxiosError",
+        config: {
+          headers: { Authorization: "Bearer fake-neon-access-token" },
+        },
+        response: { status, data: { message: "neon detail" } },
+      });
+    const client = await neonManagement.getNeonClient();
+    const mockClient = vi
+      .spyOn(neonManagement, "getNeonClient")
+      .mockResolvedValue(
+        Object.assign(client, {
+          getProject: vi
+            .fn()
+            .mockRejectedValueOnce(sdkError(401))
+            .mockRejectedValueOnce(sdkError(500)),
+        }),
+      );
+    const failure = (appId: number) =>
+      ipc.neon.getProject({ appId }).then(
+        () => {
+          throw new Error("expected getProject to fail");
+        },
+        (error: unknown) => error,
+      );
+    try {
+      // Rejected credentials: the user must reconnect Neon.
+      const unauthorized = await failure(app.appId);
+      expect(isDyadError(unauthorized)).toBe(true);
+      expect((unauthorized as DyadError).kind).toBe(DyadErrorKind.Auth);
+      expect((unauthorized as Error).message).toContain(
+        "Request failed with status code 401 neon detail",
+      );
+      expect((unauthorized as Error).message).not.toContain(
+        "fake-neon-access-token",
+      );
+
+      // Any other provider failure is an upstream error.
+      const serverError = await failure(app.appId);
+      expect(isDyadError(serverError)).toBe(true);
+      expect((serverError as DyadError).kind).toBe(DyadErrorKind.External);
+
+      // Errors that are already classified keep their kind.
+      const missingApp = await failure(999_999);
+      expect(isDyadError(missingApp)).toBe(true);
+      expect((missingApp as DyadError).kind).toBe(DyadErrorKind.NotFound);
+    } finally {
+      mockClient.mockRestore();
+    }
+  });
 });

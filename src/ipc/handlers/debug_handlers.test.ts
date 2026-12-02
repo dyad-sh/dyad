@@ -1,10 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { systemContracts } from "../types/system";
+import {
+  retainCapture,
+  getCapture,
+  discardCapture,
+} from "../utils/screenshot_captures";
 import { miscContracts } from "../types/misc";
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<unknown, (event: unknown, req: unknown) => Promise<any>>(),
   readEffectiveSettings: vi.fn(),
   readSettings: vi.fn(),
+  writeClipboardImage: vi.fn(),
+}));
+
+vi.mock("@/main/clipboard_image", () => ({
+  writeClipboardImage: mocks.writeClipboardImage,
 }));
 
 vi.mock("electron", () => ({
@@ -109,5 +120,104 @@ describe("getSessionDebugBundle", () => {
     const bundle = await handler({}, { chatId: 1 });
 
     expect(bundle.settings.blockUnsafeNpmPackages).toBe(false);
+  });
+
+  it("includes the latest performance snapshot", async () => {
+    const lastKnownPerformance = {
+      timestamp: Date.now(),
+      memoryUsageMB: 400,
+      processCpuPercent: { browser: 0.3, tab: 85 },
+      uiRendererCpuPercent: 80,
+    };
+    const settings = {
+      selectedModel: { provider: "auto", name: "auto" },
+      providerSettings: {},
+      lastKnownPerformance,
+    };
+    mocks.readSettings.mockReturnValue(settings);
+    mocks.readEffectiveSettings.mockResolvedValue(settings);
+
+    const handler = mocks.handlers.get(miscContracts.getSessionDebugBundle)!;
+    const bundle = await handler({}, { chatId: 1 });
+
+    expect(bundle.performance).toEqual(lastKnownPerformance);
+  });
+
+  it("leaves out a snapshot written by an earlier session", async () => {
+    const settings = {
+      selectedModel: { provider: "auto", name: "auto" },
+      providerSettings: {},
+      lastKnownPerformance: {
+        // Before this process started.
+        timestamp: Date.now() - process.uptime() * 1000 - 60_000,
+        memoryUsageMB: 400,
+        processCpuPercent: { tab: 85 },
+      },
+    };
+    mocks.readSettings.mockReturnValue(settings);
+    mocks.readEffectiveSettings.mockResolvedValue(settings);
+
+    const handler = mocks.handlers.get(miscContracts.getSessionDebugBundle)!;
+    const bundle = await handler({}, { chatId: 1 });
+
+    expect(bundle.performance).toBeNull();
+  });
+
+  it("reports no performance snapshot before the first heartbeat", async () => {
+    const settings = {
+      selectedModel: { provider: "auto", name: "auto" },
+      providerSettings: {},
+    };
+    mocks.readSettings.mockReturnValue(settings);
+    mocks.readEffectiveSettings.mockResolvedValue(settings);
+
+    const handler = mocks.handlers.get(miscContracts.getSessionDebugBundle)!;
+    const bundle = await handler({}, { chatId: 1 });
+
+    expect(bundle.performance).toBeNull();
+  });
+});
+
+describe("screenshot clipboard handoff", () => {
+  beforeEach(() => {
+    mocks.handlers.clear();
+    mocks.writeClipboardImage.mockReset();
+    registerDebugHandlers();
+  });
+  it("retains the capture until the asynchronous clipboard write finishes", async () => {
+    const id = "clipboard-pending";
+    const image = {} as Electron.NativeImage;
+    retainCapture(id, image);
+    let finish!: () => void;
+    mocks.writeClipboardImage.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const result = mocks.handlers.get(systemContracts.recopyScreenshot)!(
+      {},
+      { captureId: id },
+    );
+    expect(getCapture(id)).toBe(image);
+    finish();
+    await expect(result).resolves.toEqual({ copied: true });
+    expect(getCapture(id)).toBeUndefined();
+  });
+  it("preserves the capture if clipboard access fails", async () => {
+    const id = "clipboard-failed";
+    const image = {} as Electron.NativeImage;
+    retainCapture(id, image);
+    mocks.writeClipboardImage.mockRejectedValue(new Error("clipboard denied"));
+    try {
+      await expect(
+        mocks.handlers.get(systemContracts.recopyScreenshot)!(
+          {},
+          { captureId: id },
+        ),
+      ).resolves.toEqual({ copied: false, retained: true });
+      expect(getCapture(id)).toBe(image);
+    } finally {
+      discardCapture(id);
+    }
   });
 });

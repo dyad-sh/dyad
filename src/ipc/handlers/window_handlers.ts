@@ -89,6 +89,8 @@ export function registerWindowHandlers() {
         previousSessionAppSize: narrowed?.success ? narrowed.data : null,
         // Started at launch; by now it has long resolved (or timed out).
         pagefile: await queryWindowsPagefileSettings(),
+        // The renderer's user agent reports every Mac as 10.15.7.
+        osVersion: process.getSystemVersion(),
       };
     },
   );

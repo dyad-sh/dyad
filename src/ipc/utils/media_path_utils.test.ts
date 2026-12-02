@@ -533,3 +533,18 @@ describe("manifest with extracted archive entries", () => {
     expect(await listStoredAttachments(appPath)).toEqual([]);
   });
 });
+
+describe("shell reviewer .dyad subdir classification", () => {
+  it("classifies every Dyad-managed .dyad subdir exactly once", async () => {
+    const mod = await import("./media_path_utils");
+    const subdirs = Object.entries(mod)
+      .filter(([name]) => /^DYAD_[A-Z_]+_SUBDIR$/.test(name))
+      .map(([, value]) => value);
+    const classified = [
+      ...mod.DYAD_REVIEWER_PRIVATE_SUBDIRS,
+      ...mod.DYAD_REVIEWER_INSPECTABLE_SUBDIRS,
+    ];
+    expect(new Set(classified).size).toBe(classified.length);
+    expect([...subdirs].sort()).toEqual([...classified].sort());
+  });
+});

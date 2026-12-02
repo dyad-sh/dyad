@@ -4,15 +4,37 @@ import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { McpServer } from "@/ipc/types";
+import type { McpConnectionRef } from "@/shared/mcp_connection_ref";
 import { CatalogBadge } from "./CatalogBadge";
 import { PluginIcon } from "./PluginIcon";
 import type { ConnectFeedback } from "./usePluginConnect";
+
+// Empty for a plugin whose default serves every app and that has no
+// app-specific configurations.
+function appScopeSummary(s: McpServer): string[] {
+  const parts: string[] = [];
+  // "Selected" with no apps chosen serves no app either.
+  if (s.defaultScope === "selected" && s.defaultAppIds.length > 0) {
+    parts.push("Default: some apps");
+  } else if (s.defaultScope !== "all") {
+    parts.push("Default: no apps");
+  }
+  if (s.appConfigCount > 0) {
+    parts.push(
+      `${s.appConfigCount} app-specific configuration${
+        s.appConfigCount === 1 ? "" : "s"
+      }`,
+    );
+  }
+  return parts;
+}
 
 export function PluginSummaryCard({
   server: s,
   iconUrl,
   needsSetup,
   setupLocked,
+  switchLocked,
   toolCount,
   enabledToolCount,
   discoveryFailed,
@@ -30,6 +52,8 @@ export function PluginSummaryCard({
   needsSetup: boolean;
   /** Setup is unfinished or its catalog entry hasn't resolved; lock controls. */
   setupLocked: boolean;
+  /** The plugin switch can't be used yet; see pluginSwitchLocked. */
+  switchLocked: boolean;
   toolCount: number | null;
   enabledToolCount: number | null;
   /** Discovery settled without a tool list (unreachable or unauthorized). */
@@ -42,7 +66,7 @@ export function PluginSummaryCard({
    * slot, so starting a second flow is blocked, not just this card's.
    */
   connectDisabled: boolean;
-  onConnect: (serverId: number) => void;
+  onConnect: (connection: McpConnectionRef) => void;
   onToggleEnabled: (serverId: number, currentEnabled: boolean) => void;
   onOpen: (serverId: number) => void;
 }) {
@@ -92,7 +116,9 @@ export function PluginSummaryCard({
                 </span>
               ) : s.oauthEnabled && !s.oauthConnected ? (
                 <span className="text-xs font-medium px-2 py-1 rounded-full shrink-0 text-amber-600 bg-amber-50 dark:bg-amber-900/30 dark:text-amber-300 border border-amber-500/50">
-                  Not connected
+                  {s.oauthUnreadable
+                    ? "Saved credentials unavailable"
+                    : "Not connected"}
                 </span>
               ) : null}
             </CardTitle>
@@ -101,6 +127,14 @@ export function PluginSummaryCard({
               {s.url ? ` · ${s.url}` : ""}
               {s.command ? ` · ${s.command}` : ""}
             </div>
+            {appScopeSummary(s).map((line) => (
+              <div
+                key={line}
+                className="text-xs text-muted-foreground truncate"
+              >
+                {line}
+              </div>
+            ))}
           </div>
         </div>
         <div className="mt-3 flex items-center justify-between gap-2">
@@ -118,10 +152,16 @@ export function PluginSummaryCard({
               {s.oauthEnabled && !s.oauthConnected && !setupLocked && (
                 <Button
                   size="sm"
-                  onClick={() => onConnect(s.id)}
-                  disabled={connectDisabled}
+                  onClick={() =>
+                    s.oauthUnreadable ? onOpen(s.id) : onConnect(s.connection)
+                  }
+                  disabled={!s.oauthUnreadable && connectDisabled}
                 >
-                  {isConnecting ? "Connecting…" : "Connect"}
+                  {s.oauthUnreadable
+                    ? "Review connection"
+                    : isConnecting
+                      ? "Connecting…"
+                      : "Connect"}
                 </Button>
               )}
               <Label
@@ -134,7 +174,7 @@ export function PluginSummaryCard({
                 id={`plugin-enabled-${s.id}`}
                 aria-label={`Enabled toggle for ${s.name}`}
                 checked={!!s.enabled}
-                disabled={setupLocked}
+                disabled={switchLocked}
                 onCheckedChange={() => onToggleEnabled(s.id, !!s.enabled)}
               />
             </div>

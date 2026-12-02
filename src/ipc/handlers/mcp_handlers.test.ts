@@ -94,8 +94,10 @@ vi.mock("@/db", () => ({
       },
     })),
     select: vi.fn(() => ({
-      from: () => {
-        const all = [...dbStore.values()];
+      from: (table: { id?: unknown }) => {
+        // Only plugin rows are stored; app-specific configuration tables
+        // read as empty.
+        const all = table?.id === "id" ? [...dbStore.values()] : [];
         return Object.assign(Promise.resolve(all), {
           where: (cond: { value?: unknown; notNull?: boolean }) =>
             Promise.resolve(
@@ -144,6 +146,9 @@ vi.mock("@/db", () => ({
 }));
 
 vi.mock("@/db/schema", () => ({
+  // App-specific plugin configurations; these tests only use plugin rows.
+  mcpAppConfigs: { id: "app_config_id", oauthState: "app_config_oauth_state" },
+  mcpServerDefaultApps: { serverId: "default_app_server_id" },
   mcpServers: { id: "id" },
 }));
 
@@ -252,7 +257,48 @@ describe("mcp updateServer handler", () => {
   it("disposes the cached MCP client so the next use rebuilds with the new config", async () => {
     seedRow({ id: 44 });
     await invoke("mcp:update-server", { id: 44, name: "renamed" });
-    expect(disposeMock).toHaveBeenCalledWith(44);
+    expect(disposeMock).toHaveBeenCalledWith({
+      serverId: 44,
+      appConfigId: null,
+    });
+  });
+
+  it("preserves unreadable secret columns on unrelated edits and permits deliberate replacement", async () => {
+    const raw = Buffer.from("v10unreadable").toString("base64");
+    seedRow({
+      id: 75,
+      envEncrypted: raw,
+      headersEncrypted: raw,
+      oauthState: raw,
+    });
+    const listed = await invoke<Array<Record<string, unknown>>>(
+      "mcp:list-servers",
+      undefined,
+    );
+    expect(listed.find((server) => server.id === 75)).toMatchObject({
+      oauthConnected: false,
+      oauthUnreadable: true,
+    });
+    expect(listed.find((server) => server.id === 75)).not.toHaveProperty(
+      "oauthState",
+    );
+    await invoke("mcp:update-server", { id: 75, name: "renamed" });
+    expect(dbStore.get(75)).toMatchObject({
+      envEncrypted: raw,
+      headersEncrypted: raw,
+      oauthState: raw,
+    });
+    await invoke("mcp:update-server", {
+      id: 75,
+      envJson: { KEY: "replacement" },
+    });
+    expect(dbStore.get(75)?.envEncrypted).not.toBe(raw);
+    expect(dbStore.get(75)).toMatchObject({
+      headersEncrypted: raw,
+      oauthState: raw,
+    });
+    await invoke("mcp:update-server", { id: 75, oauthEnabled: false });
+    expect(dbStore.get(75)?.oauthState).toBeNull();
   });
 
   it.each([
@@ -267,7 +313,7 @@ describe("mcp updateServer handler", () => {
     seedRow({ id: 45 });
     await invoke("mcp:update-server", { id: 45, ...change });
     expect(withMcpOAuthServerMutationMock).toHaveBeenCalledWith(
-      45,
+      { serverId: 45, appConfigId: null },
       expect.stringMatching(/configuration changed/),
       expect.any(Function),
     );
@@ -290,15 +336,18 @@ describe("mcp destructive OAuth boundaries", () => {
     seedRow({ id: 47 });
     await invoke("mcp:delete-server", 47);
     expect(withMcpOAuthServerMutationMock).toHaveBeenCalledWith(
-      47,
+      { serverId: 47, appConfigId: null },
       expect.stringMatching(/deleted/),
       expect.any(Function),
     );
   });
 
   it("routes disconnect through the server-scoped OAuth cancellation path", async () => {
-    await invoke("mcp:disconnect-oauth", 48);
-    expect(disconnectOAuthMock).toHaveBeenCalledWith(48);
+    await invoke("mcp:disconnect-oauth", { serverId: 48, appConfigId: null });
+    expect(disconnectOAuthMock).toHaveBeenCalledWith({
+      serverId: 48,
+      appConfigId: null,
+    });
   });
 });
 
@@ -544,9 +593,14 @@ describe("mcp listTools handler", () => {
   it("caps listing tools at 8s so a hung server can't freeze the tools list", async () => {
     getClientMock.mockResolvedValueOnce({ tools: vi.fn(async () => ({})) });
 
-    await invoke("mcp:list-tools", 3);
+    await invoke("mcp:list-tools", { serverId: 3, appConfigId: null });
 
-    expect(listToolsWithinMock).toHaveBeenCalledWith(3, { timeoutMs: 8_000 });
+    expect(listToolsWithinMock).toHaveBeenCalledWith(
+      { serverId: 3, appConfigId: null },
+      {
+        timeoutMs: 8_000,
+      },
+    );
   });
 
   it("returns an empty list (not a crash) when getClient throws", async () => {
@@ -561,7 +615,10 @@ describe("mcp listTools handler", () => {
       ),
     );
 
-    const result = await invoke("mcp:list-tools", 1);
+    const result = await invoke("mcp:list-tools", {
+      serverId: 1,
+      appConfigId: null,
+    });
     expect(result).toMatchObject({ tools: [], status: "error" });
   });
 
@@ -575,7 +632,10 @@ describe("mcp listTools handler", () => {
       .mockRejectedValueOnce(new Error("401 Unauthorized"));
     getClientMock.mockResolvedValueOnce({ tools: failingTools });
 
-    const result = await invoke("mcp:list-tools", 2);
+    const result = await invoke("mcp:list-tools", {
+      serverId: 2,
+      appConfigId: null,
+    });
     expect(result).toEqual({
       tools: [],
       status: "unauthorized",
@@ -587,7 +647,9 @@ describe("mcp listTools handler", () => {
   it("returns the protocol version failure for display", async () => {
     const message = "Server's protocol version is not supported: 2025-11-25";
     getClientMock.mockRejectedValueOnce(new Error(message));
-    expect(await invoke("mcp:list-tools", 1)).toEqual({
+    expect(
+      await invoke("mcp:list-tools", { serverId: 1, appConfigId: null }),
+    ).toEqual({
       tools: [],
       status: "error",
       errorMessage: message,
@@ -598,13 +660,19 @@ describe("mcp listTools handler", () => {
     getClientMock.mockRejectedValueOnce(
       new Error(
         "Connection failed. Authorization: Bearer very-secret-token-value\n" +
+          "Failed to fetch https://private-mcp.example.com/tools?token=secret\n" +
           "Could not read '/Users/example/Private Files/config.json'\n" +
           "Details ".repeat(1_000),
       ),
     );
-    const result = await invoke<{ errorMessage: string }>("mcp:list-tools", 1);
+    const result = await invoke<{ errorMessage: string }>("mcp:list-tools", {
+      serverId: 1,
+      appConfigId: null,
+    });
     expect(result.errorMessage).toContain("Connection failed");
     expect(result.errorMessage).not.toContain("very-secret-token-value");
+    expect(result.errorMessage).toContain("[redacted URL]");
+    expect(result.errorMessage).not.toContain("private-mcp.example.com");
     expect(result.errorMessage).not.toContain("/Users/example");
     expect(result.errorMessage.length).toBeLessThanOrEqual(2_000);
   });

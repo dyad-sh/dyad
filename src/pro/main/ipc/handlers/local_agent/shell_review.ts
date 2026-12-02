@@ -13,14 +13,33 @@ import { buildShellReviewPrompt } from "@/prompts/shell_review_policy";
 import { shellExecutionGuidance } from "@/shared/shell_capability";
 import type { AgentContext } from "./tools/types";
 import { readSettings } from "@/main/settings";
+import {
+  DYAD_INTERNAL_DIR_NAME,
+  DYAD_REVIEWER_PRIVATE_SUBDIRS,
+} from "@/ipc/utils/media_path_utils";
 
-function isForbiddenInspectionSegment(part: string): boolean {
-  return (
-    part === ".." ||
-    /^\.env(?:\.|$)|secret|credential|^\.(?:git|dyad|ssh|aws|npmrc|pypirc)$|^id_(?:rsa|ed25519)$|\.(?:pem|key)$/i.test(
-      part,
+const SECRET_INSPECTION_SEGMENT =
+  /^\.env(?:\.|$)|secret|credential|^\.(?:git|ssh|aws|npmrc|pypirc)$|^id_(?:rsa|ed25519)$|\.(?:pem|key)$/i;
+
+/**
+ * Why the reviewer may not inspect a path, or undefined when it may. The
+ * reason is returned to the reviewer model so its verdict can name the cause.
+ */
+function inspectionRefusal(parts: string[]): string | undefined {
+  const segments = parts.filter((part) => part !== "" && part !== ".");
+  if (segments.includes(".."))
+    return 'the path contains ".." (parent-directory) segments';
+  if (segments.some((part) => SECRET_INSPECTION_SEGMENT.test(part)))
+    return "the path looks like a secret or credential location";
+  for (let i = 0; i < segments.length - 1; i++) {
+    const subdir = segments[i + 1].toLowerCase();
+    if (
+      segments[i].toLowerCase() === DYAD_INTERNAL_DIR_NAME &&
+      DYAD_REVIEWER_PRIVATE_SUBDIRS.includes(subdir)
     )
-  );
+      return `${DYAD_INTERNAL_DIR_NAME}/${subdir} holds Dyad's private chat data (uploads, transcripts, or queued messages)`;
+  }
+  return undefined;
 }
 
 type InspectionEvidence = Map<
@@ -75,7 +94,7 @@ export function buildShellInspectionTool(
   let reads = 0;
   return tool({
     description:
-      "Read a small ordinary app file or inspect path metadata. Paths must be relative to the starting app directory (e.g. scripts/transform.js), never absolute. Use read:true to inspect script contents in one call. No command execution. Secret targets and paths outside the app are unavailable.",
+      "Read a small ordinary app file or inspect path metadata. Paths must be relative to the starting app directory (e.g. scripts/transform.js), never absolute. Use read:true to inspect script contents in one call. No command execution. Secret targets, paths outside the app, and Dyad's private chat data (.dyad/media, .dyad/chats, .dyad/queue) are unavailable.",
     inputSchema: z.object({
       path: z
         .string()
@@ -88,22 +107,30 @@ export function buildShellInspectionTool(
     execute: async ({ path: relative, read }) => {
       signal.throwIfAborted();
       if (++reads > 6) throw new Error("Inspection budget exhausted");
-      if (
-        path.isAbsolute(relative) ||
-        path.win32.isAbsolute(relative) ||
-        relative.split(/[\\/]/).some(isForbiddenInspectionSegment)
-      ) {
-        throw new Error("Inspection path is unavailable");
-      }
+      if (path.isAbsolute(relative) || path.win32.isAbsolute(relative))
+        throw new Error(
+          "Inspection path is unavailable: use a path relative to the app directory",
+        );
+      const requestedRefusal = inspectionRefusal(relative.split(/[\\/]/));
+      if (requestedRefusal)
+        throw new Error(`Inspection path is unavailable: ${requestedRefusal}`);
       const root = await fs.realpath(appPath);
       const target = await fs.realpath(path.resolve(root, relative));
       const resolvedRelative = path.relative(root, target);
       if (
         resolvedRelative.startsWith("..") ||
-        path.isAbsolute(resolvedRelative) ||
-        resolvedRelative.split(path.sep).some(isForbiddenInspectionSegment)
+        path.isAbsolute(resolvedRelative)
       )
-        throw new Error("Inspection path is unavailable");
+        throw new Error(
+          "Inspection path is unavailable: the path resolves outside the app directory",
+        );
+      const resolvedRefusal = inspectionRefusal(
+        resolvedRelative.split(path.sep),
+      );
+      if (resolvedRefusal)
+        throw new Error(
+          `Inspection path is unavailable after resolving links: ${resolvedRefusal}`,
+        );
       const stat = await fs.stat(target);
       const inspected = { target, bytes: stat.size, modified: stat.mtimeMs };
       if (stat.isFile() && stat.nlink !== 1)

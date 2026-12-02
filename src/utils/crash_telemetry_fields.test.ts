@@ -102,6 +102,47 @@ describe("crashPerformanceEventFields", () => {
     }
   });
 
+  it("flattens per-process CPU and its peaks into scalar fields", () => {
+    const fields = crashPerformanceEventFields({
+      timestamp: 1751500000000,
+      memoryUsageMB: 400,
+      logicalCpuCount: 12,
+      processCpuPercent: {
+        browser: 0.3,
+        tab: 85,
+        gpu: 40,
+        zygote: 1,
+        unknown: 2,
+      },
+      uiRendererCpuPercent: 80,
+      previewRendererCpuPercent: 5,
+      peakProcessCpu: {
+        tab: { percent: 95, timestamp: 1751499900000 },
+        ui_renderer: { percent: 90, timestamp: 1751499900000 },
+        zygote: { percent: 3, timestamp: 1751499800000 },
+      },
+    });
+
+    expect(fields.logical_cpu_count).toBe(12);
+    expect(fields.last_known_cpu_browser_pct).toBe(0.3);
+    expect(fields.last_known_cpu_tab_pct).toBe(85);
+    expect(fields.last_known_cpu_gpu_pct).toBe(40);
+    // Rare process types are summed into "other", as with working sets.
+    expect(fields.last_known_cpu_other_pct).toBe(3);
+    expect(fields.last_known_ui_renderer_cpu_pct).toBe(80);
+    expect(fields.last_known_preview_renderer_cpu_pct).toBe(5);
+    expect(fields.peak_cpu_tab_pct).toBe(95);
+    expect(fields.peak_cpu_tab_at).toBe(1751499900000);
+    expect(fields.peak_cpu_ui_renderer_pct).toBe(90);
+    // Peaks of rare types get no columns of their own.
+    expect(fields.peak_cpu_zygote_pct).toBeUndefined();
+    expect(fields.peak_cpu_gpu_pct).toBeUndefined();
+
+    for (const value of Object.values(fields)) {
+      expect(typeof value === "object" && value !== null).toBe(false);
+    }
+  });
+
   it("omits working set and activity fields when absent", () => {
     const fields = crashPerformanceEventFields({
       timestamp: 1751500000000,

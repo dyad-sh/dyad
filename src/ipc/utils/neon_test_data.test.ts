@@ -86,12 +86,16 @@ function transactionStatements(): string[] {
   const statements = mocks.query.mock.calls
     .slice(1)
     .map(([statement]) => statement as string);
-  expect(mocks.transaction.mock.calls[0][0]).toHaveLength(statements.length);
+  // Each query stands for its own statement (see beforeEach), so this checks
+  // that the transaction runs exactly these statements, in this order.
+  expect(mocks.transaction.mock.calls[0][0]).toEqual(statements);
   return statements;
 }
 
 beforeEach(() => {
-  mocks.query.mockReset();
+  // A query that a test doesn't answer stands for its statement, the way the
+  // driver's deferred queries reach `transaction`.
+  mocks.query.mockReset().mockImplementation((statement: string) => statement);
   mocks.transaction.mockReset().mockResolvedValue([]);
   mocks.neon
     .mockReset()
@@ -323,6 +327,65 @@ describe("clearNeonTestData", () => {
     ]);
   });
 
+  it.each([
+    {
+      kind: "a table the role can neither truncate nor delete from",
+      overrides: { can_truncate: false, can_delete: false },
+    },
+    { kind: "a preserved table", overrides: { extension_owned: true } },
+  ])(
+    "deletes rows from tables that $kind references",
+    async ({ overrides }) => {
+      // TRUNCATE ... RESTRICT refuses todos, and then users, while a table
+      // outside the statement references them, even one that keeps its rows.
+      mocks.query.mockResolvedValueOnce([
+        discovered("public", "notes"),
+        discovered("public", "todos", { referenced_ids: ["public.users"] }),
+        discovered("public", "users"),
+        discovered("vendor", "audit", {
+          ...overrides,
+          referenced_ids: ["public.todos"],
+        }),
+      ]);
+
+      await clearNeonTestData(target.databaseUrl);
+
+      expect(transactionStatements()).toEqual([
+        'TRUNCATE TABLE "public"."notes" RESTART IDENTITY RESTRICT',
+        "SET LOCAL row_security = off",
+        'DELETE FROM "public"."todos"',
+        'DELETE FROM "public"."users"',
+      ]);
+    },
+  );
+
+  it("leaves a table the role may only truncate when a table outside the statement references it", async () => {
+    // TRUNCATE ... RESTRICT refuses users while audit references it, and the
+    // role can't delete from users. Kept as it is, users in turn keeps orgs
+    // out of the statement.
+    mocks.query.mockResolvedValueOnce([
+      discovered("public", "notes"),
+      discovered("public", "orgs"),
+      discovered("public", "users", {
+        can_delete: false,
+        referenced_ids: ["public.orgs"],
+      }),
+      discovered("vendor", "audit", {
+        can_truncate: false,
+        referenced_ids: ["public.users"],
+      }),
+    ]);
+
+    await clearNeonTestData(target.databaseUrl);
+
+    expect(transactionStatements()).toEqual([
+      'TRUNCATE TABLE "public"."notes" RESTART IDENTITY RESTRICT',
+      "SET LOCAL row_security = off",
+      'DELETE FROM "vendor"."audit"',
+      'DELETE FROM "public"."orgs"',
+    ]);
+  });
+
   it("leaves tables the role can neither truncate nor delete from", async () => {
     mocks.query.mockResolvedValueOnce([
       discovered("neon_auth", "service_state", {
@@ -341,22 +404,29 @@ describe("clearNeonTestData", () => {
     expect(mocks.transaction).not.toHaveBeenCalled();
   });
 
-  it("refuses to delete rows whose foreign keys would change a table that keeps its rows", async () => {
-    mocks.query.mockResolvedValueOnce([
-      discovered("neon_auth", "jwks", {
-        can_truncate: false,
-        referenced_ids: ["neon_auth.user"],
-        cascading_ids: ["neon_auth.user"],
-      }),
-      neonAuthTable("user"),
-    ]);
+  it.each([
+    { kind: "the role can't truncate", user: neonAuthTable("user") },
+    // Truncating it instead would fail too: jwks references it.
+    { kind: "the role may truncate", user: discovered("neon_auth", "user") },
+  ])(
+    "refuses to delete rows from a table $kind when its foreign keys would change a table that keeps its rows",
+    async ({ user }) => {
+      mocks.query.mockResolvedValueOnce([
+        discovered("neon_auth", "jwks", {
+          can_truncate: false,
+          referenced_ids: ["neon_auth.user"],
+          cascading_ids: ["neon_auth.user"],
+        }),
+        user,
+      ]);
 
-    await expect(clearNeonTestData(target.databaseUrl)).rejects.toThrow(
-      `Can't clear "neon_auth"."user" before the next test: deleting its rows would change "neon_auth"."jwks"`,
-    );
-    expect(mocks.query).toHaveBeenCalledTimes(1);
-    expect(mocks.transaction).not.toHaveBeenCalled();
-  });
+      await expect(clearNeonTestData(target.databaseUrl)).rejects.toThrow(
+        `Can't clear "neon_auth"."user" before the next test: deleting its rows would change "neon_auth"."jwks"`,
+      );
+      expect(mocks.query).toHaveBeenCalledTimes(1);
+      expect(mocks.transaction).not.toHaveBeenCalled();
+    },
+  );
 
   it("leaves a non-cascading foreign key from a table that keeps its rows to Postgres", async () => {
     // Postgres refuses the DELETE itself if a kept row still points at a

@@ -151,36 +151,38 @@ function qualifiedName({ schema_name, table_name }: TestDatabaseTable): string {
  */
 function planCleanup(tables: TestDatabaseTable[]): string[] {
   const byId = new Map(tables.map((table) => [table.id, table]));
-  // A table the role can neither truncate nor delete from is left as it is
-  // rather than failing every case over rows the cleaner can't remove.
-  const clearing = new Set(
+  const truncating = new Set(
+    tables
+      .filter((table) => !isPreserved(table) && table.can_truncate)
+      .map((table) => table.id),
+  );
+  // TRUNCATE ... RESTRICT refuses a table that any table outside the statement
+  // references, whatever their rows: one being deleted from, a preserved one,
+  // or one the role can't clear. So a table referenced by any of them leaves
+  // the statement, and so do the tables it references in turn.
+  const pending = tables
+    .filter((table) => !truncating.has(table.id))
+    .map((table) => table.id);
+  while (pending.length > 0) {
+    for (const id of byId.get(pending.pop()!)!.referenced_ids) {
+      if (truncating.delete(id)) pending.push(id);
+    }
+  }
+  // A table the role can't clear either way is left as it is rather than
+  // failing every case over rows the cleaner can't remove.
+  const deleting = new Set(
     tables
       .filter(
         (table) =>
-          !isPreserved(table) && (table.can_truncate || table.can_delete),
+          !isPreserved(table) && !truncating.has(table.id) && table.can_delete,
       )
       .map((table) => table.id),
   );
-  const deleting = new Set(
-    [...clearing].filter((id) => !byId.get(id)!.can_truncate),
-  );
-  // TRUNCATE ... RESTRICT refuses a table that a table outside the statement
-  // references, so a table referenced by one being deleted from is deleted
-  // from as well.
-  const pending = [...deleting];
-  while (pending.length > 0) {
-    for (const id of byId.get(pending.pop()!)!.referenced_ids) {
-      if (clearing.has(id) && !deleting.has(id) && byId.get(id)!.can_delete) {
-        deleting.add(id);
-        pending.push(id);
-      }
-    }
-  }
   // Unlike TRUNCATE ... RESTRICT, DELETE follows a key's ON DELETE action into
   // a table that keeps its rows, silently changing them; refuse instead. Any
   // other key makes Postgres refuse the DELETE while its rows point at one.
   for (const table of tables) {
-    if (clearing.has(table.id)) continue;
+    if (truncating.has(table.id) || deleting.has(table.id)) continue;
     const referenced = table.cascading_ids.find((id) => deleting.has(id));
     if (referenced !== undefined) {
       throw new DyadError(
@@ -191,15 +193,14 @@ function planCleanup(tables: TestDatabaseTable[]): string[] {
   }
 
   const statements: string[] = [];
-  const truncating = [...clearing].filter((id) => !deleting.has(id));
-  if (truncating.length > 0) {
+  if (truncating.size > 0) {
     // Truncate first: app tables often reference Neon Auth's users, whose
     // rows can't be deleted while those references remain. A single statement
     // handles cross-schema foreign keys atomically and resets owned
     // sequences. RESTRICT ensures a new FK from a preserved table fails
     // cleanup rather than silently cascading into auth configuration.
     statements.push(
-      `TRUNCATE TABLE ${truncating
+      `TRUNCATE TABLE ${[...truncating]
         .map((id) => qualifiedName(byId.get(id)!))
         .join(", ")} RESTART IDENTITY RESTRICT`,
     );
@@ -222,6 +223,11 @@ function planCleanup(tables: TestDatabaseTable[]): string[] {
     // Unlike TRUNCATE, DELETE applies row-level security policies to a role
     // that neither owns the table nor bypasses them, silently leaving rows
     // behind. With row security off, Postgres refuses instead.
+    //
+    // DELETE also leaves these tables' sequences counting on, which is
+    // accepted: restarting one requires owning it, as RESTART IDENTITY does,
+    // and the role usually doesn't own a table it can't truncate. Every table
+    // deleted from here is one that a single TRUNCATE of all tables fails on.
     statements.push(
       "SET LOCAL row_security = off",
       ...postorder

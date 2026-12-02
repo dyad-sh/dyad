@@ -807,8 +807,12 @@ export async function isGitStatusClean({
 export async function isUserVisibleGitStatusClean({
   path,
 }: GitBaseParams): Promise<boolean> {
+  // Read-only: without `--no-optional-locks`, status may replace the index
+  // to refresh its stat cache, and on Windows a concurrent reader of the
+  // index (`inspectRepositoryHealth` runs the conflict diff alongside) then
+  // fails with "index file open failed: Permission denied".
   const result = await execGit(
-    ["status", "--porcelain", "--untracked-files=all"],
+    ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"],
     path,
   );
   if (result.exitCode !== 0) {
@@ -3242,9 +3246,14 @@ export async function gitDeleteBranch({
 export async function gitGetMergeConflicts({
   path,
 }: GitBaseParams): Promise<string[]> {
-  // git diff --name-only --diff-filter=U
+  // Plumbing `diff-files`, not `git diff`: the porcelain refreshes the
+  // index's stat cache by replacing the index file (bundled Git 2.47 does so
+  // even with `--no-optional-locks`), and on Windows a concurrent reader,
+  // such as the status check `inspectRepositoryHealth` runs alongside this,
+  // then fails with "index file open failed: Permission denied". Unmerged
+  // entries are listed the same way.
   const result = (await execGit(
-    ["diff", "--name-only", "--diff-filter=U"],
+    ["--no-optional-locks", "diff-files", "--name-only", "--diff-filter=U"],
     path,
   )) as unknown as {
     stdout: string;

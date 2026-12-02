@@ -35,6 +35,7 @@ import {
   listCommitsNotIn,
   listPathsChangedByOwnCommits,
   listUncommittedPaths,
+  listUntouchedConflictsWithoutMarkers,
   mergeIntoWorkspace,
   readMergeConflicts,
   recordMergedCommit,
@@ -42,7 +43,7 @@ import {
   stageAllChanges,
   stashPaths,
   stagePaths,
-  workingFileMatchesCommit,
+  resetFileLosesNothing,
 } from "@/ipc/utils/git_worktree_utils";
 import {
   isIntegrationActive,
@@ -289,8 +290,9 @@ export function isInstallWrittenFile(file: string): boolean {
  *
  * Dyad cannot tell an install's rewrite from a hand edit that left
  * `package.json` alone (`npm update`, a hand-written `pnpm-workspace.yaml`),
- * so nothing is discarded: a file that already has the squash's content is
- * reset (nothing is lost), and any other is moved into a `git stash` entry
+ * so nothing is discarded: a file that already has the squash's content,
+ * with nothing else staged, is reset (nothing is lost), and any other (a
+ * different staged version included) is moved into a `git stash` entry
  * naming the chat, where `git stash pop` brings it back. Returns a notice
  * for the user when it stashed something, so the chat can say so.
  */
@@ -325,7 +327,7 @@ async function setAsideInstallFilesInTheWay({
   const unchanged: string[] = [];
   const kept: string[] = [];
   for (const file of inTheWay) {
-    const matches = await workingFileMatchesCommit({
+    const matches = await resetFileLosesNothing({
       checkoutPath: originalPath,
       file,
       ref: to,
@@ -531,6 +533,10 @@ export class WorkspaceIntegrationQueue {
       return previous;
     }
     writeIntegrationState(workspaceId, result.state);
+    if (result.state.phase === "queued" && previous.phase !== "queued") {
+      // A new attempt: the stored check results describe the previous one.
+      updateWorkspace(workspaceId, { validationJson: null });
+    }
     if (
       previous.phase === "resolving-conflicts" &&
       result.state.phase !== previous.phase
@@ -717,6 +723,22 @@ export class WorkspaceIntegrationQueue {
         outcome: "unresolved",
         detail: `Conflict markers remain in ${shown.join(", ")}${withMarkers.length > 5 ? ` and ${withMarkers.length - 5} more` : ""}. Reply in this chat to finish resolving them.`,
         filesNeedingAttention: withMarkers,
+      };
+    }
+    // A conflict Git could not mark up has no markers to remove: one left
+    // exactly as Git wrote it was never resolved, and staging it would
+    // quietly keep that side.
+    const untouched = await listUntouchedConflictsWithoutMarkers(
+      workspace.path,
+    );
+    if (untouched.length > 0) {
+      const shown = untouched
+        .slice(0, 5)
+        .map((file) => toAppRelativePath(workspace, file));
+      return {
+        outcome: "unresolved",
+        detail: `These conflicts have no conflict markers (a file one side deleted, or a binary file): ${shown.join(", ")}${untouched.length > 5 ? ` and ${untouched.length - 5} more` : ""}. Reply in this chat to change or delete each one, or to keep one as it is by staging it with \`git add\`.`,
+        filesNeedingAttention: untouched,
       };
     }
     // Every conflicted file is now marker-free; staging records those
@@ -1089,13 +1111,20 @@ export class WorkspaceIntegrationQueue {
         event: { type: "FAILED", reason: "No target commit captured." },
       };
     }
-    const tree = await getCommitTree({ path: appPath, ref: "HEAD" });
+    // Validation checks this commit as committed, so its verdict is for the
+    // same tree the squash is made from, whatever the worktree holds
+    // uncommitted meanwhile.
+    const head = await getCurrentCommitHash({ path: appPath });
+    const tree = await getCommitTree({ path: appPath, ref: head });
     const passed = this.passedTrees.get(workspace.id);
     if (passed?.tree === tree && passed.targetCommit === targetCommit) {
       return { event: { type: "VALIDATION_PASSED" } };
     }
     const failed = this.failedTrees.get(workspace.id);
     if (failed?.tree === tree && failed.targetCommit === targetCommit) {
+      // Queuing this attempt cleared the stored results; the verdict is
+      // still these checks'.
+      updateWorkspace(workspace.id, { validationJson: failed.checks });
       return {
         event: {
           type: "VALIDATION_FAILED",
@@ -1112,7 +1141,12 @@ export class WorkspaceIntegrationQueue {
         workspaceResources: [readAppResource("repository")],
       },
       () =>
-        validateWorkspace({ appPath, baselineCommit: targetCommit, signal }),
+        validateWorkspace({
+          appPath,
+          commit: head,
+          baselineCommit: targetCommit,
+          signal,
+        }),
     );
     updateWorkspace(workspace.id, { validationJson: result.checks });
     if (signal.aborted) return null;

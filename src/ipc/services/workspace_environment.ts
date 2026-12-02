@@ -12,12 +12,27 @@ const ENVIRONMENT_PATHSPEC = ":(glob).env*";
 const TEMPORARY_PREFIX = "env-sync-";
 
 /**
+ * Whether `directory` is a real directory, not a symlink or junction to one.
+ * The worktree's `.dyad` is checked before writing secrets into it or
+ * deleting from it: a link there (committed, or made by the chat's agent)
+ * would point those writes and deletions outside the worktree.
+ */
+async function isRealDirectory(directory: string): Promise<boolean> {
+  try {
+    return (await fsPromises.lstat(directory)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Deletes copies a crashed sync left in the workspace's `.dyad/` between its
  * write and its rename. Only other processes' files: this process's own are
  * in flight, or were already removed by `replaceWithCopy` when it failed.
  */
 async function removeCrashLeftovers(toAppPath: string): Promise<void> {
   const directory = path.join(toAppPath, ".dyad");
+  if (!(await isRealDirectory(directory))) return;
   let names: string[];
   try {
     names = await fsPromises.readdir(directory);
@@ -63,6 +78,11 @@ async function replaceWithCopy(
   const content = await fsPromises.readFile(source);
   const temporaryDirectory = path.join(path.dirname(destination), ".dyad");
   await fsPromises.mkdir(temporaryDirectory, { recursive: true });
+  if (!(await isRealDirectory(temporaryDirectory))) {
+    throw new Error(
+      "the workspace's .dyad is not a directory, so the copy has nowhere safe to be written",
+    );
+  }
   const temporary = path.join(
     temporaryDirectory,
     `${TEMPORARY_PREFIX}${process.pid}-${randomUUID()}.tmp`,

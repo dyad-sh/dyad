@@ -7,6 +7,7 @@ import {
   getTypeCheckPreconditionKind,
   runTypeScriptCheck,
 } from "@/ipc/processors/tsc";
+import { getCurrentCommitHash } from "@/ipc/utils/git_utils";
 import { spawnStreaming } from "@/ipc/utils/spawn_streaming";
 import { getPackageManagerCommandEnv } from "@/ipc/utils/socket_firewall";
 import { getUserDataPath } from "@/paths/paths";
@@ -373,19 +374,18 @@ async function runScript(
 
 /**
  * Installs dependencies, then runs the type-check, build, and unit tests
- * against the combined workspace. Stops after a failed install because every
- * later check would fail for the same reason.
+ * against the combined workspace as committed: `commit` (by default the
+ * checkout's HEAD), checked out in a disposable snapshot. Integration squashes
+ * exactly that tree, so uncommitted changes in the worktree (a preview's
+ * install, an external editor) can neither pass nor fail it. Stops after a
+ * failed install because every later check would fail for the same reason.
  */
-export function validateWorkspace(
-  input: ValidationRunInput,
+export async function validateWorkspace(
+  input: ValidationRunInput & { commit?: string },
 ): Promise<ValidationResult> {
-  const { baselineCommit } = input;
-  const readBaseline = baselineCommit
-    ? () => withValidationSnapshot(input, baselineCommit, checkBaseline)
-    : undefined;
-  return withValidationSnapshot(input, undefined, (snapshot, install) =>
-    runWorkspaceChecks(snapshot, install, readBaseline),
-  );
+  const commit =
+    input.commit ?? (await getCurrentCommitHash({ path: input.appPath }));
+  return validateSnapshotOf(input, commit);
 }
 
 /**
@@ -397,7 +397,14 @@ export function validateWorkspace(
 export function validateCommit(
   input: ValidationRunInput & { commit: string },
 ): Promise<ValidationResult> {
-  const { baselineCommit, commit } = input;
+  return validateSnapshotOf(input, input.commit);
+}
+
+function validateSnapshotOf(
+  input: ValidationRunInput,
+  commit: string,
+): Promise<ValidationResult> {
+  const { baselineCommit } = input;
   const readBaseline = baselineCommit
     ? () => withValidationSnapshot(input, baselineCommit, checkBaseline)
     : undefined;
@@ -408,7 +415,7 @@ export function validateCommit(
 
 async function withValidationSnapshot<T>(
   input: ValidationRunInput,
-  commit: string | undefined,
+  commit: string,
   run: (snapshot: ValidationRunInput, install: SnapshotInstall) => Promise<T>,
 ): Promise<T> {
   const snapshot = await createGitOverlayWorkspace({
@@ -433,10 +440,11 @@ async function withValidationSnapshot<T>(
   try {
     // An app that is a member of an npm/pnpm workspace installs from the
     // workspace root (root dependencies, workspace links), as its own
-    // installs do; scripts still run in the app's folder.
-    const repoPath = commit ? snapshot.worktreePath : snapshot.sourceRepoPath;
+    // installs do; scripts still run in the app's folder. Read from the
+    // snapshot: it holds the commit's files.
+    const repoPath = snapshot.worktreePath;
     const { packageManager, sourceInstallPath } = await resolvePackageManager(
-      commit ? snapshot.targetPath : snapshot.sourceTargetPath,
+      snapshot.targetPath,
       repoPath,
     );
     return await run(

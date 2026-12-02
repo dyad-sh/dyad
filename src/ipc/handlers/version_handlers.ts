@@ -1267,7 +1267,7 @@ async function finishRestoreFork({
   fork: RestoreForkRecovery;
   completedHead: string;
 }): Promise<number> {
-  const { forkId, created } = await appOperationCoordinator.run(
+  const forkId = await appOperationCoordinator.run(
     {
       appId,
       operation: "finish-restore-to-message-fork",
@@ -1282,7 +1282,7 @@ async function finishRestoreFork({
         columns: { id: true },
         where: eq(chats.restoreOperationId, fork.operationId),
       });
-      if (existing) return { forkId: existing.id, created: false };
+      if (existing) return existing.id;
       const sourceChat = await db.query.chats.findFirst({
         where: eq(chats.id, fork.chatId),
       });
@@ -1314,10 +1314,13 @@ async function finishRestoreFork({
         `Created fork ${created.id} of chat ${fork.chatId} for interrupted restore ${fork.operationId}`,
       );
       queryInvalidationBus.publish([{ family: "chats" }]);
-      return { forkId: created.id, created: true };
+      return created.id;
     },
   );
-  if (created && fork.isolatedBranch) {
+  // Also for a fork that already existed: the run that made it may have
+  // stopped before starting its worktree. Creating one does nothing once
+  // the fork has a worktree.
+  if (fork.isolatedBranch) {
     startRestoredForkWorkspace({
       appId,
       chatId: forkId,

@@ -83,6 +83,8 @@ import {
 } from "./workspace_integration_queue";
 import { resolvePackageManager } from "./isolated_package_install";
 import { syncEnvironmentFiles } from "./workspace_environment";
+import { holdsExtractedFiles } from "@/ipc/utils/zip/zip_attachment";
+import type { ExtractedZipFile } from "@/ipc/utils/zip/zip_extract";
 import {
   appUsesSupabase,
   findSupabaseFunctionChanges,
@@ -146,6 +148,13 @@ function getTurnWorkspaceRow(chatId: number) {
 
 const MARKER_SCHEMA = "dyad-chat-workspace-v1";
 const BRANCH_RECHECK_MS = 30_000;
+/**
+ * Why a new worktree waits while the app is not on a branch. Only the user
+ * can end that wait (by returning to a branch), so callers with a deadline
+ * may stop waiting on it at once.
+ */
+export const WAITING_FOR_BRANCH_MESSAGE =
+  "Waiting for the app to return to a branch: it is showing an earlier version, so there is no branch to start isolated work from.";
 const FORCED_REMOVAL_WAIT_MS = 30_000;
 
 interface WorkspaceMarker {
@@ -414,10 +423,39 @@ async function uniqueBranchName(
 const UNPACKED_ARCHIVE_DIR = /^[0-9a-f]{64}-unpacked$/;
 
 /**
+ * The regular files under `dir` (links are neither listed nor followed),
+ * with forward-slash paths relative to it.
+ */
+async function listRegularFiles(
+  dir: string,
+  prefix = "",
+): Promise<ExtractedZipFile[]> {
+  const files: ExtractedZipFile[] = [];
+  for (const entry of await fsPromises.readdir(dir, { withFileTypes: true })) {
+    const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await listRegularFiles(full, relativePath)));
+    } else if (entry.isFile()) {
+      files.push({
+        relativePath,
+        sizeBytes: (await fsPromises.lstat(full)).size,
+      });
+    }
+  }
+  return files;
+}
+
+/**
  * Copies one unpacked archive into a workspace's media folder. Its contents
- * depend only on the archive's bytes, so a copy already there is kept. The
- * copy is staged and renamed into place, so a failure never leaves a partial
- * directory that later turns would take for a complete one. Only directories
+ * depend only on the archive's bytes, so a copy that already holds every
+ * file of the app's copy at its size is kept. A copy that does not (the
+ * app's copy was cut short when it was mirrored and has since been
+ * re-extracted, or the copy was changed in the worktree) is replaced, so a
+ * worktree kept across turns is repaired from the app's complete copy. The
+ * new copy is staged and renamed into place, so a failure never leaves a
+ * partial directory that later turns would take for a complete one, and the
+ * old one is moved aside first and put back if that fails. Only directories
  * and regular files are copied: a link inside it is neither copied nor
  * followed.
  */
@@ -426,21 +464,47 @@ async function mirrorUnpackedArchive(
   toDir: string,
   name: string,
 ): Promise<void> {
+  const source = path.join(fromDir, name);
   const destination = path.join(toDir, name);
-  if (fs.existsSync(destination)) return;
-  const staging = path.join(toDir, `${name}.extracting-${randomUUID()}`);
+  if (await holdsExtractedFiles(destination, await listRegularFiles(source))) {
+    return;
+  }
+  const token = randomUUID();
+  const staging = path.join(toDir, `${name}.extracting-${token}`);
   try {
-    await fsPromises.cp(path.join(fromDir, name), staging, {
+    await fsPromises.cp(source, staging, {
       recursive: true,
       errorOnExist: true,
       force: false,
       mode: fs.constants.COPYFILE_FICLONE,
-      filter: async (source) => {
-        const stat = await fsPromises.lstat(source);
+      filter: async (entry) => {
+        const stat = await fsPromises.lstat(entry);
         return stat.isDirectory() || stat.isFile();
       },
     });
-    await fsPromises.rename(staging, destination);
+    const retired = path.join(toDir, `${name}.old-${token}`);
+    let wasRetired = false;
+    try {
+      await fsPromises.rename(destination, retired);
+      wasRetired = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    try {
+      await fsPromises.rename(staging, destination);
+    } catch (error) {
+      if (wasRetired) {
+        await fsPromises.rename(retired, destination).catch(() => undefined);
+      }
+      throw error;
+    }
+    if (wasRetired) {
+      await fsPromises
+        .rm(retired, { recursive: true, force: true })
+        .catch((error) =>
+          logger.warn(`Failed to remove replaced archive copy ${name}`, error),
+        );
+    }
   } catch (error) {
     await fsPromises
       .rm(staging, { recursive: true, force: true })
@@ -970,9 +1034,7 @@ class ChatWorkspaceService {
           chatWorkspaceRegistry.bindWorkspace(reservation, workspace.id);
           return workspace;
         }
-        setWaiting(
-          "Waiting for the app to return to a branch: it is showing an earlier version, so there is no branch to start isolated work from.",
-        );
+        setWaiting(WAITING_FOR_BRANCH_MESSAGE);
         await chatWorkspaceRegistry.waitForChange(signal, {
           timeoutMs: BRANCH_RECHECK_MS,
         });

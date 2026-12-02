@@ -396,6 +396,11 @@ describe("WorkspaceStatusIndicator", () => {
             outcome: "failed",
             summary: "npm run build failed.",
           },
+          {
+            name: "test",
+            outcome: "skipped",
+            summary: "Skipped a watch-mode test script.",
+          },
         ],
         canRetry: true,
       },
@@ -410,6 +415,22 @@ describe("WorkspaceStatusIndicator", () => {
     const tooltip = await screen.findByRole("tooltip");
     expect(tooltip.textContent).toContain("build failed");
     expect(tooltip.textContent).toContain("build: npm run build failed.");
+    // Skipped and missing checks never block a merge.
+    expect(tooltip.textContent).not.toContain("watch-mode");
+    act(() => screen.getByTestId("workspace-integration-status").blur());
+
+    // A later attempt's progress is not described by the earlier attempt's
+    // stored results.
+    state.status = status({
+      ...state.status,
+      integration: { ...state.status!.integration!, phase: "merging" },
+    });
+    rerender(<WorkspaceIndicators />);
+    act(() => screen.getByTestId("workspace-integration-status").focus());
+    expect((await screen.findByRole("tooltip")).textContent).not.toContain(
+      "npm run build failed.",
+    );
+    act(() => screen.getByTestId("workspace-integration-status").blur());
 
     state.retryPending = true;
     rerender(<WorkspaceIndicators />);

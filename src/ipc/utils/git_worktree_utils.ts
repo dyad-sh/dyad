@@ -940,6 +940,78 @@ export async function findFilesWithConflictMarkers(
 }
 
 /**
+ * Unmerged files that are still exactly what Git left in the working tree
+ * for a conflict it could not mark up: the surviving side of a modify/delete
+ * conflict, or our side of a binary one. They have no markers to find, and
+ * staging them as they are would silently pick that side (resurrecting a
+ * file the target deleted, say), so they need an explicit resolution: an
+ * edit, a deletion, or staging them (`git add`) to keep them as they are.
+ * Text conflicts are left to the marker check, since Git marks them up and
+ * keeping one side's text exactly is a real resolution. Paths are relative
+ * to the repository root, as Git reports them.
+ */
+export async function listUntouchedConflictsWithoutMarkers(
+  worktreePath: string,
+): Promise<string[]> {
+  const root = (
+    await runOrThrow(
+      ["rev-parse", "--show-toplevel"],
+      worktreePath,
+      "Failed to find the repository root",
+    )
+  ).trim();
+  // `<mode> <blob> <stage>\t<path>` per unmerged index entry.
+  const stages = new Map<string, Map<number, string>>();
+  const listed = await runOrThrow(
+    ["ls-files", "--unmerged", "-z"],
+    root,
+    "Failed to list unmerged files",
+  );
+  for (const record of listed.split("\0").filter(Boolean)) {
+    const tab = record.indexOf("\t");
+    const [, blob, stage] = record.slice(0, tab).split(" ");
+    const file = record.slice(tab + 1);
+    if (!stages.has(file)) stages.set(file, new Map());
+    stages.get(file)!.set(Number(stage), blob);
+  }
+  const untouched: string[] = [];
+  for (const [file, blobs] of stages) {
+    const ours = blobs.get(2);
+    const theirs = blobs.get(3);
+    let leftByGit: string | undefined;
+    if (ours && theirs) {
+      // `-` counts mean Git found it binary (attributes included).
+      const numstat = await runOrThrow(
+        ["diff", "--numstat", ours, theirs],
+        root,
+        "Failed to compare conflicting versions",
+      );
+      if (!numstat.startsWith("-\t-\t")) continue;
+      leftByGit = ours;
+    } else {
+      // One side deleted it (or both did, which needs no choice).
+      leftByGit = ours ?? theirs;
+    }
+    if (!leftByGit) continue;
+    try {
+      await fsPromises.lstat(path.join(root, file));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // Deleted: that is a resolution.
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      throw error;
+    }
+    const working = await runOrThrow(
+      ["hash-object", "--", file],
+      root,
+      "Failed to read a conflicted file",
+    );
+    if (working.trim() === leftByGit) untouched.push(file);
+  }
+  return untouched;
+}
+
+/**
  * Paths that the first-parent, non-merge commits in `from..to` changed,
  * each commit on its own: a change a later commit reverted still counts.
  * Merges that brought other work in are skipped. Relative to `path` (an
@@ -1012,12 +1084,14 @@ export async function listChangedPaths({
 }
 
 /**
- * Whether the working-tree file at `file` (relative to the repository root)
- * already has exactly the content `ref` has for it, so putting it back to
- * HEAD and then checking out `ref` loses nothing. False when either side
- * has no such file or Git cannot tell.
+ * Whether putting `file` (relative to the repository root) back to HEAD, in
+ * the index and the working tree, and then checking out `ref` loses nothing:
+ * the working-tree file already has exactly `ref`'s content, and its index
+ * entry has nothing staged (it is HEAD's) or is `ref`'s too. A different
+ * staged version would be lost by the reset. False when `ref` has no such
+ * file or Git cannot tell.
  */
-export async function workingFileMatchesCommit({
+export async function resetFileLosesNothing({
   checkoutPath,
   file,
   ref,
@@ -1033,16 +1107,24 @@ export async function workingFileMatchesCommit({
       "Failed to find the repository root",
     )
   ).trim();
-  const [working, committed] = await Promise.all([
+  const blobAt = (spec: string) =>
+    execGit(["rev-parse", "--verify", "--quiet", spec], root).then((result) =>
+      result.exitCode === 0 ? result.stdout.trim() : null,
+    );
+  const [working, committed, indexed, head] = await Promise.all([
     // Applies the path's clean filters, as committing it would.
-    execGit(["hash-object", "--", file], root),
-    execGit(["rev-parse", "--verify", "--quiet", `${ref}:${file}`], root),
+    execGit(["hash-object", "--", file], root).then((result) =>
+      result.exitCode === 0 ? result.stdout.trim() : null,
+    ),
+    blobAt(`${ref}:${file}`),
+    // Stage 0: an unmerged path has none, and is never "nothing staged".
+    blobAt(`:0:${file}`),
+    blobAt(`HEAD:${file}`),
   ]);
-  return (
-    working.exitCode === 0 &&
-    committed.exitCode === 0 &&
-    working.stdout.trim() === committed.stdout.trim()
-  );
+  if (working === null || committed === null || working !== committed) {
+    return false;
+  }
+  return indexed === head || indexed === committed;
 }
 
 /**

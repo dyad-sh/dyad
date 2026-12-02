@@ -128,6 +128,22 @@ async function getLatestTurnOutcome(
 }
 
 /**
+ * Why Undo/Retry can't run for a chat whose worktree is unavailable, or null
+ * when it has no unavailable worktree. The chat shows such a worktree as its
+ * workspace, so this says how to recover rather than that it has none.
+ */
+export function getUnavailableWorkspaceUndoReason(
+  chatId: number,
+): string | null {
+  const workspace = getWorkspaceForChat(chatId);
+  if (workspace?.status !== "unavailable") return null;
+  return (
+    workspace.integrationDetail ??
+    "This chat's worktree is unavailable. Choose Delete worktree, then continue in this chat."
+  );
+}
+
+/**
  * Undo (and the restore half of Retry) for a chat that works in an isolated
  * workspace.
  *
@@ -157,16 +173,9 @@ export async function undoIsolatedChatTurns({
   await chatWorkspaceService.waitForRecovery();
   const workspace = getActiveWorkspaceForChat(chatId);
   if (!workspace) {
-    // The chat shows an unavailable worktree as its workspace, so say why
-    // nothing can be undone there and how to recover, rather than that it
-    // has none.
-    const unavailable = getWorkspaceForChat(chatId);
-    if (unavailable?.status === "unavailable") {
-      throw new DyadError(
-        unavailable.integrationDetail ??
-          "This chat's worktree is unavailable. Choose Delete worktree, then continue in this chat.",
-        DyadErrorKind.Precondition,
-      );
+    const unavailableReason = getUnavailableWorkspaceUndoReason(chatId);
+    if (unavailableReason) {
+      throw new DyadError(unavailableReason, DyadErrorKind.Precondition);
     }
     throw new DyadError(
       "This chat doesn't have an isolated workspace",

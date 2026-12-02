@@ -34,7 +34,7 @@ import {
 } from "@/ipc/processors/tsc";
 import { spawnStreaming } from "@/ipc/utils/spawn_streaming";
 import { runCleanPackageInstall } from "./isolated_package_install";
-import { validateWorkspace } from "./workspace_validation";
+import { validateCommit, validateWorkspace } from "./workspace_validation";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync(
@@ -166,6 +166,87 @@ describe("workspace validation isolation", () => {
       timedOut: false,
     });
   }
+
+  it("validates the committed tree, not uncommitted edits in the worktree", async () => {
+    await commitAndBranch({
+      "package.json": JSON.stringify({ scripts: { build: "build-app" } }),
+      "feature.ts": "committed\n",
+    });
+    // A preview install or an external editor changed the worktree after
+    // the attempt checked it was clean.
+    await fs.writeFile(path.join(workspace, "feature.ts"), "uncommitted fix\n");
+    await fs.writeFile(path.join(workspace, "extra.ts"), "untracked\n");
+    const seen: { feature: string; extra: boolean }[] = [];
+    vi.mocked(spawnStreaming).mockImplementationOnce(async ({ cwd }) => {
+      seen.push({
+        feature: await fs.readFile(path.join(cwd, "feature.ts"), "utf8"),
+        extra: await fs
+          .access(path.join(cwd, "extra.ts"))
+          .then(() => true)
+          .catch(() => false),
+      });
+      return {
+        code: 0,
+        stdout: "",
+        stderr: "",
+        aborted: false,
+        timedOut: false,
+      };
+    });
+
+    await validateWorkspace({ appPath: workspace });
+
+    expect(seen).toEqual([{ feature: "committed\n", extra: false }]);
+    expect(await fs.readFile(path.join(workspace, "feature.ts"), "utf8")).toBe(
+      "uncommitted fix\n",
+    );
+  });
+
+  it("validates a commit no checkout has, comparing type errors with the baseline", async () => {
+    await commitAndBranch({
+      "package.json": JSON.stringify({}),
+      "tsconfig.json": "{}",
+      "a.ts": "baseline\n",
+    });
+    const baselineCommit = git(repo, "rev-parse", "HEAD");
+    // A version off every branch, as Restore code & fork chat rebuilds.
+    await fs.writeFile(path.join(workspace, "a.ts"), "rebuilt\n");
+    git(workspace, "add", ".");
+    git(workspace, "commit", "-m", "rebuilt version");
+    const commit = git(workspace, "rev-parse", "HEAD");
+    git(workspace, "reset", "--hard", baselineCommit);
+    const existing = {
+      file: "a.ts",
+      line: 1,
+      column: 1,
+      code: 2304,
+      message: "Cannot find name 'x'.",
+      snippet: "",
+    };
+    const checked: string[] = [];
+    // The same error on both sides: the rebuilt version adds none.
+    const check = async ({ appPath }: { appPath: string }) => {
+      checked.push(await fs.readFile(path.join(appPath, "a.ts"), "utf8"));
+      return { problems: [existing] };
+    };
+    vi.mocked(runTypeScriptCheck)
+      .mockImplementationOnce(check)
+      .mockImplementationOnce(check);
+
+    const { checks, passed } = await validateCommit({
+      appPath: workspace,
+      commit,
+      baselineCommit,
+    });
+
+    expect(checked).toEqual(["rebuilt\n", "baseline\n"]);
+    expect(checks.find((check) => check.name === "type-check")?.outcome).toBe(
+      "passed",
+    );
+    expect(passed).toBe(true);
+    // The checkout itself was never moved to the commit.
+    expect(git(workspace, "rev-parse", "HEAD")).toBe(baselineCommit);
+  });
 
   it("installs a workspace member from its npm workspace root", async () => {
     await commitAndBranch({
@@ -344,7 +425,9 @@ describe("workspace validation isolation", () => {
         baselineCommit,
       });
       expect(result.passed).toBe(true);
-      expect(checked).toEqual(["local edit", "original"]);
+      // Both sides at their recorded submodule commits: the local edit is
+      // not part of what integration would squash.
+      expect(checked).toEqual(["updated", "original"]);
     });
 
     it("keeps the merge retryable if the baseline check could not run", async () => {

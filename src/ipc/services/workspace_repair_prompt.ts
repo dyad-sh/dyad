@@ -293,6 +293,7 @@ export async function buildWorkspaceRepairPrompt(
         ]
       : []),
     "- Read each conflicted file and edit it in place so it keeps the intended behavior of BOTH this chat's task and the changes already on the target branch. Remove every conflict marker (`<<<<<<<`, `=======`, `>>>>>>>`).",
+    "- A conflicted file without conflict markers (one side deleted it while the other changed it, or it is binary) needs an explicit choice: change it, delete it, or keep it exactly as it is by staging it with `git add -- <path>`. Dyad does not complete the merge while one is left as Git wrote it.",
     "- Re-read any other files you depend on before editing them; they may have changed.",
     "- Do not commit, abort the merge, or run other Git commands that change history. Dyad verifies the files, completes the merge, and checks the combined code after you finish.",
     "- If the two tasks' requirements genuinely contradict each other, do not guess: explain the conflict and ask the user which behavior they want, then stop.",

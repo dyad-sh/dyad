@@ -173,7 +173,7 @@ export async function withSupabaseFunctionDeployment<T>(
           workspaceResources: [readAppResource("repository")],
           signal: target.signal,
           allowCompatibleQueueBypass: true,
-          refuseWhenRecording: "deploy this chat's Supabase function changes",
+          refuseWhenRecording: "update this chat's Supabase functions",
         },
         deploy,
       )

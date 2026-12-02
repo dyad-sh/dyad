@@ -12,7 +12,10 @@ worktree use the app's original folder.
 - `chat_stream_handlers.ts` calls `chatWorkspaceService.prepareTurnWorkspace`
   after the placeholder message is inserted and settles it in `finally`. The
   decision is one synchronous `chatWorkspaceRegistry.reserveWritableTurn` call;
-  never add an `await` between "is it free?" and the reservation. A
+  never add an `await` between "is it free?" and the reservation. A chat's
+  `new-workspace` reservation makes its other writers wait even once the new
+  row is `active`: the creator binds it only after `createWorkspace` returns,
+  and locking it in between would be overwritten by that binding. A
   `new-workspace` reservation never falls back to the original folder: while
   the app is not on a branch, the turn waits and says why. There is no limit
   on workspaces per app.
@@ -24,7 +27,9 @@ worktree use the app's original folder.
 - `.dyad` state that must outlive a workspace (plans, todos) uses
   `ctx.dyadMetadataPath`. Media/attachments (with the folders zip attachments
   were unpacked into) are mirrored into the worktree at turn start. Generated images are saved to the app immediately. Other new
-  media files are mirrored back at settlement. The chat's plan files are
+  media files are mirrored back at settlement. A kept worktree's unpacked
+  archive is replaced (staged, then swapped in) when it lacks a file of the
+  app's copy at its size (`holdsExtractedFiles`), as the app side does. The chat's plan files are
   mirrored in too (`/implement-plan` edits the working plan with ordinary
   file tools). The working plan is copied back only if the turn changed it
   and the app's copy is unchanged since it was mirrored in (`write_plan`,
@@ -32,7 +37,9 @@ worktree use the app's original folder.
 - Mirrored files must never look like work: `excludeDyadMetadata` adds
   `.dyad/` to the repository's `info/exclude` (shared by its worktrees)
   because the branch a workspace starts from may predate the app's
-  `.gitignore` entry.
+  `.gitignore` entry. Dyad's own walkers that match only `.gitignore` (the
+  cloud sandbox upload, the codebase traversal fallback) exclude `.dyad` by
+  name, since `info/exclude` may be all that ignores it.
 - The placeholder's `sourceCommitHash` is recorded after the workspace is
   prepared, so a pre-turn synchronization merge is part of the baseline.
 - `TurnWorkspace.appPath` for the original folder is a snapshot. The app can
@@ -289,8 +296,10 @@ worktree use the app's original folder.
 - Lifecycle is the pure machine in `src/workspace_integration/`; execution is
   `workspace_integration_queue.ts`, one active attempt per app. Persist each
   transition before running its commands.
-- Merge the target into the worktree, validate there, then land the result
-  as one squash: `createSquashCommit` (`git commit-tree`, so no checkout
+- Merge the target into the worktree, validate its committed HEAD (in a
+  disposable snapshot of that commit, never the working tree: uncommitted
+  edits from a preview install or an editor are not in the squash), then
+  land the result as one squash: `createSquashCommit` (`git commit-tree`, so no checkout
   moves) puts the worktree's exact tree on top of the target, and the target
   fast-forwards to it after rechecking branch, HEAD, and cleanliness under the
   app's `repository` claim. The squash carries `Dyad-Chat`, `Dyad-Workspace`,
@@ -318,13 +327,21 @@ worktree use the app's original folder.
   owner) without holding any claim. While MERGE_HEAD exists, neither the
   Local Agent turn nor a Build-mode response commits (the resolution stays
   staged); `settleMergeTurn` checks markers and unmerged entries before
-  completing the merge. Approving a proposal is refused until then.
+  completing the merge. A conflict Git cannot mark up (modify/delete, binary)
+  still exactly as Git left it is unresolved
+  (`listUntouchedConflictsWithoutMarkers`): staging it would silently keep
+  one side. The agent changes or deletes it, or stages it to keep it. Approving a proposal is refused until then.
   While the integration queue waits for the repair turn, it cannot be
   removed from the chat's queue (`awaitWorkspaceRepairIntent`); once the
   repair is released, a leftover entry is removable like any other.
 - Use `isMergeInProgress` (looks up the checkout from an app subfolder) or
   `inspectRepositoryHealth` for workspace paths: an app can live in a
   subfolder of its repository, so `<appPath>/.git` may not exist.
+- `inspectRepositoryHealth` reads status and conflicts concurrently, so both
+  must leave the index alone: status with `--no-optional-locks`, conflicts
+  with plumbing `diff-files`. Bundled Git 2.47's porcelain `git diff`
+  rewrites the index even with that flag, and on Windows the other reader
+  then fails with "Permission denied".
 - Git reports paths relative to the repository root (`workspace.path`), not
   the app's folder. Resolve them against `workspace.path` for file checks and
   show the agent `toAppRelativePath(workspace, file)`; run per-file Git
@@ -357,7 +374,9 @@ worktree use the app's original folder.
   `package.json` alone (`npm update`, a hand-written `pnpm-workspace.yaml`),
   so a file whose content differs from what the merge brings is moved into
   a `git stash` entry naming the chat before it is reset, never discarded.
-  A file that already has the merge's content is reset with nothing to keep.
+  A file that already has the merge's content, with nothing else staged, is
+  reset with nothing to keep (`resetFileLosesNothing`: the reset restores
+  the index too, so a different staged version is stashed instead).
   A stash is reported to the user: `INTEGRATED` carries it as the merged
   phase's `detail`, which shows a merged status row (normally hidden), or
   it is appended to the `WAITING` reason when the fast-forward still fails.
@@ -402,6 +421,9 @@ worktree use the app's original folder.
   marker. Never `git worktree prune` (here, or when a turn recreates a
   checkout deleted by hand): it is repository-wide, and drops the user's own
   worktrees that are briefly unreachable.
+- Proposal approval waits for the workspace silently in the renderer, so a
+  timed-out wait reports the last `onWaiting` reason, and the wait only the
+  user can end (`WAITING_FOR_BRANCH_MESSAGE`) fails at once.
 - Proposal approval passes `refuseWhileMerging`: the merge check must happen
   under the reservation, because a merge can start (and conflict) while the
   approval waits. Never release such a reservation through `settle()`, which
@@ -438,6 +460,8 @@ worktree use the app's original folder.
   eligible. For a merged turn, its squash (identified by its `Dyad-Turn`
   trailer) must still be the tip of the workspace's target branch. The footer
   and the Undo/Retry handler both check this, including after a workspace sync.
+  An unavailable worktree blocks both, with its recovery reason
+  (`getUnavailableWorkspaceUndoReason`), in the footer as in the handler.
   A version restore that names a chat message (`currentChatMessageId`) of a
   chat with a worktree refuses: the renderer may not know the chat's
   workspace yet.
@@ -511,8 +535,8 @@ worktree use the app's original folder.
   owed (`fork`: operation id, chat, message, and the branch of an isolated
   restore). The fork stores `restoreOperationId` (unique), so
   reconciliation after a restart, or accepting the repository after a
-  failed chat step, finds that fork or makes exactly one (and its
-  worktree).
+  failed chat step, finds that fork or makes exactly one, and starts its
+  worktree either way (the run that made the fork may have stopped first).
 
 ## App and branch changes
 

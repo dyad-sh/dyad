@@ -98,6 +98,22 @@ export class ChatWorkspaceRegistry {
     input: ReserveWritableTurnInput,
   ): ReserveWritableTurnDecision {
     const { appId, chatId, existingWorkspaceId, isolationEnabled } = input;
+    // A chat has one workspace: while another of its reservations (a turn
+    // and a proposal approval at once) is creating it, wait and reuse it.
+    // Checked before the existing workspace too: the new row turns active
+    // before its creator binds it, so a caller can already see it then, and
+    // locking it would be overwritten (and later released) by that binding.
+    const creatingForChat = [
+      ...(this.writableTurns.get(appId)?.values() ?? []),
+    ].some(
+      (turn) =>
+        turn.chatId === chatId &&
+        turn.placement.kind === "isolated" &&
+        turn.placement.workspaceId === null,
+    );
+    if (creatingForChat) {
+      return { kind: "wait", reason: "workspace-busy" };
+    }
     if (existingWorkspaceId !== null) {
       const lock = this.workspaceLocks.get(existingWorkspaceId);
       if (lock?.owner === "integration" || lock?.owner === "removal") {
@@ -136,19 +152,6 @@ export class ChatWorkspaceRegistry {
       return { kind: "original", reservation };
     }
 
-    // A chat has one workspace: while another of its reservations (a turn
-    // and a proposal approval at once) is creating it, wait and reuse it.
-    const creatingForChat = [
-      ...(this.writableTurns.get(appId)?.values() ?? []),
-    ].some(
-      (turn) =>
-        turn.chatId === chatId &&
-        turn.placement.kind === "isolated" &&
-        turn.placement.workspaceId === null,
-    );
-    if (creatingForChat) {
-      return { kind: "wait", reason: "workspace-busy" };
-    }
     const reservation = this.addReservation(appId, chatId, {
       kind: "isolated",
       workspaceId: null,

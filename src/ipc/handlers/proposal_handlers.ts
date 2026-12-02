@@ -13,6 +13,7 @@ import { processFullResponseActions } from "../processors/response_processor";
 import {
   chatWorkspaceService,
   type TurnWorkspace,
+  WAITING_FOR_BRANCH_MESSAGE,
 } from "../services/chat_workspace_service";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import { claudeStatus } from "@/ipc/services/claude_code/runtime";
@@ -426,7 +427,16 @@ const approveProposalHandler = async (
   // is off), and what it commits is merged like a turn's work. The
   // workspace is not synchronized first: the changes were written against
   // its current code.
-  const signal = AbortSignal.timeout(APPROVAL_WORKSPACE_WAIT_MS);
+  // The renderer shows only a pending Approve while this waits, so a wait
+  // that fails says what it was waiting for, and one only the user can end
+  // (the app is showing an earlier version) fails at once.
+  const needsUser = new AbortController();
+  const signal = AbortSignal.any([
+    AbortSignal.timeout(APPROVAL_WORKSPACE_WAIT_MS),
+    needsUser.signal,
+  ]);
+  // Set from a callback, so a holder: TypeScript would narrow a `let` to null.
+  const waiting: { reason: string | null } = { reason: null };
   let workspace: TurnWorkspace;
   try {
     workspace = await chatWorkspaceService.prepareTurnWorkspace({
@@ -444,12 +454,25 @@ const approveProposalHandler = async (
       // while the approval waits for the workspace.
       refuseWhileMerging:
         "This chat's code is in the middle of combining its earlier work with newer changes. Send a message in this chat to finish resolving the conflicts, then approve.",
+      onWaiting: (message) => {
+        if (message === null) return;
+        waiting.reason = message;
+        if (message === WAITING_FOR_BRANCH_MESSAGE) needsUser.abort();
+      },
       signal,
     });
   } catch (error) {
+    if (needsUser.signal.aborted) {
+      throw new DyadError(
+        "The app is showing an earlier version, so there is no branch to apply this proposal to. Return to a branch, then approve again.",
+        DyadErrorKind.Precondition,
+      );
+    }
     if (signal.aborted) {
       throw new DyadError(
-        "This chat's code is still in use by another turn, a merge, or cleanup. Try approving again in a moment.",
+        waiting.reason
+          ? `Approving waited too long: ${waiting.reason.replace(/…$/, "")}. Try approving again once that finishes.`
+          : "This chat's code is still in use by another turn, a merge, or cleanup. Try approving again in a moment.",
         DyadErrorKind.Conflict,
       );
     }

@@ -18,6 +18,12 @@ export function IsolatedRestoreImpact({
   const branch = <code className="text-xs">{target.key.branch}</code>;
   // The restored message's own response is one of the dropped responses.
   const laterResponses = Math.max(target.droppedTurnCount - 1, 0);
+  // Kept responses whose prompts no longer exist (their messages were
+  // deleted): say so, so the list does not read as complete.
+  const unlistedKeptPrompts = Math.max(
+    target.keptTurnCount - target.keptPrompts.length,
+    0,
+  );
   return (
     <ul
       data-testid="restore-code-impact"
@@ -32,7 +38,7 @@ export function IsolatedRestoreImpact({
           Keeps the {plural(target.keptTurnCount, "earlier response")} merged
           together with it
           {target.keptPrompts.length > 0
-            ? `: ${target.keptPrompts.map((prompt) => `“${prompt}”`).join(", ")}.`
+            ? `: ${target.keptPrompts.map((prompt) => `“${prompt}”`).join(", ")}${unlistedKeptPrompts > 0 ? `, and ${unlistedKeptPrompts} more` : ""}.`
             : "."}
         </li>
       )}

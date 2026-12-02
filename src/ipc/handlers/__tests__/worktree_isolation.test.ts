@@ -72,6 +72,7 @@ import {
   getWorkspaceAppPath,
   getWorkspaceForChat,
   isWorkspaceIntegrated,
+  type ChatWorkspaceRow,
 } from "@/ipc/services/chat_workspace_store";
 import { workspaceIntegrationQueue } from "@/ipc/services/workspace_integration_queue";
 import { waitForChatActorIdle } from "@/ipc/services/chat_actor_service";
@@ -96,6 +97,7 @@ import {
 } from "@/ipc/handlers/version_handlers";
 import { registerChatHandlers } from "@/ipc/handlers/chat_handlers";
 import { registerWorkspaceHandlers } from "@/ipc/handlers/workspace_handlers";
+import { registerProposalHandlers } from "@/ipc/handlers/proposal_handlers";
 import * as gitWorktreeUtils from "@/ipc/utils/git_worktree_utils";
 import * as gitOverlayWorkspace from "@/ipc/services/git_overlay_workspace";
 import * as chatJournalCleanup from "@/ipc/services/chat_journal_cleanup";
@@ -157,6 +159,7 @@ describe("worktree isolation (integration)", () => {
     registerVersionHandlers();
     registerChatHandlers();
     registerWorkspaceHandlers();
+    registerProposalHandlers();
     await chatWorkspaceService.recover();
     targetBranch = git(["branch", "--show-current"]);
   }, 60_000);
@@ -1418,6 +1421,39 @@ describe("worktree isolation (integration)", () => {
     }
     expect(git(["status", "--porcelain"], workspacePath)).toBe("");
   }, 60_000);
+
+  it("refuses an approval at once while the app shows an earlier version", async () => {
+    await waitForQuietApp();
+    const [chat] = await harness.db
+      .insert(chats)
+      .values({ appId: harness.appId, chatMode: "build" })
+      .returning({ id: chats.id });
+    const [proposal] = await harness.db
+      .insert(messages)
+      .values({
+        chatId: chat.id,
+        role: "assistant",
+        content:
+          '<dyad-write path="src/approved.txt" description="Add a file">approved</dyad-write>',
+      })
+      .returning({ id: messages.id });
+    // A new worktree needs a branch to start from; only the user can
+    // return the app to one.
+    git(["checkout", "-q", "--detach"]);
+    try {
+      const reply = await h.ipcHandlers.get("approve-proposal")(
+        createFakeIpcEvent([]),
+        { chatId: chat.id, messageId: proposal.id },
+      );
+      expect(reply.ok).toBe(false);
+      expect(reply.error.message).toContain("Return to a branch");
+      expect(getWorkspaceForChat(chat.id)).toBeUndefined();
+      expect(harness.appFileExists("src/approved.txt")).toBe(false);
+    } finally {
+      git(["checkout", "-q", targetBranch]);
+    }
+  }, 30_000);
+
   it("applies a Build-mode response in the chat's own workspace", async () => {
     await waitForQuietApp();
     const [buildChat] = await harness.db
@@ -2769,10 +2805,15 @@ describe("worktree isolation (integration)", () => {
     });
     await expect(prepareWritable(chatId)).rejects.toThrow(/Delete worktree/);
     // Undo and Retry point at the same recovery instead of saying the chat
-    // has no worktree.
+    // has no worktree, and the footer keeps them disabled with that reason.
     await expect(
       undoIsolatedChatTurns({ chatId, fromUserMessageId: 1 }),
     ).rejects.toThrow(/Delete worktree/);
+    const blockReason = await h.ipcHandlers.get(
+      "workspace:get-undo-block-reason",
+    )(createFakeIpcEvent([]), { chatId, fromUserMessageId: 1 });
+    expect(blockReason.ok).toBe(true);
+    expect(blockReason.value).toMatch(/Delete worktree/);
     expect(fs.readFileSync(note, "utf8")).toBe("uncommitted notes");
     await chatWorkspaceService.deleteChatWorkspace(chatId);
     expect(getWorkspaceForChat(chatId)).toBeUndefined();
@@ -3025,27 +3066,40 @@ describe("worktree isolation (integration)", () => {
     // A staging copy is never mirrored.
     const staging = `${unpacked}.extracting-1`;
     fs.mkdirSync(path.join(mediaDir, staging));
-    const turn = await prepareWritable(chatId);
     try {
+      const turn = await prepareWritable(chatId);
       const mirrored = path.join(turn.appPath, ".dyad", "media");
-      expect(
-        fs.readFileSync(
-          path.join(mirrored, unpacked, "src", "main.ts"),
-          "utf8",
-        ),
-      ).toBe("export {};\n");
-      expect(fs.existsSync(path.join(mirrored, unpacked, "link.txt"))).toBe(
-        false,
-      );
-      expect(fs.existsSync(path.join(mirrored, staging))).toBe(false);
-      turn.outcome.completed = true;
+      const mirroredEntry = path.join(mirrored, unpacked, "src", "main.ts");
+      try {
+        expect(fs.readFileSync(mirroredEntry, "utf8")).toBe("export {};\n");
+        expect(fs.existsSync(path.join(mirrored, unpacked, "link.txt"))).toBe(
+          false,
+        );
+        expect(fs.existsSync(path.join(mirrored, staging))).toBe(false);
+        turn.outcome.completed = true;
+      } finally {
+        await turn.settle();
+      }
+
+      // The kept worktree's copy was cut short (it mirrored a damaged copy
+      // the app has since re-extracted): the next turn repairs it.
+      fs.writeFileSync(mirroredEntry, "exp");
+      const next = await prepareWritable(chatId);
+      try {
+        expect(fs.readFileSync(mirroredEntry, "utf8")).toBe("export {};\n");
+        expect(
+          fs.readdirSync(mirrored).filter((name) => name.startsWith(unpacked)),
+        ).toEqual([unpacked]);
+        next.outcome.completed = true;
+      } finally {
+        await next.settle();
+      }
     } finally {
-      await turn.settle();
       fs.rmSync(path.join(mediaDir, unpacked), { recursive: true });
       fs.rmSync(path.join(mediaDir, staging), { recursive: true });
       fs.rmSync(outside);
+      await discardWorkspace(chatId);
     }
-    await discardWorkspace(chatId);
   }, 60_000);
 
   /**
@@ -3062,6 +3116,7 @@ describe("worktree isolation (integration)", () => {
     fs.renameSync(folder, aside);
     return {
       folder,
+      /** Asserts the registration survived. */
       remount() {
         fs.renameSync(aside, folder);
         expect(listedWorktrees(harness.appDir)).toContain(
@@ -3069,7 +3124,16 @@ describe("worktree isolation (integration)", () => {
         );
         // Its .git file still points at a registration.
         git(["status", "--short"], folder);
-        git(["worktree", "remove", "--force", folder]);
+      },
+      /** Removes it, whether or not the test got as far as `remount`. */
+      cleanUp() {
+        if (fs.existsSync(aside)) fs.renameSync(aside, folder);
+        try {
+          git(["worktree", "remove", "--force", folder]);
+        } catch {
+          // Already unregistered (the failure under test): drop the folder.
+          fs.rmSync(folder, { recursive: true, force: true });
+        }
       },
     };
   }
@@ -3082,54 +3146,68 @@ describe("worktree isolation (integration)", () => {
   it("recreates a worktree deleted by hand without unregistering the user's", async () => {
     await waitForQuietApp();
     const chatId = await createChat();
-    await (await prepareWritable(chatId)).settle();
-    const workspace = getWorkspaceForChat(chatId)!;
-    const userWorktree = addUnreachableUserWorktree();
-    fs.rmSync(workspace.path, { recursive: true, force: true });
+    let userWorktree: ReturnType<typeof addUnreachableUserWorktree> | undefined;
+    try {
+      await (await prepareWritable(chatId)).settle();
+      const workspace = getWorkspaceForChat(chatId)!;
+      userWorktree = addUnreachableUserWorktree();
+      fs.rmSync(workspace.path, { recursive: true, force: true });
 
-    await (await prepareWritable(chatId)).settle();
+      await (await prepareWritable(chatId)).settle();
 
-    expect(fs.existsSync(getWorkspaceAppPath(workspace))).toBe(true);
-    expect(isListed(workspace.path)).toBe(true);
-    userWorktree.remount();
-    await discardWorkspace(chatId);
+      expect(fs.existsSync(getWorkspaceAppPath(workspace))).toBe(true);
+      expect(isListed(workspace.path)).toBe(true);
+      userWorktree.remount();
+    } finally {
+      userWorktree?.cleanUp();
+      await discardWorkspace(chatId);
+    }
   }, 60_000);
 
   it("keeps a deleted app's worktree marker until its folder is gone", async () => {
     await waitForQuietApp();
     const chatId = await createChat();
-    await (await prepareWritable(chatId)).settle();
-    const workspace = getWorkspaceForChat(chatId)!;
-    const marker = `${workspace.path}.owner.json`;
-    expect(fs.existsSync(marker)).toBe(true);
-    const userWorktree = addUnreachableUserWorktree();
-
-    // A file is still held open (Windows), so the folder survives.
-    const removal = vi
-      .spyOn(gitOverlayWorkspace, "removeWorkspaceDirectory")
-      .mockRejectedValueOnce(
-        Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" }),
-      );
+    let workspace: ChatWorkspaceRow | undefined;
+    let userWorktree: ReturnType<typeof addUnreachableUserWorktree> | undefined;
     try {
-      await chatWorkspaceService.cleanUpAfterAppDeletion([workspace]);
-    } finally {
-      removal.mockRestore();
-    }
-    // The startup orphan sweep finds the folder only through its marker.
-    expect(fs.existsSync(workspace.path)).toBe(true);
-    expect(fs.existsSync(marker)).toBe(true);
-    expect(isListed(workspace.path)).toBe(true);
+      await (await prepareWritable(chatId)).settle();
+      workspace = getWorkspaceForChat(chatId)!;
+      const marker = `${workspace.path}.owner.json`;
+      expect(fs.existsSync(marker)).toBe(true);
+      userWorktree = addUnreachableUserWorktree();
 
-    await chatWorkspaceService.cleanUpAfterAppDeletion([workspace]);
-    expect(fs.existsSync(workspace.path)).toBe(false);
-    expect(fs.existsSync(marker)).toBe(false);
-    // Only the deleted folder's registration is withdrawn.
-    expect(isListed(workspace.path)).toBe(false);
-    userWorktree.remount();
-    harness.db
-      .delete(chatWorkspaces)
-      .where(eq(chatWorkspaces.chatId, chatId))
-      .run();
+      // A file is still held open (Windows), so the folder survives.
+      const removal = vi
+        .spyOn(gitOverlayWorkspace, "removeWorkspaceDirectory")
+        .mockRejectedValueOnce(
+          Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" }),
+        );
+      try {
+        await chatWorkspaceService.cleanUpAfterAppDeletion([workspace]);
+      } finally {
+        removal.mockRestore();
+      }
+      // The startup orphan sweep finds the folder only through its marker.
+      expect(fs.existsSync(workspace.path)).toBe(true);
+      expect(fs.existsSync(marker)).toBe(true);
+      expect(isListed(workspace.path)).toBe(true);
+
+      await chatWorkspaceService.cleanUpAfterAppDeletion([workspace]);
+      expect(fs.existsSync(workspace.path)).toBe(false);
+      expect(fs.existsSync(marker)).toBe(false);
+      // Only the deleted folder's registration is withdrawn.
+      expect(isListed(workspace.path)).toBe(false);
+      userWorktree.remount();
+    } finally {
+      userWorktree?.cleanUp();
+      if (workspace && fs.existsSync(workspace.path)) {
+        await chatWorkspaceService.cleanUpAfterAppDeletion([workspace]);
+      }
+      harness.db
+        .delete(chatWorkspaces)
+        .where(eq(chatWorkspaces.chatId, chatId))
+        .run();
+    }
   }, 60_000);
 
   describe("Restore code & fork chat", () => {
@@ -3260,6 +3338,27 @@ describe("worktree isolation (integration)", () => {
       expect(
         git(["rev-parse", "HEAD"], await waitForForkWorktree(resumedId)),
       ).toBe(revert);
+      // One whose earlier run made the fork but stopped before starting its
+      // worktree gives that fork its worktree.
+      const strandedOperation = `${operationId}-stranded`;
+      const [stranded] = await harness.db
+        .insert(chats)
+        .values({
+          appId: harness.appId,
+          initialCommitHash: revert,
+          restoreOperationId: strandedOperation,
+        })
+        .returning();
+      await expect(
+        versionPreviewHandlerService.finishRestoreFork({
+          appId: harness.appId,
+          fork: { ...fork, operationId: strandedOperation },
+          completedHead: revert,
+        }),
+      ).resolves.toBe(stranded.id);
+      expect(
+        git(["rev-parse", "HEAD"], await waitForForkWorktree(stranded.id)),
+      ).toBe(revert);
 
       // Restoring again changes no file: no commit, and the fork starts at
       // the tip.
@@ -3307,7 +3406,13 @@ describe("worktree isolation (integration)", () => {
       } finally {
         await forkTurn.settle();
       }
-      for (const id of [forkId, resumedId, identicalForkId, chatId]) {
+      for (const id of [
+        forkId,
+        resumedId,
+        stranded.id,
+        identicalForkId,
+        chatId,
+      ]) {
         await discardWorkspace(id);
       }
     }, 60_000);

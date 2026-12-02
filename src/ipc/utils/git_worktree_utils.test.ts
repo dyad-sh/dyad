@@ -51,6 +51,7 @@ import {
   listGitWorktrees,
   listPathsChangedByOwnCommits,
   listUncommittedPaths,
+  listUntouchedConflictsWithoutMarkers,
   mergeIntoWorkspace,
   removeLinkedWorktree,
   repairLinkedWorktrees,
@@ -58,7 +59,7 @@ import {
   stageAllChanges,
   stashPaths,
   restoreMissingTrackedFiles,
-  workingFileMatchesCommit,
+  resetFileLosesNothing,
 } from "./git_worktree_utils";
 
 const execFileAsync = promisify(execFile);
@@ -235,6 +236,42 @@ describe("git worktree helpers", () => {
     expect(
       await listCommitsNotIn({ path: worktree, from: "HEAD", exclude: "main" }),
     ).toHaveLength(2);
+  });
+
+  it("finds conflicts without markers that were left as Git wrote them", async () => {
+    await commitFile(repo, "src/deleted.ts", "v1\n", "add deleted");
+    await commitFile(repo, "logo.bin", "\0base\n", "add logo");
+    await createWorkspace();
+    // The chat changes a file the target deletes, a binary file both change,
+    // and a text file both change.
+    await commitFile(worktree, "src/deleted.ts", "chat\n", "chat edits");
+    await commitFile(worktree, "logo.bin", "\0chat\n", "chat logo");
+    await commitFile(worktree, "src/App.tsx", "chat\n", "chat text");
+    await git(repo, ["rm", "-q", "src/deleted.ts"]);
+    await git(repo, ["commit", "-m", "target deletes"]);
+    await commitFile(repo, "logo.bin", "\0target\n", "target logo");
+    await commitFile(repo, "src/App.tsx", "target\n", "target text");
+    const merge = await mergeIntoWorkspace({
+      worktreePath: worktree,
+      ref: "main",
+      message: "Combine main",
+      allowFastForward: false,
+    });
+    expect(merge.kind).toBe("conflicts");
+
+    // The text conflict has markers, so only the other two are listed.
+    expect(
+      (await listUntouchedConflictsWithoutMarkers(worktree)).sort(),
+    ).toEqual(["logo.bin", "src/deleted.ts"]);
+    // Keeping our side of the text conflict exactly is a resolution.
+    await fs.promises.writeFile(path.join(worktree, "src/App.tsx"), "chat\n");
+    expect(
+      (await listUntouchedConflictsWithoutMarkers(worktree)).sort(),
+    ).toEqual(["logo.bin", "src/deleted.ts"]);
+    // Staging keeps a file as it is; deleting it resolves it too.
+    await git(worktree, ["add", "logo.bin"]);
+    await fs.promises.rm(path.join(worktree, "src/deleted.ts"));
+    expect(await listUntouchedConflictsWithoutMarkers(worktree)).toEqual([]);
   });
 
   it("leaves a conflicted merge in progress that linked-worktree checks can see", async () => {
@@ -853,12 +890,36 @@ describe("git worktree helpers", () => {
     await fs.promises.writeFile(path.join(repo, "package-lock.json"), "v2\n");
     // The working file already has the content `next` brings.
     expect(
-      await workingFileMatchesCommit({
+      await resetFileLosesNothing({
         checkoutPath: repo,
         file: "package-lock.json",
         ref: next,
       }),
     ).toBe(true);
+    // Staging that same content loses nothing either; staging another
+    // version would, though the working file still matches.
+    await git(repo, ["add", "package-lock.json"]);
+    expect(
+      await resetFileLosesNothing({
+        checkoutPath: repo,
+        file: "package-lock.json",
+        ref: next,
+      }),
+    ).toBe(true);
+    await fs.promises.writeFile(
+      path.join(repo, "package-lock.json"),
+      "staged\n",
+    );
+    await git(repo, ["add", "package-lock.json"]);
+    await fs.promises.writeFile(path.join(repo, "package-lock.json"), "v2\n");
+    expect(
+      await resetFileLosesNothing({
+        checkoutPath: repo,
+        file: "package-lock.json",
+        ref: next,
+      }),
+    ).toBe(false);
+    await git(repo, ["reset", "-q", "--", "package-lock.json"]);
 
     await fs.promises.writeFile(
       path.join(repo, "package-lock.json"),
@@ -866,7 +927,7 @@ describe("git worktree helpers", () => {
     );
     await fs.promises.writeFile(path.join(repo, "src/App.tsx"), "other edit\n");
     expect(
-      await workingFileMatchesCommit({
+      await resetFileLosesNothing({
         checkoutPath: repo,
         file: "package-lock.json",
         ref: next,

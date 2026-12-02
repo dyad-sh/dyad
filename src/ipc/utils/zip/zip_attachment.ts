@@ -40,7 +40,7 @@ const FILE_CHECK_BATCH_SIZE = 32;
  * Whether `dir` is a real directory that holds every one of `files` at its
  * extracted size, so a copy cut short partway through a file is caught.
  */
-async function holdsExtractedFiles(
+export async function holdsExtractedFiles(
   dir: string,
   files: readonly ExtractedZipFile[],
 ): Promise<boolean> {

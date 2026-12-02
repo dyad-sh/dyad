@@ -255,6 +255,26 @@ describe("syncEnvironmentFiles", () => {
     expect(fs.existsSync(unrelated)).toBe(true);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "neither deletes nor writes secrets through a .dyad symlink",
+    async () => {
+      const outside = path.join(root, "outside");
+      await fs.promises.mkdir(outside);
+      const foreign = path.join(outside, `env-sync-${process.pid + 1}-old.tmp`);
+      await fs.promises.writeFile(foreign, "not the worktree's\n");
+      await fs.promises.symlink(outside, path.join(worktree, ".dyad"), "dir");
+      await write(path.join(app, ".env.local"), "KEY=secret\n", 0);
+
+      await syncEnvironmentFiles(app, worktree);
+
+      expect(fs.existsSync(foreign)).toBe(true);
+      expect(await fs.promises.readdir(outside)).toEqual([
+        path.basename(foreign),
+      ]);
+      expect(fs.existsSync(path.join(worktree, ".env.local"))).toBe(false);
+    },
+  );
+
   it("never writes through a hard link to another file", async () => {
     const outside = path.join(root, "outside.txt");
     await write(outside, "OUTSIDE\n", 60);

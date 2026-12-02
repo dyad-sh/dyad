@@ -22,6 +22,7 @@ import {
 } from "@/ipc/services/chat_workspace_store";
 import { listUncommittedPaths } from "@/ipc/utils/git_worktree_utils";
 import {
+  getUnavailableWorkspaceUndoReason,
   getWorkspaceTurnsToUndo,
   undoIsolatedChatTurns,
 } from "@/ipc/services/workspace_turn_undo";
@@ -143,7 +144,8 @@ export function registerWorkspaceHandlers() {
     workspaceContracts.getUndoBlockReason,
     async (_, { chatId, fromUserMessageId }) => {
       const workspace = getActiveWorkspaceForChat(chatId);
-      if (!workspace) return null;
+      // Undo/Retry refuse an unavailable worktree; keep both disabled.
+      if (!workspace) return getUnavailableWorkspaceUndoReason(chatId);
       const { blockedReason } = await getWorkspaceTurnsToUndo(
         workspace,
         fromUserMessageId,

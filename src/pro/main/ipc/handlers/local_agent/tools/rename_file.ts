@@ -159,7 +159,14 @@ export const renameFileTool: ToolDefinition<z.infer<typeof renameFileSchema>> =
       // Told to the agent: a worktree's deletion is refused during a
       // recording, and nothing retries it.
       let deleteFailure: string | undefined;
-      if (functionToDelete && ctx.supabaseProjectId) {
+      // A rename inside one function's folder redeploys that same function
+      // below; deleting it first would only take it offline (and report a
+      // failed delete of a function that is live with the new code).
+      if (
+        functionToDelete &&
+        functionToDelete !== functionToDeploy &&
+        ctx.supabaseProjectId
+      ) {
         try {
           await deleteSupabaseFunction({
             appId: ctx.appId,

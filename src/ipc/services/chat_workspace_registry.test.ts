@@ -47,6 +47,22 @@ describe("ChatWorkspaceRegistry", () => {
     );
   });
 
+  it("keeps a new workspace for its creator until the creator binds it", () => {
+    const registry = new ChatWorkspaceRegistry();
+    const creator = reserve(registry, 10);
+    if (creator.kind !== "new-workspace") throw new Error("expected creation");
+    // The new row is already active, so another writer of the chat sees it
+    // before the creator binds it.
+    expect(reserve(registry, 10, { existingWorkspaceId: 4 })).toEqual({
+      kind: "wait",
+      reason: "workspace-busy",
+    });
+    registry.bindWorkspace(creator.reservation, 4);
+    // Releasing the creator frees the workspace, and nothing else held it.
+    registry.release(creator.reservation);
+    expect(registry.tryClaimWorkspaceForIntegration(APP, 4)).not.toBeNull();
+  });
+
   it("isolates both of two simultaneous submissions", () => {
     const registry = new ChatWorkspaceRegistry();
     // Both decisions happen synchronously, exactly as two turns admitted in

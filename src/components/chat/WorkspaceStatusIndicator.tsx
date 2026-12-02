@@ -274,9 +274,14 @@ export function WorkspaceIntegrationStatus({
 
   const target = status.targetBranch ?? status.branch ?? "main";
   const tone = integration ? integrationTone(integration.phase) : "neutral";
+  // The checks that blocked the merge. "missing" and "skipped" checks never
+  // block, and while a later attempt runs the stored results are not its.
   const failedChecks =
-    integration?.validation?.filter((check) => check.outcome !== "passed") ??
-    [];
+    integration?.phase === "failed"
+      ? (integration.validation?.filter(
+          (check) => check.outcome === "failed",
+        ) ?? [])
+      : [];
 
   return (
     <div

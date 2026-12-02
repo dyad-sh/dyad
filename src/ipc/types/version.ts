@@ -144,11 +144,12 @@ export const VersionMetadataResultSchema = z.object({
  * What a restore of an isolated chat's code was confirmed against: the
  * branch, its tip, the squash that landed the message's turn, and the
  * version (or rebuilt tree) restored to. The restore refuses when any of
- * these changed, so the user confirms the impact again.
+ * these changed, so the user confirms the impact again. The version-preview
+ * intent codec validates the same key with this schema.
  */
 export const IsolatedRestoreTargetKeySchema = z
   .object({
-    branch: z.string().min(1),
+    branch: SafeGitRefSchema,
     tip: z.string().regex(/^[a-f0-9]{40,64}$/i),
     squash: z.string().regex(/^[a-f0-9]{40,64}$/i),
     target: z.string().regex(/^[a-f0-9]{40,64}$/i),
@@ -229,7 +230,7 @@ export const RestoreToMessageParamsSchema = z.object({
   expectedIsolatedTarget: IsolatedRestoreTargetKeySchema.optional(),
   // The version-preview operation running this restore. It is recorded on
   // the forked chat so a restore resumed after a restart finds its fork.
-  operationId: z.string().min(1).optional(),
+  operationId: z.string().min(1).max(256).optional(),
 });
 
 export type RestoreToMessageParams = z.infer<

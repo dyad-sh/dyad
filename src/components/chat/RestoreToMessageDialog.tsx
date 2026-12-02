@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -57,6 +57,15 @@ export function RestoreToMessageDialog({
   // The restore's impact changed between showing it and confirming it.
   const [impactChanged, setImpactChanged] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
+  // Set once the dialog closes (Cancel, Escape, "Fork chat only") or
+  // unmounts: a recheck that settles afterwards must not restore the code.
+  const closedRef = useRef(false);
+  useEffect(() => {
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+    };
+  }, []);
   const eligibility = useRestoreToMessageEligibility({
     appId,
     chatId,
@@ -74,9 +83,13 @@ export function RestoreToMessageDialog({
       : eligibility.isError
         ? `Dyad couldn't check what restoring the code would change: ${eligibility.error.message}`
         : null;
+  // Decided from a read made since the dialog opened. Not `!isFetching`: a
+  // background refetch (window focus) would disable the button mid-click.
+  // A failed refetch keeps its stale data, so an error disables it too.
   const isRestoreCodeReady =
     !isRepairTurn &&
-    !eligibility.isFetching &&
+    eligibility.isFetchedAfterMount &&
+    !eligibility.isError &&
     (restoreTarget?.kind === "shared" || restoreTarget?.kind === "isolated");
 
   const handleRestoreCode = async () => {
@@ -90,6 +103,7 @@ export function RestoreToMessageDialog({
     setIsConfirming(true);
     try {
       const { data: latest } = await eligibility.refetch();
+      if (closedRef.current) return;
       if (
         latest?.kind === "isolated" &&
         sameRestoreTargetKey(latest.key, restoreTarget.key)
@@ -104,8 +118,14 @@ export function RestoreToMessageDialog({
   };
 
   const handleOpenChange = (next: boolean) => {
+    closedRef.current = !next;
     onOpenChange(next);
     if (!next) setImpactChanged(false);
+  };
+
+  const handleForkOnly = () => {
+    closedRef.current = true;
+    onRestore(false);
   };
 
   return (
@@ -181,11 +201,14 @@ export function RestoreToMessageDialog({
           >
             Restore code & fork chat
           </button>
+          {/* One choice at a time: while the code restore rechecks its
+              impact, it is still the pending choice. Cancel stays enabled
+              and abandons it. */}
           <AlertDialogAction
             data-testid="fork-chat-button"
             className={`${buttonVariants({ variant: "outline" })} w-full text-foreground`}
-            disabled={!canRestore}
-            onClick={() => onRestore(false)}
+            disabled={!canRestore || isConfirming}
+            onClick={handleForkOnly}
           >
             Fork chat only
           </AlertDialogAction>

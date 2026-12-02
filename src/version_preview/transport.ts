@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { InvocationRef } from "@/state_machines/invocation_ref";
 import { SafeGitRefSchema } from "@/shared/git_refs";
+import { IsolatedRestoreTargetKeySchema } from "@/ipc/types/version";
 import type {
   BranchSwitchFallback,
   CurrentRepositoryAssessment,
@@ -131,15 +132,6 @@ export const VersionPreviewInvocationRefSchema = z
   })
   .strict();
 
-const isolatedRestoreTargetKeySchema = z
-  .object({
-    branch: SafeGitRefSchema,
-    tip: z.string().regex(/^[a-f0-9]{40,64}$/i),
-    squash: z.string().regex(/^[a-f0-9]{40,64}$/i),
-    target: z.string().regex(/^[a-f0-9]{40,64}$/i),
-  })
-  .strict();
-
 const currentChatMessageIdSchema = z
   .object({
     chatId: z.number().int().positive(),
@@ -190,7 +182,7 @@ export const VersionPreviewIntentEventSchema = z.discriminatedUnion("type", [
       chatId: z.number().int().positive(),
       messageId: z.number().int().positive(),
       restoreCodebase: z.boolean(),
-      expectedIsolatedTarget: isolatedRestoreTargetKeySchema.optional(),
+      expectedIsolatedTarget: IsolatedRestoreTargetKeySchema.optional(),
       operationId: z.string().min(1),
     })
     .strict(),

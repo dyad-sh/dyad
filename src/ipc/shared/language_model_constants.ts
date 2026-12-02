@@ -31,7 +31,7 @@ export const OPUS_4_8 = "claude-opus-4-8";
 export const GEMINI_3_5_FLASH = "gemini-3.5-flash";
 export const GEMINI_3_FLASH = "gemini-3-flash-preview";
 export const GEMINI_3_1_PRO_PREVIEW = "gemini-3.1-pro-preview";
-export const NEMOTRON_3_SUPER_FREE = "nvidia/nemotron-3-super-120b-a12b:free";
+export const NEMOTRON_3_5_SUPER_VL_FREE = "nvidia/nemotron-3.5-super-vl:free";
 export const GPT_5_NANO = "gpt-5-nano";
 
 export const MODEL_OPTIONS: Record<string, ModelOption[]> = {
@@ -291,11 +291,12 @@ export const MODEL_OPTIONS: Record<string, ModelOption[]> = {
       temperature: 0,
       dollarSigns: 0,
     },
-    // https://openrouter.ai/nvidia/nemotron-3-super-120b-a12b:free
+    // https://openrouter.ai/nvidia/nemotron-3.5-super-vl:free
     {
-      name: NEMOTRON_3_SUPER_FREE,
-      displayName: "Nemotron 3 Super (Free)",
-      description: "NVIDIA's open 120B MoE model with a 1M context window",
+      name: NEMOTRON_3_5_SUPER_VL_FREE,
+      displayName: "Nemotron 3.5 Super VL (Free)",
+      description:
+        "NVIDIA's open 120B multimodal MoE model with a 1M context window",
       maxOutputTokens: 32_000,
       contextWindow: 1_000_000,
       temperature: 0,
@@ -585,11 +586,21 @@ export const MODEL_OPTIONS: Record<string, ModelOption[]> = {
   ],
 };
 
-export const FREE_OPENROUTER_MODEL_NAMES = MODEL_OPTIONS.openrouter
-  .filter(
-    (model) => model.name.endsWith(":free") || model.name.endsWith("/free"),
-  )
-  .map((model) => model.name);
+/** Whether an OpenRouter model name is a $0 route. */
+export function isFreeOpenRouterModelName(name: string) {
+  return name.endsWith(":free") || name === "openrouter/free";
+}
+
+/**
+ * Ordered models tried by "Free (OpenRouter)" when the remote catalog has no
+ * usable `freeOpenRouterModels` list. A curated $0 model comes first; the
+ * rotating openrouter/free router is the last resort because its model and
+ * quality vary between requests. Keep in sync with the production catalog.
+ */
+export const FALLBACK_FREE_OPENROUTER_MODEL_NAMES: readonly string[] = [
+  NEMOTRON_3_5_SUPER_VL_FREE,
+  "openrouter/free",
+];
 
 export const PROVIDER_TO_ENV_VAR: Record<string, string> = {
   openai: "OPENAI_API_KEY",

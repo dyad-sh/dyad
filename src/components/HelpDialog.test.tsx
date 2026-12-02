@@ -795,6 +795,26 @@ describe("HelpDialog disclosures", () => {
     expect(sent.codebase).toBe("codebase");
   });
 
+  it("says no other programs were measured when the list is empty", async () => {
+    // Before two snapshots exist there is nothing to rank by CPU.
+    mocks.getSessionDebugBundle.mockResolvedValue({
+      ...otherProgramsBundle,
+      otherPrograms: { ...otherProgramsBundle.otherPrograms, topByCpu: [] },
+      memoryDiagnostics: {
+        topProcesses: { captured: false, reason: "no memory pressure" },
+      },
+    });
+    await openForm();
+    for (const summary of screen.getAllByText("Show what will be sent")) {
+      fireEvent.click(summary);
+    }
+
+    expect(
+      await screen.findByText("No other programs were measured."),
+    ).toBeTruthy();
+    expect(screen.queryByText("Busiest by CPU")).toBeNull();
+  });
+
   it("offers no session when there is no chat open", async () => {
     renderHelp();
     fireEvent.click(screen.getByText("clear-chat"));

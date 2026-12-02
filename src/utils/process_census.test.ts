@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   addScriptsFromPsArgs,
   buildProcessCensus,
+  parseLinuxProcess,
   parsePsCensusTable,
   parsePsCpuTime,
   parseWindowsCensusTable,
@@ -39,26 +40,66 @@ describe("parsePsCensusTable", () => {
   });
 });
 
-describe("parsePsCensusTable with Linux args", () => {
-  it("names a process by its executable, not its arguments", () => {
+describe("parseLinuxProcess", () => {
+  const units = { ticksPerSecond: 100, pageSizeKb: 4 };
+  // pid (name) state ppid pgrp session tty tpgid flags minflt cminflt
+  // majflt cmajflt utime stime cutime cstime priority nice threads
+  // itreal starttime vsize rss ...
+  const stat = (name: string, ppid: number, utime: number, stime: number) =>
+    `100 (${name}) S ${ppid} 100 100 0 -1 4194304 500 0 0 0 ${utime} ${stime} 0 0 20 0 11 0 12345 1000000 2560 18446744073709551615`;
+
+  it("reads parent, CPU in ticks and memory in pages", () => {
     expect(
-      parsePsCensusTable(
-        [
-          "  100     1  10240 00:00:03 /usr/bin/node /home/someone/app/node_modules/.bin/vite --port 32100",
-          "    2     0      0 00:00:01 [kworker/0:1-events]",
-        ].join("\n"),
-        { commandIsArgs: true },
-      ).map((entry) => entry.command),
-    ).toEqual(["node", "[kworker/0:1-events]"]);
+      parseLinuxProcess(
+        100,
+        stat("node", 1, 250, 50),
+        "/usr/bin/node\0/home/someone/app/node_modules/.bin/vite\0--port\x0032100\0",
+        units,
+      ),
+    ).toEqual({
+      pid: 100,
+      ppid: 1,
+      rssKb: 10240,
+      cpuSeconds: 3,
+      command: "node",
+      script: "vite",
+      startTime: 12345,
+    });
   });
 
-  it("records a runtime's script by file name", () => {
+  it("keeps a program path with spaces whole", () => {
     expect(
-      parsePsCensusTable(
-        "  100     1  10240 00:00:03 /usr/bin/node /home/someone/app/node_modules/.bin/vite --port 32100",
-        { commandIsArgs: true },
-      )[0].script,
-    ).toBe("vite");
+      parseLinuxProcess(
+        100,
+        stat("tool", 1, 0, 0),
+        "/home/someone/My Tools/tool\0--flag\0",
+        units,
+      )?.command,
+    ).toBe("tool");
+  });
+
+  it("reads a name holding spaces and parentheses", () => {
+    expect(
+      parseLinuxProcess(100, stat("a) (b", 7, 100, 0), "", units),
+    ).toMatchObject({ ppid: 7, cpuSeconds: 1, command: "[a) (b]" });
+  });
+
+  it("names kernel threads and rewritten titles by stat's name", () => {
+    expect(
+      parseLinuxProcess(100, stat("kworker/0:1", 2, 0, 0), "", units)?.command,
+    ).toBe("[kworker]");
+    expect(
+      parseLinuxProcess(
+        100,
+        stat("postgres", 1, 0, 0),
+        "postgres: checkpointer \0\0\0",
+        units,
+      )?.command,
+    ).toBe("postgres");
+  });
+
+  it("is null for a stat it cannot read", () => {
+    expect(parseLinuxProcess(100, "garbage", "", units)).toBeNull();
   });
 });
 
@@ -91,6 +132,14 @@ describe("scriptOf", () => {
     ).toBeUndefined();
     expect(scriptOf("node", ["--token", "abc123", "a.js"])).toBeUndefined();
     expect(scriptOf("node", ["--x", "a b(c).js"])).toBeUndefined();
+  });
+
+  it("does not take a folder for the script", () => {
+    expect(scriptOf("bun", ["--cwd", "apps/web", "run", "dev"])).toBe("dev");
+    // A relative path without an extension is likely a flag's value.
+    expect(scriptOf("node", ["--x", "apps/web"])).toBeUndefined();
+    // Tools under node_modules/.bin run by full or ./ path.
+    expect(scriptOf("node", ["./node_modules/.bin/vite"])).toBe("vite");
   });
 
   it("is only for script runtimes", () => {
@@ -398,6 +447,50 @@ describe("buildProcessCensus", () => {
       roots: { devServers: [], mcpServers: [] },
     });
     expect(result.leftovers).toEqual([]);
+  });
+
+  it("does not treat a pid reused under the same name as a leftover", () => {
+    const first = census(before);
+    // Another node got pid 21: its CPU time is below the old one's.
+    const { census: result } = census([entry(21, 1, "node", 2)], {
+      tracked: first.tracked,
+      roots: { devServers: [], mcpServers: [] },
+    });
+    expect(result.leftovers).toEqual([]);
+  });
+
+  it("tells processes apart by start time where it is known", () => {
+    const withStart = (e: CensusEntry, startTime: number) => ({
+      ...e,
+      startTime,
+    });
+    const result = buildProcessCensus({
+      current: [
+        entry(MAIN, 1, "dyad", 100),
+        // Same process, renamed: only the CPU since counts.
+        withStart(entry(90, 1, "Slack Helper", 130), 1),
+        // A new process that reused the pid, with more CPU than the old.
+        withStart(entry(91, 1, "bash", 60), 9),
+      ],
+      sampledAt: 100_000,
+      previous: {
+        entries: [
+          withStart(entry(90, 1, "Slack", 100), 1),
+          withStart(entry(91, 1, "bash", 5), 2),
+        ],
+        sampledAt: 0,
+      },
+      mainPid: MAIN,
+      electronPids: [MAIN],
+      roots: { devServers: [], mcpServers: [] },
+      tracked: new Map(),
+    });
+    expect(
+      result.otherPrograms.topByCpu.map((p) => [p.name, p.cpuPercent]),
+    ).toEqual([
+      ["bash", 60],
+      ["Slack Helper", 30],
+    ]);
   });
 
   it("finds a root known only from the heartbeat by pid", () => {

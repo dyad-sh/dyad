@@ -376,15 +376,15 @@ export function ReportDisclosures({
           </div>
         )}
         {bundle &&
-          (bundle.otherPrograms ||
+          (bundle.otherPrograms?.topByCpu.length ||
           bundle.memoryDiagnostics?.topProcesses.captured ? (
             <div className="space-y-1.5">
-              {bundle.otherPrograms && (
+              {bundle.otherPrograms?.topByCpu.length ? (
                 <Detail
                   title={t("home:report.otherProgramsByCpu")}
                   data={bundle.otherPrograms}
                 />
-              )}
+              ) : null}
               {bundle.memoryDiagnostics?.topProcesses.captured && (
                 <Detail
                   title={t("home:report.otherProgramsByMemory")}

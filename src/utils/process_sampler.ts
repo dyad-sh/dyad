@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
 import path from "node:path";
 import log from "electron-log";
 import {
@@ -8,18 +9,22 @@ import {
 import {
   addScriptsFromPsArgs,
   buildProcessCensus,
+  parseLinuxProcess,
   parsePsCensusTable,
   parseWindowsCensusTable,
   type CensusEntry,
   type CensusRoots,
   type DyadProcessCensus,
+  type LinuxProcUnits,
   type OtherProgramsSample,
   type TrackedProcess,
 } from "./process_census";
 
 const logger = log.scope("process_sampler");
 
-const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+// Every process's full command line; a browser's can be several KB each.
+const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
+const PROC_READ_BATCH_SIZE = 32;
 // `ps` returns at once; PowerShell needs a few seconds just to start.
 const PS_TIMEOUT_MS = 3_000;
 const POWERSHELL_TIMEOUT_MS = 15_000;
@@ -102,27 +107,83 @@ export async function snapshotProcessTable({
     );
     return parseWindowsCensusTable(output);
   }
-  const linux = process.platform === "linux";
+  if (process.platform === "linux") return snapshotLinuxProcesses();
   const output = await execCapture(
     "ps",
-    ["-axo", `pid=,ppid=,rss=,time=,${linux ? "args" : "comm"}=`],
+    ["-axo", "pid=,ppid=,rss=,time=,comm="],
     PS_TIMEOUT_MS,
   );
-  const entries = parsePsCensusTable(output, { commandIsArgs: linux });
-  if (!linux) {
-    // macOS: runtimes' scripts come from a second listing, since `comm`
-    // and `args` can both hold spaces. Without it, only the scripts are
-    // missing.
-    try {
-      addScriptsFromPsArgs(
-        entries,
-        await execCapture("ps", ["-axo", "pid=,args="], PS_TIMEOUT_MS),
-      );
-    } catch (error) {
-      logger.debug("Could not read process command lines:", error);
-    }
+  const entries = parsePsCensusTable(output);
+  // Runtimes' scripts come from a second listing, since `comm` and `args`
+  // can both hold spaces. Without it, only the scripts are missing.
+  try {
+    addScriptsFromPsArgs(
+      entries,
+      await execCapture("ps", ["-axo", "pid=,args="], PS_TIMEOUT_MS),
+    );
+  } catch (error) {
+    logger.debug("Could not read process command lines:", error);
   }
   return entries;
+}
+
+// Clock ticks per second and page size, the units of /proc/<pid>/stat.
+// Nearly always 100 and 4 KB; getconf is asked once in case they differ.
+let linuxUnits: Promise<LinuxProcUnits> | null = null;
+
+async function getconf(name: string, fallback: number): Promise<number> {
+  try {
+    const value = Number(
+      (await execCapture("getconf", [name], PS_TIMEOUT_MS)).trim(),
+    );
+    return value > 0 ? value : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Linux reads /proc directly rather than running `ps`: it gives CPU time in
+ * clock ticks rather than whole seconds, and each process's arguments
+ * whole, so a program path with spaces is named correctly.
+ */
+async function snapshotLinuxProcesses(): Promise<CensusEntry[]> {
+  linuxUnits ??= Promise.all([
+    getconf("CLK_TCK", 100),
+    getconf("PAGESIZE", 4096),
+  ]).then(([ticksPerSecond, pageSize]) => ({
+    ticksPerSecond,
+    pageSizeKb: pageSize / 1024,
+  }));
+  const units = await linuxUnits;
+  const pids = (await fs.readdir("/proc")).filter((name) => /^\d+$/.test(name));
+  const entries: CensusEntry[] = [];
+  // A batch at a time, so only a few files are open at once.
+  for (let i = 0; i < pids.length; i += PROC_READ_BATCH_SIZE) {
+    const batch = await Promise.all(
+      pids
+        .slice(i, i + PROC_READ_BATCH_SIZE)
+        .map((pid) => readLinuxProcess(Number(pid), units)),
+    );
+    for (const entry of batch) if (entry) entries.push(entry);
+  }
+  return entries;
+}
+
+async function readLinuxProcess(
+  pid: number,
+  units: LinuxProcUnits,
+): Promise<CensusEntry | null> {
+  try {
+    const [stat, cmdline] = await Promise.all([
+      fs.readFile(`/proc/${pid}/stat`, "utf8"),
+      fs.readFile(`/proc/${pid}/cmdline`, "utf8"),
+    ]);
+    return parseLinuxProcess(pid, stat, cmdline, units);
+  } catch {
+    // It exited while being read, or is hidden from this user.
+    return null;
+  }
 }
 
 // =============================================================================

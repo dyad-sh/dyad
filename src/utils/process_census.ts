@@ -29,8 +29,11 @@ const TOP_SCRIPT_COUNT = 3;
 export interface CensusEntry extends PsProcessEntry {
   cpuSeconds: number;
   // For a script runtime such as node or python: the file name of the
-  // script it runs. Never a folder, and never inline code.
+  // script it runs. Never inline code.
   script?: string;
+  // When the process started, where known (Linux, in clock ticks since
+  // boot). Tells a process apart from a later one with the same pid.
+  startTime?: number;
 }
 
 /** CPU and memory of one script under a runtime such as node. */
@@ -139,6 +142,7 @@ const FLAGS_WITH_VALUE = new Set([
   "--loader",
   "--experimental-loader",
   "--env-file",
+  "--cwd",
   "-W",
   "-X",
 ]);
@@ -153,9 +157,13 @@ const SAFE_SCRIPT_NAME = /^[\w.-]+$/;
 
 /**
  * The file name of the script a runtime process runs, from its arguments
- * (without the executable). Undefined for other programs, for inline code,
- * and whenever the argument does not look like a file: it may be the value
- * of a flag this function does not know.
+ * (without the executable). Undefined for other programs and for inline
+ * code.
+ *
+ * Two rules of different strength. Only a plain file name is ever
+ * returned, so code, URLs and tokens are never sent. Naming the right
+ * script is best effort: after a flag this function does not know, the
+ * name can be missing or, rarely, a folder's name instead.
  */
 export function scriptOf(program: string, args: string[]): string | undefined {
   if (!SCRIPT_RUNTIMES.test(program)) return undefined;
@@ -178,8 +186,9 @@ export function scriptOf(program: string, args: string[]): string | undefined {
   return undefined;
 }
 
-// A script is a path or a name with an extension. A bare name is taken only
-// after `-m` or a subcommand such as `run`. URLs never count.
+// A script has an extension, or a full or `./` path as tools under
+// node_modules/.bin have. A bare name is taken only after `-m` or a
+// subcommand such as `run`. URLs never count.
 function safeScriptName(
   arg: string | undefined,
   { bareNameOk }: { bareNameOk: boolean },
@@ -189,7 +198,8 @@ function safeScriptName(
   if (!SAFE_SCRIPT_NAME.test(name) || name.length > MAX_SCRIPT_NAME_LENGTH) {
     return undefined;
   }
-  const looksLikeFile = /[\\/]/.test(arg) || /\.\w+$/.test(name);
+  const looksLikeFile =
+    /\.\w+$/.test(name) || /^(\/|\.\.?[\\/]|[A-Za-z]:[\\/]|\\\\)/.test(arg);
   return looksLikeFile || bareNameOk ? name : undefined;
 }
 
@@ -231,40 +241,83 @@ export function addScriptsFromPsArgs(
 }
 
 /**
- * Parses `ps -axo pid=,ppid=,rss=,time=,<comm|args>=` output. macOS
- * `comm` is the executable path and may hold spaces. On Linux `comm` is
- * the main thread's name, which Node sets to "MainThread", so Linux asks
- * for `args` instead: the executable at its start names the program, and
- * the rest gives a runtime's script.
+ * Parses macOS `ps -axo pid=,ppid=,rss=,time=,comm=` output. `comm` is the
+ * executable path and may hold spaces.
  */
-export function parsePsCensusTable(
-  output: string,
-  options: { commandIsArgs?: boolean } = {},
-): CensusEntry[] {
+export function parsePsCensusTable(output: string): CensusEntry[] {
   const entries: CensusEntry[] = [];
   for (const line of output.split("\n")) {
     const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/);
     if (!match) continue;
     const cpuSeconds = parsePsCpuTime(match[4]);
     if (cpuSeconds === null) continue;
-    let command = programName(match[5]);
-    let script: string | undefined;
-    // Kernel threads are listed as "[name]", which is kept whole.
-    if (options.commandIsArgs && !match[5].startsWith("[")) {
-      const [executable = "", ...args] = splitCommandLine(match[5]);
-      command = programName(executable);
-      script = scriptOf(command, args);
-    }
     entries.push({
       pid: Number(match[1]),
       ppid: Number(match[2]),
       rssKb: Number(match[3]),
       cpuSeconds,
-      command,
-      ...(script && { script }),
+      command: programName(match[5]),
     });
   }
   return entries;
+}
+
+export interface LinuxProcUnits {
+  ticksPerSecond: number;
+  pageSizeKb: number;
+}
+
+/**
+ * One Linux process from `/proc/<pid>/stat` and `/proc/<pid>/cmdline`.
+ * Null when stat cannot be read.
+ *
+ * cmdline separates arguments with NUL bytes, so a path with spaces stays
+ * whole. It is empty for kernel threads, which are named `[name]` as `ps`
+ * does, without the part after "/": a worker's name changes with its
+ * task. A process that rewrote its title into one string with spaces is
+ * named by stat's name instead.
+ */
+export function parseLinuxProcess(
+  pid: number,
+  stat: string,
+  cmdline: string,
+  { ticksPerSecond, pageSizeKb }: LinuxProcUnits,
+): CensusEntry | null {
+  // The name sits in parentheses and may itself hold spaces or ")".
+  const open = stat.indexOf("(");
+  const close = stat.lastIndexOf(")");
+  if (open < 0 || close < open) return null;
+  const statName = stat.slice(open + 1, close);
+  // Fields after the name, from 0: state, ppid, ..., utime (11),
+  // stime (12), ..., start time (19), vsize, rss in pages (21).
+  const fields = stat.slice(close + 2).split(" ");
+  const ppid = Number(fields[1]);
+  const ticks = Number(fields[11]) + Number(fields[12]);
+  const startTime = Number(fields[19]);
+  const rssPages = Number(fields[21]);
+  if (![ppid, ticks, startTime, rssPages].every(Number.isFinite)) return null;
+
+  const args = cmdline.split("\0");
+  while (args.length > 0 && args[args.length - 1] === "") args.pop();
+  let command: string;
+  let script: string | undefined;
+  if (args.length === 0) {
+    command = `[${statName.split("/")[0]}]`;
+  } else if (args.length === 1 && args[0].includes(" ")) {
+    command = statName;
+  } else {
+    command = programName(args[0]);
+    script = scriptOf(command, args.slice(1));
+  }
+  return {
+    pid,
+    ppid,
+    rssKb: rssPages * pageSizeKb,
+    cpuSeconds: ticks / ticksPerSecond,
+    command,
+    ...(script && { script }),
+    startTime,
+  };
 }
 
 /**
@@ -345,17 +398,25 @@ export function buildProcessCensus(input: {
   const previousByPid = new Map(
     (previous?.entries ?? []).map((entry) => [entry.pid, entry]),
   );
+  // The last snapshot's entry for this same process. Undefined when the
+  // process started since, including when its pid was reused: the start
+  // time differs or, where it is unknown, the name changed or the CPU time
+  // went down.
+  const earlierOf = (entry: CensusEntry): CensusEntry | undefined => {
+    const before = previousByPid.get(entry.pid);
+    if (!before) return undefined;
+    if (before.startTime !== undefined && entry.startTime !== undefined) {
+      return before.startTime === entry.startTime ? before : undefined;
+    }
+    return before.command === entry.command &&
+      before.cpuSeconds <= entry.cpuSeconds
+      ? before
+      : undefined;
+  };
   const cpuOf = (entry: CensusEntry): number | null => {
     if (intervalSeconds === null) return null;
-    const before = previousByPid.get(entry.pid);
-    // A process missing from the last snapshot started since then, so all
-    // its CPU time counts. So does one whose pid was reused: its name
-    // changed, or its CPU time went down.
-    const sameProcess =
-      before !== undefined &&
-      before.command === entry.command &&
-      before.cpuSeconds <= entry.cpuSeconds;
-    const used = entry.cpuSeconds - (sameProcess ? before.cpuSeconds : 0);
+    // A process that started since the last snapshot: all its CPU counts.
+    const used = entry.cpuSeconds - (earlierOf(entry)?.cpuSeconds ?? 0);
     return (used / intervalSeconds) * 100;
   };
   const usageOf = (entries: CensusEntry[]): ProcessGroupUsage => {
@@ -426,14 +487,15 @@ export function buildProcessCensus(input: {
     }
   }
 
-  // A process seen in a dev-server or MCP tree before, still running with
-  // the same name, but no longer under a live root. Its children count
-  // too: on Windows they keep pointing at their stopped parent.
+  // A process seen in a dev-server or MCP tree before, still the same
+  // process, but no longer under a live root. Its children count too: on
+  // Windows they keep pointing at their stopped parent.
   const leftovers: DyadProcessCensus["leftovers"] = [];
   for (const [pid, owner] of tracked) {
     const entry = byPid.get(pid);
     if (!entry || claimed.has(pid)) continue;
-    if (owner.name !== null && owner.name !== entry.command) continue;
+    // A root known only from the heartbeat has no earlier entry to match.
+    if (owner.name !== null && !earlierOf(entry)) continue;
     for (const member of claimTree(pid)) {
       const cpu = cpuOf(member);
       leftovers.push({

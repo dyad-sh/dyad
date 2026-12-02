@@ -5,9 +5,20 @@ import { getNeonClient } from "../../neon_admin/neon_management_client";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 
 interface TestDatabaseTable {
+  /** The table's `pg_class` oid, as text. */
+  id: string;
   schema_name: string;
   table_name: string;
   extension_owned: boolean;
+  can_truncate: boolean;
+  can_delete: boolean;
+  /** Oids of the other tables this table's foreign keys reference. */
+  referenced_ids: string[];
+  /**
+   * The subset whose keys change this table's rows when the referenced rows
+   * are deleted: ON DELETE CASCADE, SET NULL or SET DEFAULT.
+   */
+  cascading_ids: string[];
 }
 
 // These are service metadata, not test-user data. Removing project_config
@@ -78,12 +89,26 @@ async function clearNeonTestData(
   // organization data while preserving the managed auth service itself.
   const sql = neon(databaseUrl, { fetchOptions: { signal } });
   const tables = (await sql.query(`
-    SELECT n.nspname AS schema_name, c.relname AS table_name,
+    SELECT c.oid::text AS id, n.nspname AS schema_name, c.relname AS table_name,
            EXISTS (
              SELECT 1 FROM pg_depend d
               WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid
                 AND d.deptype = 'e'
-           ) AS extension_owned
+           ) AS extension_owned,
+           has_schema_privilege(n.oid, 'USAGE')
+             AND has_table_privilege(c.oid, 'TRUNCATE') AS can_truncate,
+           has_schema_privilege(n.oid, 'USAGE')
+             AND has_table_privilege(c.oid, 'DELETE') AS can_delete,
+           ARRAY(
+             SELECT con.confrelid::text FROM pg_constraint con
+              WHERE con.contype = 'f' AND con.conrelid = c.oid
+                AND con.confrelid <> c.oid
+           ) AS referenced_ids,
+           ARRAY(
+             SELECT con.confrelid::text FROM pg_constraint con
+              WHERE con.contype = 'f' AND con.conrelid = c.oid
+                AND con.confrelid <> c.oid AND con.confdeltype IN ('c', 'n', 'd')
+           ) AS cascading_ids
       FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE c.relkind IN ('r', 'p')
@@ -92,25 +117,117 @@ async function clearNeonTestData(
        AND n.nspname <> 'information_schema'
      ORDER BY n.nspname, c.relname
   `)) as TestDatabaseTable[];
-  const dataTables = tables.filter(
-    ({ schema_name, table_name, extension_owned }) =>
-      !extension_owned &&
-      !MIGRATION_SCHEMAS.has(schema_name) &&
-      !MIGRATION_TABLES.has(table_name) &&
-      (schema_name !== "neon_auth" ||
-        !NEON_AUTH_SERVICE_TABLES.has(table_name)),
-  );
-  if (dataTables.length === 0) return;
+  const statements = planCleanup(tables);
+  if (statements.length === 0) return;
+  if (statements.length === 1) {
+    await sql.query(statements[0]);
+    return;
+  }
+  // One round trip, and SET LOCAL needs a transaction.
+  await sql.transaction(statements.map((statement) => sql.query(statement)));
+}
 
-  // A single statement handles cross-schema foreign keys atomically and
-  // resets owned sequences. RESTRICT ensures a new FK from a preserved table
-  // fails cleanup rather than silently cascading into auth configuration.
-  await sql.query(
-    `TRUNCATE TABLE ${dataTables
-      .map(
-        ({ schema_name, table_name }) =>
-          `${quoteIdentifier(schema_name)}.${quoteIdentifier(table_name)}`,
-      )
-      .join(", ")} RESTART IDENTITY RESTRICT`,
+function isPreserved({
+  schema_name,
+  table_name,
+  extension_owned,
+}: TestDatabaseTable): boolean {
+  return (
+    extension_owned ||
+    MIGRATION_SCHEMAS.has(schema_name) ||
+    MIGRATION_TABLES.has(table_name) ||
+    (schema_name === "neon_auth" && NEON_AUTH_SERVICE_TABLES.has(table_name))
   );
+}
+
+function qualifiedName({ schema_name, table_name }: TestDatabaseTable): string {
+  return `${quoteIdentifier(schema_name)}.${quoteIdentifier(table_name)}`;
+}
+
+/**
+ * TRUNCATE what the connected role may truncate and DELETE the rest. On a
+ * branch with Neon Auth provisioned, the `neon_auth` role owns the auth
+ * tables, and the app role may delete their rows but not truncate them.
+ */
+function planCleanup(tables: TestDatabaseTable[]): string[] {
+  const byId = new Map(tables.map((table) => [table.id, table]));
+  // A table the role can neither truncate nor delete from is left as it is
+  // rather than failing every case over rows the cleaner can't remove.
+  const clearing = new Set(
+    tables
+      .filter(
+        (table) =>
+          !isPreserved(table) && (table.can_truncate || table.can_delete),
+      )
+      .map((table) => table.id),
+  );
+  const deleting = new Set(
+    [...clearing].filter((id) => !byId.get(id)!.can_truncate),
+  );
+  // TRUNCATE ... RESTRICT refuses a table that a table outside the statement
+  // references, so a table referenced by one being deleted from is deleted
+  // from as well.
+  const pending = [...deleting];
+  while (pending.length > 0) {
+    for (const id of byId.get(pending.pop()!)!.referenced_ids) {
+      if (clearing.has(id) && !deleting.has(id) && byId.get(id)!.can_delete) {
+        deleting.add(id);
+        pending.push(id);
+      }
+    }
+  }
+  // Unlike TRUNCATE ... RESTRICT, DELETE follows a key's ON DELETE action into
+  // a table that keeps its rows, silently changing them; refuse instead. Any
+  // other key makes Postgres refuse the DELETE while its rows point at one.
+  for (const table of tables) {
+    if (clearing.has(table.id)) continue;
+    const referenced = table.cascading_ids.find((id) => deleting.has(id));
+    if (referenced !== undefined) {
+      throw new DyadError(
+        `Can't clear ${qualifiedName(byId.get(referenced)!)} before the next test: deleting its rows would change ${qualifiedName(table)}, which keeps its rows, through a foreign key.`,
+        DyadErrorKind.Precondition,
+      );
+    }
+  }
+
+  const statements: string[] = [];
+  const truncating = [...clearing].filter((id) => !deleting.has(id));
+  if (truncating.length > 0) {
+    // Truncate first: app tables often reference Neon Auth's users, whose
+    // rows can't be deleted while those references remain. A single statement
+    // handles cross-schema foreign keys atomically and resets owned
+    // sequences. RESTRICT ensures a new FK from a preserved table fails
+    // cleanup rather than silently cascading into auth configuration.
+    statements.push(
+      `TRUNCATE TABLE ${truncating
+        .map((id) => qualifiedName(byId.get(id)!))
+        .join(", ")} RESTART IDENTITY RESTRICT`,
+    );
+  }
+  if (deleting.size > 0) {
+    // Delete children before the tables they reference: reverse postorder of
+    // a walk along foreign keys. Within a cycle of keys, a DELETE that
+    // Postgres refuses fails cleanup, which blocks the next case.
+    const postorder: string[] = [];
+    const visited = new Set<string>();
+    const visit = (id: string) => {
+      if (visited.has(id)) return;
+      visited.add(id);
+      for (const referenced of byId.get(id)!.referenced_ids) {
+        if (deleting.has(referenced)) visit(referenced);
+      }
+      postorder.push(id);
+    };
+    for (const id of deleting) visit(id);
+    // Unlike TRUNCATE, DELETE applies row-level security policies to a role
+    // that neither owns the table nor bypasses them, silently leaving rows
+    // behind. With row security off, Postgres refuses instead.
+    statements.push(
+      "SET LOCAL row_security = off",
+      ...postorder
+        .reverse()
+        .map((id) => `DELETE FROM ${qualifiedName(byId.get(id)!)}`),
+    );
+  }
+  return statements;
 }

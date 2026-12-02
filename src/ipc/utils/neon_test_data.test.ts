@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
+  transaction: vi.fn(),
   neon: vi.fn(),
   testBuild: false,
   listProjectBranchEndpoints: vi.fn(),
@@ -35,9 +36,66 @@ async function clearNeonTestData(databaseUrl: string) {
   await clear();
 }
 
+interface DiscoveredTable {
+  id: string;
+  schema_name: string;
+  table_name: string;
+  extension_owned: boolean;
+  can_truncate: boolean;
+  can_delete: boolean;
+  referenced_ids: string[];
+  cascading_ids: string[];
+}
+
+/** A discovery row. Ids are qualified names, so keys read as table names. */
+function discovered(
+  schema_name: string,
+  table_name: string,
+  overrides: Partial<DiscoveredTable> = {},
+): DiscoveredTable {
+  return {
+    id: `${schema_name}.${table_name}`,
+    schema_name,
+    table_name,
+    extension_owned: false,
+    can_truncate: true,
+    can_delete: true,
+    referenced_ids: [],
+    cascading_ids: [],
+    ...overrides,
+  };
+}
+
+/**
+ * A table on a branch with Neon Auth provisioned: the `neon_auth` role owns
+ * it, so the app role may delete its rows but not truncate it. Better Auth's
+ * keys cascade on delete.
+ */
+function neonAuthTable(table_name: string, references: string[] = []) {
+  const ids = references.map((name) => `neon_auth.${name}`);
+  return discovered("neon_auth", table_name, {
+    can_truncate: false,
+    referenced_ids: ids,
+    cascading_ids: ids,
+  });
+}
+
+/** The statements sent after discovery, checked to run as one transaction. */
+function transactionStatements(): string[] {
+  expect(mocks.transaction).toHaveBeenCalledTimes(1);
+  const statements = mocks.query.mock.calls
+    .slice(1)
+    .map(([statement]) => statement as string);
+  expect(mocks.transaction.mock.calls[0][0]).toHaveLength(statements.length);
+  return statements;
+}
+
 beforeEach(() => {
   mocks.query.mockReset();
-  mocks.neon.mockReset().mockReturnValue({ query: mocks.query });
+  mocks.transaction.mockReset().mockResolvedValue([]);
+  mocks.neon
+    .mockReset()
+    .mockReturnValue({ query: mocks.query, transaction: mocks.transaction });
   mocks.testBuild = false;
   mocks.listProjectBranchEndpoints.mockReset().mockResolvedValue({
     data: { endpoints: [{ host: "temporary", branch_id: "test-branch" }] },
@@ -61,7 +119,7 @@ describe("clearNeonTestData", () => {
           }),
         },
       );
-      const tables = [{ schema_name: "public", table_name: "todos" }];
+      const tables = [discovered("public", "todos")];
       if (phase === "truncate") mocks.query.mockResolvedValueOnce(tables);
       mocks.query
         .mockRejectedValueOnce(error)
@@ -109,7 +167,8 @@ describe("clearNeonTestData", () => {
   it("preserves Neon Auth configuration and signing keys while clearing auth and application data", async () => {
     // The managed schema from the affected app: project_config and jwks live
     // alongside ordinary Better Auth records, so truncating the whole schema
-    // made the next signup fail with 'Project config not found'.
+    // made the next signup fail with 'Project config not found'. Its app role
+    // owned these tables, so it may truncate them.
     const authTables = [
       "account",
       "invitation",
@@ -121,16 +180,13 @@ describe("clearNeonTestData", () => {
     ];
     mocks.query
       .mockResolvedValueOnce([
-        ...authTables.map((table_name) => ({
-          schema_name: "neon_auth",
-          table_name,
-        })),
-        { schema_name: "neon_auth", table_name: "project_config" },
-        { schema_name: "neon_auth", table_name: "jwks" },
-        { schema_name: "public", table_name: "todos" },
-        { schema_name: "auth", table_name: "users" },
-        { schema_name: "custom", table_name: "project_config" },
-        { schema_name: "custom", table_name: "jwks" },
+        ...authTables.map((table_name) => discovered("neon_auth", table_name)),
+        discovered("neon_auth", "project_config"),
+        discovered("neon_auth", "jwks"),
+        discovered("public", "todos"),
+        discovered("auth", "users"),
+        discovered("custom", "project_config"),
+        discovered("custom", "jwks"),
       ])
       .mockResolvedValueOnce([]);
 
@@ -155,12 +211,13 @@ describe("clearNeonTestData", () => {
     // CASCADE could still erase excluded configuration through a foreign key.
     expect(cleanup).toMatch(/^TRUNCATE TABLE .+ RESTART IDENTITY RESTRICT$/);
     expect(mocks.query).toHaveBeenCalledTimes(2);
+    expect(mocks.transaction).not.toHaveBeenCalled();
   });
 
   it("does nothing when only managed configuration tables exist", async () => {
     mocks.query.mockResolvedValueOnce([
-      { schema_name: "neon_auth", table_name: "project_config" },
-      { schema_name: "neon_auth", table_name: "jwks" },
+      discovered("neon_auth", "project_config"),
+      discovered("neon_auth", "jwks"),
     ]);
     await clearNeonTestData("postgres://temporary");
     expect(mocks.query).toHaveBeenCalledTimes(1);
@@ -169,16 +226,12 @@ describe("clearNeonTestData", () => {
   it("preserves extension data and migration bookkeeping", async () => {
     mocks.query
       .mockResolvedValueOnce([
-        {
-          schema_name: "public",
-          table_name: "spatial_ref_sys",
-          extension_owned: true,
-        },
-        { schema_name: "drizzle", table_name: "custom_history" },
-        { schema_name: "supabase_migrations", table_name: "schema_migrations" },
-        { schema_name: "public", table_name: "__drizzle_migrations" },
-        { schema_name: "public", table_name: "_prisma_migrations" },
-        { schema_name: "public", table_name: "todos", extension_owned: false },
+        discovered("public", "spatial_ref_sys", { extension_owned: true }),
+        discovered("drizzle", "custom_history"),
+        discovered("supabase_migrations", "schema_migrations"),
+        discovered("public", "__drizzle_migrations"),
+        discovered("public", "_prisma_migrations"),
+        discovered("public", "todos"),
       ])
       .mockResolvedValueOnce([]);
     await clearNeonTestData(target.databaseUrl);
@@ -186,6 +239,157 @@ describe("clearNeonTestData", () => {
       'TRUNCATE TABLE "public"."todos" RESTART IDENTITY RESTRICT',
     );
     expect(mocks.query.mock.calls[0][0]).toContain("d.deptype = 'e'");
+  });
+
+  it("deletes rows from Neon Auth tables the app role can't truncate, after truncating app tables", async () => {
+    // From a user's run: with Neon Auth provisioned, truncating
+    // neon_auth.account failed with 'permission denied for table account'
+    // and blocked every test case.
+    mocks.query.mockResolvedValueOnce([
+      neonAuthTable("account", ["user"]),
+      neonAuthTable("invitation", ["organization", "user"]),
+      discovered("neon_auth", "jwks", { can_truncate: false }),
+      neonAuthTable("member", ["organization", "user"]),
+      neonAuthTable("organization"),
+      discovered("neon_auth", "project_config", { can_truncate: false }),
+      neonAuthTable("session", ["user"]),
+      neonAuthTable("user"),
+      neonAuthTable("verification"),
+      // The app's own table may reference Neon Auth's users.
+      discovered("public", "tasks", {
+        referenced_ids: ["neon_auth.user"],
+        cascading_ids: ["neon_auth.user"],
+      }),
+    ]);
+
+    await clearNeonTestData(target.databaseUrl);
+
+    const discovery = mocks.query.mock.calls[0][0] as string;
+    expect(discovery).toContain("has_table_privilege(c.oid, 'TRUNCATE')");
+    expect(discovery).toContain("has_table_privilege(c.oid, 'DELETE')");
+    const statements = transactionStatements();
+    // Truncated first: its rows reference users that are deleted afterwards.
+    expect(statements.slice(0, 2)).toEqual([
+      'TRUNCATE TABLE "public"."tasks" RESTART IDENTITY RESTRICT',
+      "SET LOCAL row_security = off",
+    ]);
+    const deletes = statements.slice(2);
+    expect([...deletes].sort()).toEqual(
+      [
+        "account",
+        "invitation",
+        "member",
+        "organization",
+        "session",
+        "user",
+        "verification",
+      ].map((name) => `DELETE FROM "neon_auth"."${name}"`),
+    );
+    const position = (name: string) =>
+      deletes.indexOf(`DELETE FROM "neon_auth"."${name}"`);
+    for (const [child, parent] of [
+      ["account", "user"],
+      ["invitation", "organization"],
+      ["invitation", "user"],
+      ["member", "organization"],
+      ["member", "user"],
+      ["session", "user"],
+    ]) {
+      expect(position(child)).toBeLessThan(position(parent));
+    }
+  });
+
+  it("deletes rows from tables that a table the role can't truncate references", async () => {
+    // TRUNCATE ... RESTRICT would refuse todos, and then users, while a table
+    // outside the statement references them.
+    mocks.query.mockResolvedValueOnce([
+      discovered("public", "notes"),
+      discovered("public", "todos", { referenced_ids: ["public.users"] }),
+      discovered("public", "users"),
+      discovered("vendor", "audit", {
+        can_truncate: false,
+        referenced_ids: ["public.todos"],
+      }),
+    ]);
+
+    await clearNeonTestData(target.databaseUrl);
+
+    expect(transactionStatements()).toEqual([
+      'TRUNCATE TABLE "public"."notes" RESTART IDENTITY RESTRICT',
+      "SET LOCAL row_security = off",
+      'DELETE FROM "vendor"."audit"',
+      'DELETE FROM "public"."todos"',
+      'DELETE FROM "public"."users"',
+    ]);
+  });
+
+  it("leaves tables the role can neither truncate nor delete from", async () => {
+    mocks.query.mockResolvedValueOnce([
+      discovered("neon_auth", "service_state", {
+        can_truncate: false,
+        can_delete: false,
+      }),
+      discovered("public", "todos"),
+    ]);
+
+    await clearNeonTestData(target.databaseUrl);
+
+    expect(mocks.query).toHaveBeenCalledTimes(2);
+    expect(mocks.query).toHaveBeenLastCalledWith(
+      'TRUNCATE TABLE "public"."todos" RESTART IDENTITY RESTRICT',
+    );
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it("refuses to delete rows whose foreign keys would change a table that keeps its rows", async () => {
+    mocks.query.mockResolvedValueOnce([
+      discovered("neon_auth", "jwks", {
+        can_truncate: false,
+        referenced_ids: ["neon_auth.user"],
+        cascading_ids: ["neon_auth.user"],
+      }),
+      neonAuthTable("user"),
+    ]);
+
+    await expect(clearNeonTestData(target.databaseUrl)).rejects.toThrow(
+      `Can't clear "neon_auth"."user" before the next test: deleting its rows would change "neon_auth"."jwks"`,
+    );
+    expect(mocks.query).toHaveBeenCalledTimes(1);
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it("leaves a non-cascading foreign key from a table that keeps its rows to Postgres", async () => {
+    // Postgres refuses the DELETE itself if a kept row still points at a
+    // deleted one, so only keys that would change kept rows are refused.
+    mocks.query.mockResolvedValueOnce([
+      discovered("neon_auth", "jwks", {
+        can_truncate: false,
+        referenced_ids: ["neon_auth.user"],
+      }),
+      neonAuthTable("user"),
+    ]);
+
+    await clearNeonTestData(target.databaseUrl);
+
+    expect(transactionStatements()).toEqual([
+      "SET LOCAL row_security = off",
+      'DELETE FROM "neon_auth"."user"',
+    ]);
+  });
+
+  it("does not retry a database refusal of the cleanup transaction", async () => {
+    const refusal = Object.assign(
+      new Error("permission denied for table account"),
+      { code: "42501" },
+    );
+    mocks.query.mockResolvedValueOnce([
+      neonAuthTable("account", ["user"]),
+      neonAuthTable("user"),
+    ]);
+    mocks.transaction.mockRejectedValueOnce(refusal);
+
+    await expect(clearNeonTestData(target.databaseUrl)).rejects.toBe(refusal);
+    expect(mocks.transaction).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -234,18 +438,14 @@ describe("clearNeonTestData", () => {
 
   it("quotes discovered identifiers and discovers new tables on the next cleanup", async () => {
     mocks.query
-      .mockResolvedValueOnce([
-        { schema_name: 'custom"schema', table_name: 'table"; --' },
-      ])
+      .mockResolvedValueOnce([discovered('custom"schema', 'table"; --')])
       .mockResolvedValueOnce([]);
     await clearNeonTestData("postgres://temporary");
     expect(mocks.query.mock.calls[1][0]).toBe(
       'TRUNCATE TABLE "custom""schema"."table""; --" RESTART IDENTITY RESTRICT',
     );
     mocks.query
-      .mockResolvedValueOnce([
-        { schema_name: "later", table_name: "new_table" },
-      ])
+      .mockResolvedValueOnce([discovered("later", "new_table")])
       .mockResolvedValueOnce([]);
     await clearNeonTestData("postgres://temporary");
     expect(mocks.query.mock.calls[3][0]).toBe(
@@ -255,7 +455,7 @@ describe("clearNeonTestData", () => {
 
   it("propagates a cleanup failure so another case cannot run with dirty data", async () => {
     mocks.query
-      .mockResolvedValueOnce([{ schema_name: "neon_auth", table_name: "user" }])
+      .mockResolvedValueOnce([discovered("neon_auth", "user")])
       .mockRejectedValueOnce(new Error("preserved table references user"));
     await expect(clearNeonTestData("postgres://temporary")).rejects.toThrow(
       "preserved table references user",

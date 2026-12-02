@@ -220,9 +220,10 @@ export const DyadAddIntegration: React.FC<DyadAddIntegrationProps> = ({
     setInPanelMode(false);
     setUserSelectedProvider(null);
     // Drop the chosen provider from the pending integration so the Configure
-    // panel collapses and the radios reopen with no preselection. (The
-    // tool-locked provider, if any, is still preserved via `requestedProvider`
-    // and continues to constrain `availableProviders`.)
+    // panel collapses and the radios reopen on the default choice (Neon, or the
+    // only provider the framework supports). (The tool-locked provider, if any,
+    // is still preserved via `requestedProvider` and continues to constrain
+    // `availableProviders`.)
     if (pendingIntegration) {
       setIntegrationProviderSelection((prev) => {
         if (!prev.has(pendingIntegration.requestId)) return prev;

@@ -10,15 +10,6 @@ const mocks = vi.hoisted(() => ({
     summary: string | null;
     content: string;
   },
-  loadedPlanFile: undefined as
-    | undefined
-    | {
-        id: string;
-        chatId: number;
-        title: string;
-        summary: string | null;
-        content: string;
-      },
   planContent: undefined as string | undefined,
 }));
 
@@ -38,7 +29,6 @@ vi.mock("@/hooks/usePlanDocument", () => ({
     mocks.planContent === undefined
       ? undefined
       : { content: mocks.planContent, title: "Add authentication" },
-  useLoadedPlanFile: () => mocks.loadedPlanFile,
 }));
 
 import { DyadWritePlan } from "./DyadWritePlan";
@@ -58,7 +48,6 @@ describe("DyadWritePlan", () => {
   beforeEach(() => {
     mocks.chatId = 7;
     mocks.savedPlan = null;
-    mocks.loadedPlanFile = undefined;
     mocks.planContent = undefined;
   });
 
@@ -93,19 +82,6 @@ describe("DyadWritePlan", () => {
     mocks.planContent = "Revised steps";
     render(<DyadWritePlan node={node} />);
     expect(await planFileTooltip("Plan #7")).toBe("chat-7-plan.md");
-  });
-
-  it("names a legacy plan by its loaded file after the query cache drops it", async () => {
-    mocks.loadedPlanFile = {
-      id: "chat-7-20260101",
-      chatId: 7,
-      title: "Add authentication",
-      summary: null,
-      content: "Implementation steps",
-    };
-    mocks.planContent = "Implementation steps";
-    render(<DyadWritePlan node={node} />);
-    expect(await planFileTooltip("Plan #7")).toBe("chat-7-20260101.md");
   });
 
   it("shows the plan number beside the title, including while generating", async () => {

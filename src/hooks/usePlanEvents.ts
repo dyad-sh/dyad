@@ -5,7 +5,6 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   planAcceptInNewChatByChatIdAtom,
   planStateAtom,
-  savedPlanFileByChatIdAtom,
 } from "@/atoms/planAtoms";
 import { previewModeAtom } from "@/atoms/appAtoms";
 import { selectedChatIdAtom } from "@/atoms/chatAtoms";
@@ -29,7 +28,6 @@ export function usePlanEvents() {
   const setPlanAcceptInNewChat = useSetAtom(planAcceptInNewChatByChatIdAtom);
   const setPreviewMode = useSetAtom(previewModeAtom);
   const setSelectedChatId = useSetAtom(selectedChatIdAtom);
-  const setSavedPlanFiles = useSetAtom(savedPlanFileByChatIdAtom);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
 
@@ -63,7 +61,8 @@ export function usePlanEvents() {
 
         // Main has just saved this plan as the chat's canonical draft, also
         // when it matches the plan on screen (for example on a retry). The
-        // chat's plan no longer comes from a loaded legacy file.
+        // chat's plan no longer comes from a loaded legacy file, so the
+        // cached plan gets the canonical id and the draft status.
         queryClient.setQueriesData<Plan | null>(
           { queryKey: queryKeys.plans.all },
           (plan) =>
@@ -78,12 +77,6 @@ export function usePlanEvents() {
                 }
               : plan,
         );
-        setSavedPlanFiles((prev) => {
-          if (!prev.has(payload.chatId)) return prev;
-          const next = new Map(prev);
-          next.delete(payload.chatId);
-          return next;
-        });
 
         // Switch to plan preview mode
         setPreviewMode("plan");
@@ -123,7 +116,6 @@ export function usePlanEvents() {
     setPlanAcceptInNewChat,
     setPreviewMode,
     setSelectedChatId,
-    setSavedPlanFiles,
     queryClient,
     navigate,
   ]);

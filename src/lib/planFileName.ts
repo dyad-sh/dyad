@@ -1,5 +1,12 @@
-import type { PlanData, SavedPlanFile } from "@/atoms/planAtoms";
+import type { PlanData } from "@/atoms/planAtoms";
+import type { Plan } from "@/ipc/types/plan";
 import { canonicalPlanSlug } from "@/shared/plan_slug";
+
+/** The fields of a saved plan that name its file. */
+export type SavedPlanFile = Pick<
+  Plan,
+  "id" | "chatId" | "title" | "summary" | "content"
+>;
 
 /**
  * The file name shown for a chat's plan. A saved plan keeps its own slug, so a
@@ -9,23 +16,22 @@ import { canonicalPlanSlug } from "@/shared/plan_slug";
  * new plan can keep the old content with a new title. In other cases the name
  * is the one that the next save writes.
  *
- * `savedPlan` comes from the query cache. When the cache has dropped it,
- * `loadedFile` is the file that the plan in memory was loaded from.
+ * `savedPlan` comes from the `plans.forChat` query cache, which keeps the plan
+ * for the whole session (see `usePlan`).
  */
 export function planFileName(
   chatId: number,
   savedPlan: SavedPlanFile | null,
   currentPlan: PlanData | null | undefined,
-  loadedFile?: SavedPlanFile | null,
 ): string {
-  const savedSlug = [savedPlan, loadedFile].find(
-    (file) =>
-      file != null &&
-      currentPlan != null &&
-      file.chatId === chatId &&
-      file.content === currentPlan.content &&
-      file.title === currentPlan.title &&
-      (file.summary ?? null) === (currentPlan.summary ?? null),
-  )?.id;
+  const savedSlug =
+    savedPlan != null &&
+    currentPlan != null &&
+    savedPlan.chatId === chatId &&
+    savedPlan.content === currentPlan.content &&
+    savedPlan.title === currentPlan.title &&
+    (savedPlan.summary ?? null) === (currentPlan.summary ?? null)
+      ? savedPlan.id
+      : null;
   return `${savedSlug ?? canonicalPlanSlug(chatId)}.md`;
 }

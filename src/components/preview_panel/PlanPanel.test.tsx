@@ -17,15 +17,6 @@ const mocks = vi.hoisted(() => ({
     summary: string | null;
     content: string;
   },
-  loadedPlanFile: undefined as
-    | undefined
-    | {
-        id: string;
-        chatId: number;
-        title: string;
-        summary: string | null;
-        content: string;
-      },
   showError: vi.fn(),
   document: {
     title: "Plan",
@@ -87,7 +78,6 @@ vi.mock("@/hooks/useChatMode", () => ({
 }));
 vi.mock("@/hooks/usePlanDocument", () => ({
   usePlanDocument: () => mocks.document,
-  useLoadedPlanFile: () => mocks.loadedPlanFile,
 }));
 vi.mock("@/plan_handoff/usePlanHandoff", () => ({
   usePlanHandoff: () => ({ acceptPlan: mocks.acceptPlan }),
@@ -127,7 +117,6 @@ describe("PlanPanel", () => {
   beforeEach(() => {
     mocks.chatId = 7;
     mocks.savedPlan = null;
-    mocks.loadedPlanFile = undefined;
     mocks.acceptPlan.mockReset();
     mocks.showError.mockReset();
     mocks.handoffState.phase = "idle";
@@ -163,10 +152,11 @@ describe("PlanPanel", () => {
     expect(await planFileTooltip("Plan #7")).toBe("chat-7-plan.md");
   });
 
-  it("names a legacy plan by its loaded file until a new plan changes its title", async () => {
-    mocks.loadedPlanFile = {
+  it("names a saved legacy plan by its own file until a new plan changes its title", async () => {
+    mocks.savedPlan = {
       id: "chat-7-20260101",
       chatId: 7,
+      status: "draft",
       title: "Plan",
       summary: null,
       content: "Implementation steps",
@@ -174,7 +164,7 @@ describe("PlanPanel", () => {
     const { rerender } = render(<PlanPanel />);
     expect(await planFileTooltip("Plan #7")).toBe("chat-7-20260101.md");
 
-    mocks.loadedPlanFile = { ...mocks.loadedPlanFile, title: "Older plan" };
+    mocks.savedPlan = { ...mocks.savedPlan, title: "Older plan" };
     rerender(<PlanPanel />);
     expect(await planFileTooltip("Plan #7")).toBe("chat-7-plan.md");
   });

@@ -13,10 +13,7 @@ import {
   chatAnnotationsAtom,
   clearChatAnnotations,
 } from "@/atoms/chatAnnotationAtoms";
-import {
-  planAcceptInNewChatByChatIdAtom,
-  savedPlanFileByChatIdAtom,
-} from "@/atoms/planAtoms";
+import { planAcceptInNewChatByChatIdAtom } from "@/atoms/planAtoms";
 import { dismissedSuggestedPromptsByChatIdAtom } from "@/atoms/suggestedPromptsAtoms";
 import { createChatTabSessionStorage } from "@/window_infrastructure/chat_tab_session_storage";
 
@@ -534,12 +531,6 @@ export const removeChatIdFromAllTrackingAtom = atom(
       const next = new Map(planAcceptChoices);
       next.delete(chatId);
       set(planAcceptInNewChatByChatIdAtom, next);
-    }
-    const savedPlanFiles = get(savedPlanFileByChatIdAtom);
-    if (savedPlanFiles.has(chatId)) {
-      const next = new Map(savedPlanFiles);
-      next.delete(chatId);
-      set(savedPlanFileByChatIdAtom, next);
     }
     const dismissedSuggestions = get(dismissedSuggestedPromptsByChatIdAtom);
     if (dismissedSuggestions.has(chatId)) {

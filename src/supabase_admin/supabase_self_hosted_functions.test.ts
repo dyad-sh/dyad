@@ -113,7 +113,26 @@ describe.skipIf(process.platform === "win32")("the log command", () => {
   });
 });
 
-describe.skipIf(process.platform === "win32")("the deploy script", () => {
+// The deploy script runs on the server's Linux shell and uses `mv -T`, which
+// macOS's mv lacks and Windows has no shell for. Its tests run where it can.
+function canRunDeployScript(): boolean {
+  if (process.platform === "win32") return false;
+  try {
+    execFileSync(
+      "sh",
+      [
+        "-c",
+        'f=$(mktemp) || exit 1; mv -T "$f" "$f.moved"; s=$?; rm -f "$f" "$f.moved"; exit $s',
+      ],
+      { stdio: "ignore" },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe.runIf(canRunDeployScript())("the deploy script", () => {
   const MINUTE = 60_000;
   const T0 = 1_795_000_000_000;
   let root: string;

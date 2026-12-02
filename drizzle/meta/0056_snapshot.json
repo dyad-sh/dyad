@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "aecf0830-da62-4abf-898f-a5f5f9fab0e7",
+  "id": "791364a8-431f-4c5c-bcfc-bdf7f32c2907",
   "prevId": "b63b8a4b-9a65-41d2-a530-f1441992944e",
   "tables": {
     "agent_activities": {
@@ -1323,9 +1323,24 @@
           "notNull": true,
           "autoincrement": false,
           "default": "0"
+        },
+        "restore_operation_id": {
+          "name": "restore_operation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "chats_restore_operation_id_unique": {
+          "name": "chats_restore_operation_id_unique",
+          "columns": [
+            "restore_operation_id"
+          ],
+          "isUnique": true
+        }
+      },
       "foreignKeys": {
         "chats_app_id_apps_id_fk": {
           "name": "chats_app_id_apps_id_fk",

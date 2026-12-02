@@ -26,24 +26,27 @@ vi.mock("@/ipc/services/workspace_validation", async (importOriginal) => {
     await importOriginal<
       typeof import("@/ipc/services/workspace_validation")
     >();
+  const passed = () => ({
+    passed: true,
+    checks: [
+      { name: "install", outcome: "passed", summary: "Installed." },
+      { name: "type-check", outcome: "passed", summary: "No errors." },
+      { name: "build", outcome: "passed", summary: "Built." },
+      {
+        name: "test",
+        outcome: "missing",
+        summary: 'package.json has no "test" script.',
+      },
+    ],
+  });
   return {
     ...actual,
     validateWorkspace: vi.fn(async () => {
       validation.calls++;
-      return {
-        passed: true,
-        checks: [
-          { name: "install", outcome: "passed", summary: "Installed." },
-          { name: "type-check", outcome: "passed", summary: "No errors." },
-          { name: "build", outcome: "passed", summary: "Built." },
-          {
-            name: "test",
-            outcome: "missing",
-            summary: 'package.json has no "test" script.',
-          },
-        ],
-      };
+      return passed();
     }),
+    // Checks a version rebuilt for Restore code & fork chat.
+    validateCommit: vi.fn(async () => passed()),
   };
 });
 
@@ -73,7 +76,10 @@ import {
 import { workspaceIntegrationQueue } from "@/ipc/services/workspace_integration_queue";
 import { waitForChatActorIdle } from "@/ipc/services/chat_actor_service";
 import { generateImageTool } from "@/pro/main/ipc/handlers/local_agent/tools/generate_image";
-import { validateWorkspace } from "@/ipc/services/workspace_validation";
+import {
+  validateCommit,
+  validateWorkspace,
+} from "@/ipc/services/workspace_validation";
 import { ensureDyadGitignored } from "@/ipc/handlers/gitignoreUtils";
 import { workspaceRuntimeId } from "../../../../shared/workspace_runtime_id";
 import { resolvePackageManager } from "@/ipc/services/isolated_package_install";
@@ -94,7 +100,14 @@ import * as gitWorktreeUtils from "@/ipc/utils/git_worktree_utils";
 import * as gitOverlayWorkspace from "@/ipc/services/git_overlay_workspace";
 import * as chatJournalCleanup from "@/ipc/services/chat_journal_cleanup";
 import * as workspaceSupabaseSync from "@/ipc/services/workspace_supabase_sync";
-import type { ChatWorkspaceStatus, Version } from "@/ipc/types";
+import type {
+  ChatWorkspaceStatus,
+  RestoreToMessageEligibility,
+  RestoreToMessageParams,
+  Version,
+} from "@/ipc/types";
+import type { RestoreRecovery } from "@/version_preview/state";
+import { WORKSPACE_REPAIR_HISTORY_REASON } from "@/shared/workspace_repair_turn";
 import { listSpecFiles } from "@/ipc/handlers/tests_handlers";
 import { queryKeys } from "@/lib/queryKeys";
 import { queryInvalidationBus } from "@/window_infrastructure/main/query_invalidation_bus";
@@ -398,6 +411,160 @@ describe("worktree isolation (integration)", () => {
     } finally {
       await turn.settle();
     }
+  }
+
+  /**
+   * Runs hand-made turns of a chat in its worktree under one reservation:
+   * each has a prompt and a response whose checkpoint carries the turn's
+   * trailers like a Local Agent turn's, so together they land as one squash.
+   */
+  async function landPromptedTurns(
+    chatId: number,
+    turns: { prompt: string; files: Record<string, string> }[],
+    {
+      waitMerged = true,
+      unattributed,
+    }: {
+      waitMerged?: boolean;
+      /** Committed after the turns with no trailers (a hand edit). */
+      unattributed?: Record<string, string>;
+    } = {},
+  ) {
+    const turn = await chatWorkspaceService.prepareTurnWorkspace({
+      appId: harness.appId,
+      chatId,
+      originalAppPath: harness.appDir,
+      writable: true,
+      allowIsolation: true,
+      signal: new AbortController().signal,
+    });
+    const landed: { userId: number; assistantId: number; commit: string }[] =
+      [];
+    try {
+      const { branch } = getWorkspaceForChat(chatId)!;
+      for (const { prompt, files } of turns) {
+        const [user] = await harness.db
+          .insert(messages)
+          .values({ chatId, role: "user", content: prompt })
+          .returning();
+        const [assistant] = await harness.db
+          .insert(messages)
+          .values({
+            chatId,
+            role: "assistant",
+            content: `Done: ${prompt}`,
+            sourceCommitHash: git(["rev-parse", "HEAD"], turn.appPath),
+          })
+          .returning();
+        for (const [relativePath, content] of Object.entries(files)) {
+          const target = path.join(turn.appPath, relativePath);
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          fs.writeFileSync(target, content);
+        }
+        git(["add", "-A"], turn.appPath);
+        git(
+          [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            `${prompt}\n\nDyad-Chat: ${chatId}\nDyad-Turn: ${assistant.id}\nDyad-Workspace: ${branch}`,
+          ],
+          turn.appPath,
+        );
+        const commit = git(["rev-parse", "HEAD"], turn.appPath);
+        await harness.db
+          .update(messages)
+          .set({ commitHash: commit })
+          .where(eq(messages.id, assistant.id));
+        landed.push({ userId: user.id, assistantId: assistant.id, commit });
+      }
+      for (const [relativePath, content] of Object.entries(
+        unattributed ?? {},
+      )) {
+        commitInWorkspace(turn.appPath, relativePath, content);
+      }
+      turn.outcome.completed = true;
+    } finally {
+      await turn.settle();
+    }
+    if (waitMerged) await waitForMerged(chatId);
+    return landed;
+  }
+
+  async function messagesOf(chatId: number) {
+    return harness.db.query.messages.findMany({
+      where: eq(messages.chatId, chatId),
+      orderBy: [asc(messages.id)],
+    });
+  }
+
+  async function restoreEligibility(
+    chatId: number,
+    messageId: number,
+    targetBranchName?: string,
+  ): Promise<RestoreToMessageEligibility> {
+    const handler = h.ipcHandlers.get(
+      "version:get-restore-to-message-eligibility",
+    );
+    const envelope = await handler(createFakeIpcEvent([]), {
+      appId: harness.appId,
+      chatId,
+      messageId,
+      ...(targetBranchName ? { targetBranchName } : {}),
+    });
+    expect(envelope.ok).toBe(true);
+    return envelope.value;
+  }
+
+  /** A restored fork's worktree, which is made in the background. */
+  async function waitForForkWorktree(chatId: number): Promise<string> {
+    await vi.waitFor(
+      () => {
+        expect(getWorkspaceForChat(chatId)?.status).toBe("active");
+        expect(
+          chatWorkspaceRegistry.getWritableChatIds(harness.appId),
+        ).not.toContain(chatId);
+      },
+      { timeout: 30_000, interval: 25 },
+    );
+    return getWorkspaceAppPath(getWorkspaceForChat(chatId)!);
+  }
+
+  /** Confirms the impact the dialog would show, then restores the code. */
+  async function restoreCode(
+    chatId: number,
+    messageId: number,
+    overrides: Partial<RestoreToMessageParams> = {},
+  ) {
+    const target = await restoreEligibility(
+      chatId,
+      messageId,
+      overrides.targetBranchName,
+    );
+    if (target.kind !== "isolated") {
+      throw new Error(
+        `Expected an isolated restore: ${JSON.stringify(target)}`,
+      );
+    }
+    const operationId = `restore-${chatId}-${messageId}-${Math.random()}`;
+    const progress: RestoreRecovery[] = [];
+    const result = await versionPreviewHandlerService.restoreToMessage(
+      {
+        appId: harness.appId,
+        chatId,
+        messageId,
+        restoreCodebase: true,
+        expectedIsolatedTarget: target.key,
+        operationId,
+        ...overrides,
+      },
+      undefined,
+      (checkpoint) => progress.push(checkpoint),
+    );
+    return { target, result, operationId, progress };
   }
 
   function commitInApp(files: Record<string, string>, message: string) {
@@ -766,6 +933,10 @@ describe("worktree isolation (integration)", () => {
     await expect(
       versionPreviewHandlerService.restoreToMessage(target),
     ).rejects.toThrow(/no separate version/);
+    expect(await restoreEligibility(isolatedChatId, repairMessage.id)).toEqual({
+      kind: "unavailable",
+      reason: WORKSPACE_REPAIR_HISTORY_REASON,
+    });
     const fork = await versionPreviewHandlerService.restoreToMessage({
       ...target,
       restoreCodebase: false,
@@ -2960,4 +3131,592 @@ describe("worktree isolation (integration)", () => {
       .where(eq(chatWorkspaces.chatId, chatId))
       .run();
   }, 60_000);
+
+  describe("Restore code & fork chat", () => {
+    it("restores the whole app to before a turn that landed on its own, then forks from the restore", async () => {
+      await waitForQuietApp();
+      const chatId = await createChat();
+      await landPromptedTurns(chatId, [
+        {
+          prompt: "Add a title",
+          files: { "src/restore-title.ts": "export const title = 1;\n" },
+        },
+      ]);
+      const [footer] = await landPromptedTurns(chatId, [
+        {
+          prompt: "Add a footer",
+          files: { "src/restore-footer.ts": "export const footer = 1;\n" },
+        },
+      ]);
+      const { squash } = expectSquashOf(chatId);
+      const parent = git(["rev-parse", `${squash}^`]);
+      commitInApp(
+        { "src/restore-search.ts": "export const search = 1;\n" },
+        "Another chat adds search",
+      );
+      const tipBefore = git(["rev-parse", targetBranch]);
+
+      const { target, result, operationId, progress } = await restoreCode(
+        chatId,
+        footer.userId,
+      );
+      expect(target).toEqual({
+        kind: "isolated",
+        key: { branch: targetBranch, tip: tipBefore, squash, target: parent },
+        keptTurnCount: 0,
+        droppedTurnCount: 1,
+        laterCommitCount: 1,
+        laterOtherCommitCount: 1,
+        rebuilt: false,
+        database: null,
+        keptPrompts: [],
+      });
+      expect(result.repositoryOutcome).toBe("target-applied");
+      // One revert on top of everything, so every earlier version survives.
+      const revert = git(["rev-parse", targetBranch]);
+      expect(git(["rev-parse", `${revert}^`])).toBe(tipBefore);
+      expect(git(["rev-parse", `${revert}^{tree}`])).toBe(
+        git(["rev-parse", `${parent}^{tree}`]),
+      );
+      expect(git(["log", "-1", "--format=%s", revert])).toBe(
+        `Restore ${targetBranch} to before a chat's message`,
+      );
+      expect(harness.appFileExists("src/restore-title.ts")).toBe(true);
+      expect(harness.appFileExists("src/restore-footer.ts")).toBe(false);
+      expect(harness.appFileExists("src/restore-search.ts")).toBe(false);
+      expect(git(["status", "--porcelain"])).toBe("");
+      // Where the branch ended up is recorded, with the fork still to make,
+      // before any provider or chat work.
+      const fork = {
+        operationId,
+        chatId,
+        messageId: footer.userId,
+        isolatedBranch: targetBranch,
+      };
+      const firstRecord = progress.findIndex(
+        (checkpoint) =>
+          checkpoint.nextStep === "chat-mutation" &&
+          "completedHead" in checkpoint,
+      );
+      expect(progress[firstRecord]).toMatchObject({
+        completedHead: revert,
+        fork,
+      });
+      expect(progress.at(-1)).toMatchObject({ nextStep: "completed", fork });
+
+      // The fork has the messages before the footer prompt and starts from
+      // the restore's commit; the original keeps its whole history.
+      const forkId = result.createdChatId!;
+      expect(
+        await harness.db.query.chats.findFirst({
+          where: eq(chats.id, forkId),
+        }),
+      ).toMatchObject({
+        initialCommitHash: revert,
+        restoreOperationId: operationId,
+      });
+      expect((await messagesOf(forkId)).map((m) => m.content)).toEqual([
+        "Add a title",
+        "Done: Add a title",
+      ]);
+      expect(await messagesOf(chatId)).toHaveLength(4);
+      // The fork gets its own worktree right away, at the restore's commit.
+      expect(
+        git(["rev-parse", "HEAD"], await waitForForkWorktree(forkId)),
+      ).toBe(revert);
+      // A restore resumed after its fork was made finds that fork.
+      await expect(
+        versionPreviewHandlerService.finishRestoreFork({
+          appId: harness.appId,
+          fork,
+          completedHead: revert,
+        }),
+      ).resolves.toBe(forkId);
+      // One resumed before its fork was made makes it, exactly once, with
+      // its worktree.
+      const resumedFork = { ...fork, operationId: `${operationId}-resumed` };
+      const resumedId = await versionPreviewHandlerService.finishRestoreFork({
+        appId: harness.appId,
+        fork: resumedFork,
+        completedHead: revert,
+      });
+      expect(resumedId).not.toBe(forkId);
+      await expect(
+        versionPreviewHandlerService.finishRestoreFork({
+          appId: harness.appId,
+          fork: resumedFork,
+          completedHead: revert,
+        }),
+      ).resolves.toBe(resumedId);
+      expect(
+        await harness.db.query.chats.findFirst({
+          where: eq(chats.id, resumedId),
+        }),
+      ).toMatchObject({ initialCommitHash: revert });
+      expect((await messagesOf(resumedId)).map((m) => m.content)).toEqual([
+        "Add a title",
+        "Done: Add a title",
+      ]);
+      expect(
+        git(["rev-parse", "HEAD"], await waitForForkWorktree(resumedId)),
+      ).toBe(revert);
+
+      // Restoring again changes no file: no commit, and the fork starts at
+      // the tip.
+      const again = await restoreCode(chatId, footer.userId);
+      expect(again.target).toMatchObject({ laterCommitCount: 2 });
+      expect(git(["rev-parse", targetBranch])).toBe(revert);
+      const identicalForkId = again.result.createdChatId!;
+      expect(
+        await harness.db.query.chats.findFirst({
+          where: eq(chats.id, identicalForkId),
+        }),
+      ).toMatchObject({ initialCommitHash: revert });
+      await waitForForkWorktree(identicalForkId);
+
+      // The branch moves on before the fork is used: its worktree (and so
+      // its preview) still shows the restored version.
+      commitInApp(
+        { "src/restore-later.ts": "export const later = 1;\n" },
+        "Later work on the branch",
+      );
+      const forkPath = getWorkspaceAppPath(getWorkspaceForChat(forkId)!);
+      expect(git(["rev-parse", "HEAD"], forkPath)).toBe(revert);
+      expect(fs.existsSync(path.join(forkPath, "src/restore-later.ts"))).toBe(
+        false,
+      );
+      expect(await workspaceStatus(forkId)).toMatchObject({
+        kind: "isolated",
+        runtimeAppId: workspaceRuntimeId(getWorkspaceForChat(forkId)!.id),
+      });
+      // From its first turn on, it synchronizes with the branch like any
+      // worktree.
+      const forkTurn = await chatWorkspaceService.prepareTurnWorkspace({
+        appId: harness.appId,
+        chatId: forkId,
+        originalAppPath: harness.appDir,
+        writable: true,
+        allowIsolation: true,
+        signal: new AbortController().signal,
+      });
+      try {
+        expect(
+          fs.existsSync(path.join(forkTurn.appPath, "src/restore-later.ts")),
+        ).toBe(true);
+        forkTurn.outcome.completed = true;
+      } finally {
+        await forkTurn.settle();
+      }
+      for (const id of [forkId, resumedId, identicalForkId, chatId]) {
+        await discardWorkspace(id);
+      }
+    }, 60_000);
+
+    it("keeps the earlier turns merged with the restored one and rolls back the later ones", async () => {
+      await waitForQuietApp();
+      const chatId = await createChat();
+      const logo = git(["rev-parse", targetBranch]);
+      const [title, , footer] = await landPromptedTurns(chatId, [
+        {
+          prompt: "Add a title",
+          files: { "src/split-title.ts": "export const title = 1;\n" },
+        },
+        {
+          prompt: "Add a button",
+          files: { "src/split-button.ts": "export const button = 1;\n" },
+        },
+        {
+          prompt: "Add a footer",
+          files: { "src/split-footer.ts": "export const footer = 1;\n" },
+        },
+        {
+          prompt: "Style the footer",
+          files: { "src/split-footer.ts": "export const footer = 2;\n" },
+        },
+      ]);
+      const { squash, message } = expectSquashOf(chatId, { parent: logo });
+      expect(message.match(/^Dyad-Turn: /gm)).toHaveLength(4);
+      commitInApp(
+        { "src/split-search.ts": "export const search = 1;\n" },
+        "Another chat adds search",
+      );
+      const main = git(["rev-parse", targetBranch]);
+
+      // A copy made with Fork chat only finds the same landing through its
+      // copied checkpoints.
+      const lastPrompt = (await messagesOf(chatId))
+        .filter((m) => m.role === "user")
+        .at(-1)!;
+      const copied = await versionPreviewHandlerService.restoreToMessage({
+        appId: harness.appId,
+        chatId,
+        messageId: lastPrompt.id,
+        restoreCodebase: false,
+      });
+      const copiedFooterPrompt = (await messagesOf(copied.createdChatId!)).find(
+        (m) => m.content === "Add a footer",
+      )!;
+      const original = await restoreEligibility(chatId, footer.userId);
+      expect(
+        await restoreEligibility(copied.createdChatId!, copiedFooterPrompt.id),
+      ).toEqual(original);
+      expect(original).toMatchObject({
+        kind: "isolated",
+        keptTurnCount: 2,
+        keptPrompts: ["Add a title", "Add a button"],
+        droppedTurnCount: 2,
+        laterCommitCount: 1,
+        rebuilt: true,
+      });
+
+      // The rebuilt version is checked first; a failed check restores
+      // nothing and forks nothing.
+      const chatCount = async () =>
+        (await harness.db.query.chats.findMany({ columns: { id: true } }))
+          .length;
+      const chatsBefore = await chatCount();
+      vi.mocked(validateCommit).mockResolvedValueOnce({
+        passed: false,
+        checks: [
+          { name: "install", outcome: "passed", summary: "Installed." },
+          { name: "build", outcome: "failed", summary: "Build failed." },
+        ],
+      });
+      await expect(restoreCode(chatId, footer.userId)).rejects.toThrow(
+        /didn't pass its checks.*build: Build failed/,
+      );
+      expect(git(["rev-parse", targetBranch])).toBe(main);
+      expect(await chatCount()).toBe(chatsBefore);
+      expect(git(["for-each-ref", "refs/dyad/restore-candidates/"])).toBe("");
+
+      const checksBefore = vi.mocked(validateCommit).mock.calls.length;
+      const onFooter = await restoreCode(chatId, footer.userId);
+      expect(vi.mocked(validateCommit).mock.calls.length).toBe(
+        checksBefore + 1,
+      );
+      expect(vi.mocked(validateCommit).mock.calls.at(-1)?.[0]).toMatchObject({
+        baselineCommit: logo,
+      });
+      // The logo version plus the title and button; the footer (and its
+      // styling, merged with it) and the later search are rolled back.
+      expect(harness.appFileExists("src/split-title.ts")).toBe(true);
+      expect(harness.appFileExists("src/split-button.ts")).toBe(true);
+      expect(harness.appFileExists("src/split-footer.ts")).toBe(false);
+      expect(harness.appFileExists("src/split-search.ts")).toBe(false);
+      expect(git(["rev-parse", `${targetBranch}^`])).toBe(main);
+      expect(git(["status", "--porcelain"])).toBe("");
+      expect(git(["for-each-ref", "refs/dyad/restore-candidates/"])).toBe("");
+      // No database to restore here; the rebuilt version has no snapshot.
+      expect(onFooter.target).toMatchObject({ database: null });
+      expect(
+        (await messagesOf(onFooter.result.createdChatId!)).map(
+          (m) => m.content,
+        ),
+      ).toEqual([
+        "Add a title",
+        "Done: Add a title",
+        "Add a button",
+        "Done: Add a button",
+      ]);
+
+      // Restoring on the first turn of the squash restores its parent.
+      const onTitle = await restoreCode(chatId, title.userId);
+      expect(onTitle.target).toMatchObject({
+        keptTurnCount: 0,
+        droppedTurnCount: 4,
+        rebuilt: false,
+        key: { squash, target: logo },
+      });
+      expect(git(["rev-parse", `${targetBranch}^{tree}`])).toBe(
+        git(["rev-parse", `${logo}^{tree}`]),
+      );
+      expect(await messagesOf(onTitle.result.createdChatId!)).toEqual([]);
+      // The original chat still has every message.
+      expect(await messagesOf(chatId)).toHaveLength(8);
+
+      // After its worktree is deleted, the surviving history still proves
+      // where each turn landed.
+      await discardWorkspace(chatId);
+      expect(getWorkspaceForChat(chatId)).toBeUndefined();
+      expect(await restoreEligibility(chatId, footer.userId)).toMatchObject({
+        kind: "isolated",
+        key: { squash },
+        keptTurnCount: 2,
+        rebuilt: true,
+      });
+      expect(await restoreEligibility(chatId, title.userId)).toMatchObject({
+        kind: "isolated",
+        key: { squash, target: logo },
+      });
+    }, 60_000);
+
+    it("explains a restore that isn't available and refuses it without changing anything", async () => {
+      await waitForQuietApp();
+      const chatId = await createChat();
+      vi.mocked(validateWorkspace).mockResolvedValueOnce({
+        passed: false,
+        checks: [
+          { name: "type-check", outcome: "failed", summary: "1 type error." },
+        ],
+      });
+      const [pending] = await landPromptedTurns(
+        chatId,
+        [
+          {
+            prompt: "Add a pending change",
+            files: { "src/pending.ts": "export const pending = 1;\n" },
+          },
+        ],
+        { waitMerged: false },
+      );
+      await vi.waitFor(
+        () =>
+          expect(getWorkspaceForChat(chatId)?.integrationStatus).toBe("failed"),
+        { timeout: 30_000, interval: 50 },
+      );
+      const reason = `This response's changes haven't been merged into \`${targetBranch}\`, so restoring the app to before them isn't available. Fork chat only still works.`;
+      expect(await restoreEligibility(chatId, pending.userId)).toEqual({
+        kind: "unavailable",
+        reason,
+      });
+      const main = git(["rev-parse", targetBranch]);
+      const chatsBefore = (
+        await harness.db.query.chats.findMany({ columns: { id: true } })
+      ).length;
+      await expect(
+        versionPreviewHandlerService.restoreToMessage({
+          appId: harness.appId,
+          chatId,
+          messageId: pending.userId,
+          restoreCodebase: true,
+        }),
+      ).rejects.toThrow(reason);
+      expect(git(["rev-parse", targetBranch])).toBe(main);
+      expect(
+        (await harness.db.query.chats.findMany({ columns: { id: true } }))
+          .length,
+      ).toBe(chatsBefore);
+      // Forking the chat alone still works.
+      const fork = await versionPreviewHandlerService.restoreToMessage({
+        appId: harness.appId,
+        chatId,
+        messageId: pending.userId,
+        restoreCodebase: false,
+      });
+      expect(fork.createdChatId).toEqual(expect.any(Number));
+      await discardWorkspace(chatId);
+    }, 60_000);
+
+    it("refuses a stale confirmation, protects the app folder's edits, and restores only on the verified branch", async () => {
+      await waitForQuietApp();
+      const chatId = await createChat();
+      const [banner] = await landPromptedTurns(chatId, [
+        {
+          prompt: "Add a banner",
+          files: { "src/guard-banner.ts": "export const banner = 1;\n" },
+        },
+      ]);
+      const { squash } = expectSquashOf(chatId);
+      const confirmed = await restoreEligibility(chatId, banner.userId);
+      if (confirmed.kind !== "isolated") throw new Error("not isolated");
+
+      // The branch moves while the dialog is open (another chat's work
+      // lands): the confirmed impact is stale.
+      commitInApp(
+        { "src/guard-moved.ts": "export const moved = 1;\n" },
+        "Another chat lands",
+      );
+      const moved = git(["rev-parse", targetBranch]);
+      const restore = (overrides: Partial<RestoreToMessageParams>) =>
+        versionPreviewHandlerService.restoreToMessage({
+          appId: harness.appId,
+          chatId,
+          messageId: banner.userId,
+          restoreCodebase: true,
+          ...overrides,
+        });
+      for (const expectedIsolatedTarget of [confirmed.key, undefined]) {
+        await expect(restore({ expectedIsolatedTarget })).rejects.toThrow(
+          /changed since you confirmed/,
+        );
+      }
+      expect(git(["rev-parse", targetBranch])).toBe(moved);
+
+      // Uncommitted files in the app's folder are the user's: an isolated
+      // restore never commits or overwrites them.
+      const current = await restoreEligibility(chatId, banner.userId);
+      if (current.kind !== "isolated") throw new Error("not isolated");
+      const edited = path.join(harness.appDir, "src/guard-banner.ts");
+      fs.writeFileSync(edited, "edited by hand\n");
+      try {
+        expect(await restoreEligibility(chatId, banner.userId)).toEqual({
+          kind: "unavailable",
+          reason: expect.stringMatching(/uncommitted changes.*guard-banner/),
+        });
+        await expect(
+          restore({ expectedIsolatedTarget: current.key }),
+        ).rejects.toThrow(/uncommitted changes/);
+        expect(fs.readFileSync(edited, "utf8")).toBe("edited by hand\n");
+        expect(git(["rev-parse", targetBranch])).toBe(moved);
+      } finally {
+        git(["checkout", "--", "src/guard-banner.ts"]);
+      }
+
+      // A different checked-out branch never receives the revert.
+      git(["checkout", "-b", "restore-elsewhere"]);
+      try {
+        expect(await restoreEligibility(chatId, banner.userId)).toEqual({
+          kind: "unavailable",
+          reason: expect.stringMatching(/merges into .* but the app is on/),
+        });
+      } finally {
+        git(["checkout", targetBranch]);
+        git(["branch", "-D", "restore-elsewhere"]);
+      }
+
+      // A detached Version History preview restores on the branch it
+      // returns to.
+      git(["checkout", "--detach", squash]);
+      try {
+        expect(await restoreEligibility(chatId, banner.userId)).toEqual({
+          kind: "unavailable",
+          reason: expect.stringMatching(/isn't on a branch/),
+        });
+        const { result } = await restoreCode(chatId, banner.userId, {
+          targetBranchName: targetBranch,
+        });
+        expect(result.repositoryOutcome).toBe("target-applied");
+        expect(git(["branch", "--show-current"])).toBe(targetBranch);
+        expect(git(["rev-parse", `${targetBranch}^`])).toBe(moved);
+        expect(harness.appFileExists("src/guard-banner.ts")).toBe(false);
+        expect(harness.appFileExists("src/guard-moved.ts")).toBe(false);
+      } finally {
+        if (!git(["branch", "--show-current"])) {
+          git(["checkout", targetBranch]);
+        }
+      }
+      await discardWorkspace(chatId);
+    }, 60_000);
+
+    it("rechecks a merge validated against the old tip against the restored branch", async () => {
+      await waitForQuietApp();
+      const chatId = await createChat();
+      const [card] = await landPromptedTurns(chatId, [
+        {
+          prompt: "Add a card",
+          files: { "src/queued-card.ts": "export const card = 1;\n" },
+        },
+      ]);
+      // Another chat's work passes its checks against the current tip, but
+      // the restore moves the tip before it lands.
+      const validate = vi.mocked(validateWorkspace);
+      let releaseCheck!: () => void;
+      const checkGate = new Promise<void>((resolve) => {
+        releaseCheck = resolve;
+      });
+      let checking = false;
+      validate.mockImplementationOnce(async () => {
+        checking = true;
+        await checkGate;
+        return {
+          passed: true,
+          checks: [{ name: "build", outcome: "passed", summary: "Built." }],
+        };
+      });
+      const otherChatId = await createChat();
+      try {
+        await landPromptedTurns(
+          otherChatId,
+          [
+            {
+              prompt: "Add a sidebar",
+              files: {
+                "src/queued-sidebar.ts": "export const sidebar = 1;\n",
+              },
+            },
+          ],
+          { waitMerged: false },
+        );
+        await vi.waitFor(() => expect(checking).toBe(true), {
+          timeout: 30_000,
+          interval: 25,
+        });
+        const checksBefore = validate.mock.calls.length;
+        const { result } = await restoreCode(chatId, card.userId);
+        expect(result.repositoryOutcome).toBe("target-applied");
+        const restored = git(["rev-parse", targetBranch]);
+        releaseCheck();
+        await waitForMerged(otherChatId);
+        // It merged on top of the restore, after checking the combined code
+        // again.
+        expect(git(["rev-parse", `${targetBranch}^`])).toBe(restored);
+        expect(validate.mock.calls.length).toBeGreaterThan(checksBefore);
+        expect(harness.appFileExists("src/queued-sidebar.ts")).toBe(true);
+        expect(harness.appFileExists("src/queued-card.ts")).toBe(false);
+      } finally {
+        releaseCheck();
+      }
+      await discardWorkspace(otherChatId);
+      await discardWorkspace(chatId);
+    }, 60_000);
+
+    it("restores onto a renamed target branch, and refuses a split it can't explain", async () => {
+      await waitForQuietApp();
+      const chatId = await createChat();
+      const logo = git(["rev-parse", targetBranch]);
+      // A hand edit after the last turn lands in the same squash: merging
+      // the turns alone no longer reproduces it.
+      const [title, button] = await landPromptedTurns(
+        chatId,
+        [
+          {
+            prompt: "Add a title",
+            files: { "src/blend-title.ts": "export const title = 1;\n" },
+          },
+          {
+            prompt: "Add a button",
+            files: { "src/blend-button.ts": "export const button = 1;\n" },
+          },
+        ],
+        { unattributed: { "blend-extra.txt": "edited by hand\n" } },
+      );
+      const { squash } = expectSquashOf(chatId, { parent: logo });
+      expect(await restoreEligibility(chatId, button.userId)).toEqual({
+        kind: "unavailable",
+        reason: `This response was merged into \`${targetBranch}\` together with earlier responses of this chat, and Dyad can't separate their changes reliably, so restoring the code isn't available. Fork chat only still works.`,
+      });
+
+      // Renaming the target is not switching away from it: the restore
+      // follows the new name, and only that branch receives the revert.
+      const renamed = `${targetBranch}-renamed`;
+      git(["branch", "-m", targetBranch, renamed]);
+      chatWorkspaceService.onBranchRenamed({
+        appId: harness.appId,
+        oldBranch: targetBranch,
+        newBranch: renamed,
+      });
+      try {
+        const { target, result } = await restoreCode(chatId, title.userId);
+        expect(target).toMatchObject({
+          key: { branch: renamed, squash, target: logo },
+          droppedTurnCount: 2,
+        });
+        expect(result.repositoryOutcome).toBe("target-applied");
+        expect(git(["rev-parse", `${renamed}^`])).toBe(squash);
+        expect(git(["rev-parse", `${renamed}^{tree}`])).toBe(
+          git(["rev-parse", `${logo}^{tree}`]),
+        );
+        expect(harness.appFileExists("blend-extra.txt")).toBe(false);
+      } finally {
+        await waitForQuietApp();
+        git(["branch", "-m", renamed, targetBranch]);
+        chatWorkspaceService.onBranchRenamed({
+          appId: harness.appId,
+          oldBranch: renamed,
+          newBranch: targetBranch,
+        });
+      }
+      await discardWorkspace(chatId);
+    }, 60_000);
+  });
 });

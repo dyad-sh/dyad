@@ -388,6 +388,24 @@ export function validateWorkspace(
   );
 }
 
+/**
+ * The same checks for a commit that no checkout has, such as a version
+ * rebuilt for Restore code & fork chat: it is checked out in a disposable
+ * snapshot of `appPath`'s repository, and type errors are compared against
+ * `baselineCommit`'s.
+ */
+export function validateCommit(
+  input: ValidationRunInput & { commit: string },
+): Promise<ValidationResult> {
+  const { baselineCommit, commit } = input;
+  const readBaseline = baselineCommit
+    ? () => withValidationSnapshot(input, baselineCommit, checkBaseline)
+    : undefined;
+  return withValidationSnapshot(input, commit, (snapshot, install) =>
+    runWorkspaceChecks(snapshot, install, readBaseline),
+  );
+}
+
 async function withValidationSnapshot<T>(
   input: ValidationRunInput,
   commit: string | undefined,

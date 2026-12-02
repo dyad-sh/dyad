@@ -239,7 +239,9 @@ worktree use the app's original folder.
   `recordIntegratedSquash` has merged the squash into the worktree, that
   merge-base is the squash): squashed work is never "merged" to
   `git branch -d`.
-- Restore-to-message decides by the branch being restored: a target commit
+- For a message whose changes were made in the app's folder (see "Restore
+  code & fork chat" below for worktree turns), restore-to-message decides by
+  the branch being restored: a target commit
   that branch contains restores as usual. Otherwise it refuses one that only
   worktree branches contain, one written in a worktree (a `Dyad-Chat`
   trailer) that another ordinary branch also reaches, or one no branch
@@ -436,9 +438,9 @@ worktree use the app's original folder.
   eligible. For a merged turn, its squash (identified by its `Dyad-Turn`
   trailer) must still be the tip of the workspace's target branch. The footer
   and the Undo/Retry handler both check this, including after a workspace sync.
-  Restore-to-message with a codebase restore refuses for isolated chats, and so does a version
-  restore that names a chat message (`currentChatMessageId`) of a chat with a
-  worktree: the renderer may not know the chat's workspace yet.
+  A version restore that names a chat message (`currentChatMessageId`) of a
+  chat with a worktree refuses: the renderer may not know the chat's
+  workspace yet.
 - Retry passes `requestIntegration: false`: its replacement turn integrates
   the revert with its own work, so the target never briefly loses the change.
 - Undo keeps uncommitted edits only when they are an interrupted
@@ -451,6 +453,66 @@ worktree use the app's original folder.
   version with `findVersionIndexForMessage` (its own commit, else the squash
   naming its turn), and never restore the app's branch to a message's
   `sourceCommitHash` unless that commit is one of the branch's versions.
+
+## Restore code & fork chat for worktree turns
+
+- It restores the whole app on the target branch to just before the turn's
+  squash landed, rolling back everything that landed later (other chats'
+  work included) with one revert commit on top, so every version stays
+  recoverable. `resolveRestoreToMessageTarget`
+  (`isolated_restore_target.ts`) is shared by the dialog's eligibility query
+  and the handler; it only reads Git.
+- The boundary is the first response from the prompt on that has a
+  `commitHash` (a response that changed nothing has no landing). Its
+  checkpoint's trailers decide: no `Dyad-Chat` means it was written in the
+  app's folder, so the ordinary restore applies. A fork's copied messages
+  have new ids, so the original turn is the checkpoint's `Dyad-Turn` (forks
+  copy `commitHash`); never match a fork's own message ids against squash
+  trailers.
+- The squash is the one first-parent commit on the branch (the checked-out
+  branch, or a detached Version History preview's return branch) whose
+  `Dyad-Chat`/`Dyad-Turn` name the turn, excluding the checkpoint itself (it
+  carries the same turn id). It must have one parent and the checkpoint's
+  `Dyad-Workspace`. Zero matches (never landed), several, or a workspace
+  whose `targetBranch` is not the branch make it unavailable. Never infer
+  turns from "Squashed N commits" (a lockfile commit counts too).
+- Target: the squash's parent when the turn was first in it; the squash
+  itself when nothing of it comes after; otherwise a rebuilt tree:
+  `git merge-tree --write-tree` of the parent with the worktree as it was
+  just before the turn (its `sourceCommitHash`). Rebuilding is offered only
+  when merging the squash's last checkpoint the same way reproduces the
+  squash (install-written files aside); a conflict repair or other blend
+  makes the split unavailable rather than a guess.
+- A rebuilt version is committed off every branch under
+  `refs/dyad/restore-candidates/` and checked with `validateCommit` (baseline:
+  the parent) before streams are cancelled. The ref is released on every
+  exit, and swept when an interrupted restore is reconciled. It has no Neon
+  snapshot, so the dialog says only the code is restored.
+- The dialog passes the confirmed `{ branch, tip, squash, target }`; the
+  handler compares it in phase 1 and again under the repository claim and
+  refuses a change. The renderer refetches on confirm and keeps the dialog
+  open with the new impact. Integration's fast-forward rechecks the tip
+  under its claim, so a merge validated on the old tip re-merges against
+  the revert.
+- Uncommitted files in the app's folder refuse the restore and are never
+  checkpointed: cancelling a writer in a worktree says nothing about who
+  wrote them.
+- The fork is anchored at `completedHead` (the revert, or the tip when the
+  trees already matched). Once the restore's claims are released, it gets
+  its worktree right away at that commit
+  (`createWorkspaceForRestoredFork`, in the background, reserved like a
+  writable turn), so it shows the restored version even if the branch moves
+  on before it is used. From its first turn on it synchronizes like any
+  worktree. Never create it inside the restore's claims: worktree creation
+  takes its own on the app. When it can't be made then (isolation off,
+  another branch, Git failed), the fork gets one on its first writable turn
+  like any chat.
+- `completedHead` is recorded as soon as Git is done, with the fork still
+  owed (`fork`: operation id, chat, message, and the branch of an isolated
+  restore). The fork stores `restoreOperationId` (unique), so
+  reconciliation after a restart, or accepting the repository after a
+  failed chat step, finds that fork or makes exactly one (and its
+  worktree).
 
 ## App and branch changes
 

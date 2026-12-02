@@ -133,6 +133,25 @@ export const queryKeys = {
       fromUserMessageId: number | null;
     }) =>
       ["versions", appId, "workspace-undo", chatId, fromUserMessageId] as const,
+    restoreToMessageEligibility: ({
+      appId,
+      chatId,
+      messageId,
+      targetBranchName,
+    }: {
+      appId: number | null;
+      chatId: number | null;
+      messageId: number;
+      targetBranchName: string | null;
+    }) =>
+      [
+        "versions",
+        appId,
+        "restore-to-message",
+        chatId,
+        messageId,
+        targetBranchName,
+      ] as const,
     restoreToMessageMutation: ({ appId }: { appId: number | null }) =>
       ["restoreToMessageVersion", appId] as const,
     revertMutation: ({ appId }: { appId: number | null }) =>

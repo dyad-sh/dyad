@@ -199,43 +199,57 @@ export const testBranchCleanup = sqliteTable("test_branch_cleanup", {
   projectId: text("project_id").notNull(),
 });
 
-export const chats = sqliteTable("chats", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  appId: integer("app_id")
-    .notNull()
-    .references(() => apps.id, { onDelete: "cascade" }),
-  title: text("title"),
-  executionBackend: text("execution_backend")
-    .$type<"dyad" | "claude-code">()
-    .notNull()
-    .default("dyad"),
-  claudeSessionId: text("claude_session_id"),
-  claudeSessionState: text("claude_session_state").$type<
-    "ready" | "running" | "interrupted"
-  >(),
-  initialCommitHash: text("initial_commit_hash"),
-  createdAt: integer("created_at", { mode: "timestamp" })
-    .notNull()
-    .default(sql`(unixepoch())`),
-  // Context compaction fields
-  compactedAt: integer("compacted_at", { mode: "timestamp" }),
-  compactionBackupPath: text("compaction_backup_path"),
-  pendingCompaction: integer("pending_compaction", { mode: "boolean" }),
-  chatMode: text("chat_mode").$type<StoredChatMode | null>(),
-  modelSelection: text("model_selection", {
-    mode: "json",
-  }).$type<ModelSelection | null>(),
-  // App ids referenced via `@app:Name` that stay available for the rest of the
-  // chat (agent-backed modes only). Stored on the chat rather than derived from
-  // message history so references survive compaction, which rewrites history.
-  // Ids, not paths: apps can be renamed or moved, so paths are resolved per turn.
-  referencedAppIds: text("referenced_app_ids", { mode: "json" }).$type<
-    number[] | null
-  >(),
-  isFavorite: integer("is_favorite", { mode: "boolean" })
-    .notNull()
-    .default(sql`0`),
-});
+export const chats = sqliteTable(
+  "chats",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    appId: integer("app_id")
+      .notNull()
+      .references(() => apps.id, { onDelete: "cascade" }),
+    title: text("title"),
+    executionBackend: text("execution_backend")
+      .$type<"dyad" | "claude-code">()
+      .notNull()
+      .default("dyad"),
+    claudeSessionId: text("claude_session_id"),
+    claudeSessionState: text("claude_session_state").$type<
+      "ready" | "running" | "interrupted"
+    >(),
+    initialCommitHash: text("initial_commit_hash"),
+    createdAt: integer("created_at", { mode: "timestamp" })
+      .notNull()
+      .default(sql`(unixepoch())`),
+    // Context compaction fields
+    compactedAt: integer("compacted_at", { mode: "timestamp" }),
+    compactionBackupPath: text("compaction_backup_path"),
+    pendingCompaction: integer("pending_compaction", { mode: "boolean" }),
+    chatMode: text("chat_mode").$type<StoredChatMode | null>(),
+    modelSelection: text("model_selection", {
+      mode: "json",
+    }).$type<ModelSelection | null>(),
+    // App ids referenced via `@app:Name` that stay available for the rest of the
+    // chat (agent-backed modes only). Stored on the chat rather than derived from
+    // message history so references survive compaction, which rewrites history.
+    // Ids, not paths: apps can be renamed or moved, so paths are resolved per turn.
+    referencedAppIds: text("referenced_app_ids", { mode: "json" }).$type<
+      number[] | null
+    >(),
+    isFavorite: integer("is_favorite", { mode: "boolean" })
+      .notNull()
+      .default(sql`0`),
+    /**
+     * The restore-to-message operation that created this chat as a fork. A
+     * restore that is retried after a restart finds its fork by this id
+     * instead of creating a second one.
+     */
+    restoreOperationId: text("restore_operation_id"),
+  },
+  (table) => [
+    uniqueIndex("chats_restore_operation_id_unique").on(
+      table.restoreOperationId,
+    ),
+  ],
+);
 
 export const messages = sqliteTable(
   "messages",

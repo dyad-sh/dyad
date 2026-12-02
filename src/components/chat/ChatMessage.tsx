@@ -33,17 +33,6 @@ import {
   TooltipTrigger,
   TooltipContent,
 } from "@/components/ui/tooltip";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { buttonVariants } from "@/components/ui/button";
 import { unescapeXmlAttr } from "../../../shared/xmlEscape";
 import {
   isCancelledResponseContent,
@@ -58,11 +47,9 @@ import {
 import { ChatMessageAnnotationLayer } from "./ChatMessageAnnotationLayer";
 import { isChatMessageAnnotatable } from "./chatAnnotationEligibility";
 import { findVersionIndexForMessage } from "./version_lookup";
-import {
-  isWorkspaceRepairPrompt,
-  WORKSPACE_REPAIR_HISTORY_REASON,
-} from "@/shared/workspace_repair_turn";
-import { ISOLATED_WORKSPACE_RESTORE_REASON } from "@/shared/workspace_restore";
+import { isWorkspaceRepairPrompt } from "@/shared/workspace_repair_turn";
+import type { IsolatedRestoreTargetKey } from "@/version_preview/state";
+import { RestoreToMessageDialog } from "./RestoreToMessageDialog";
 
 /** Extract <dyad-attachment> tags from message content and return parsed attachment data. */
 function extractAttachments(content: string): {
@@ -113,12 +100,6 @@ interface ChatMessageProps {
   isLastMessage: boolean;
   executionBackend?: "dyad" | "claude-code";
   isCancelledPrompt?: boolean;
-  /**
-   * Whether the selected chat works in an isolated workspace. Its
-   * checkpoints are on the worktree's branch, so restoring the app's code to
-   * one of its messages is unavailable (the main process refuses it too).
-   */
-  isIsolatedWorkspace?: boolean;
 }
 
 const ChatMessage = ({
@@ -126,7 +107,6 @@ const ChatMessage = ({
   isLastMessage,
   isCancelledPrompt,
   executionBackend,
-  isIsolatedWorkspace = false,
 }: ChatMessageProps) => {
   const { isStreaming } = useStreamChat();
   const appId = useAtomValue(selectedAppIdAtom);
@@ -138,10 +118,14 @@ const ChatMessage = ({
   } = useVersionPreview(appId);
   const canRestoreToMessage = previewProjection.capabilities.canRestore;
   const isRepairTurn = isWorkspaceRepairPrompt(message);
-  // "Restore code & fork chat" is unavailable (the dialog says why); forking
-  // the chat alone still works.
-  const isRestoreCodeUnavailable = isRepairTurn || isIsolatedWorkspace;
   const isRestoringToMessage = previewState.type === "restoring";
+  // While Version History shows an earlier version, a restore lands on the
+  // branch it returns to.
+  const restoreTargetBranch =
+    previewState.type === "previewing" &&
+    previewState.session.checkedOutVersionId !== null
+      ? previewState.session.originBranch
+      : null;
   const assistantTextContent =
     message.role === "assistant"
       ? stripCancelledResponseNotice(message.content)
@@ -242,14 +226,11 @@ const ChatMessage = ({
     (hasUserText || attachments.length > 0) &&
     !isCancelled;
 
-  const handleRestoreToMessage = (restoreCodebase: boolean) => {
-    if (
-      appId == null ||
-      selectedChatId == null ||
-      (restoreCodebase && isRestoreCodeUnavailable)
-    ) {
-      return;
-    }
+  const sendRestoreToMessage = (
+    restoreCodebase: boolean,
+    expectedIsolatedTarget?: IsolatedRestoreTargetKey,
+  ) => {
+    if (appId == null || selectedChatId == null) return;
     setShowRestoreConfirm(false);
     sendPreviewEvent({
       type: "RESTORE_TO_MESSAGE",
@@ -257,6 +238,7 @@ const ChatMessage = ({
       chatId: selectedChatId,
       messageId: message.id,
       restoreCodebase,
+      ...(expectedIsolatedTarget ? { expectedIsolatedTarget } : {}),
     });
   };
 
@@ -292,69 +274,20 @@ const ChatMessage = ({
             : "Fork or restore to before this message in a new chat"}
         </TooltipContent>
       </Tooltip>
-      <AlertDialog
-        open={showRestoreConfirm}
-        onOpenChange={setShowRestoreConfirm}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {isRepairTurn
-                ? "Fork before this repair?"
-                : "Restore to this point?"}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {isRepairTurn ? (
-                <>
-                  {WORKSPACE_REPAIR_HISTORY_REASON} You can fork the
-                  conversation up to this point.
-                </>
-              ) : isIsolatedWorkspace ? (
-                <>
-                  A new chat will be created with the messages up to this point.
-                  Your current chat is preserved and won't be changed.{" "}
-                  <span data-testid="restore-code-unavailable-reason">
-                    {ISOLATED_WORKSPACE_RESTORE_REASON}
-                  </span>
-                </>
-              ) : (
-                <>
-                  A new chat will be created with the messages up to this point.
-                  Your current chat is preserved and won't be changed. Choose
-                  "Restore code & fork chat" to also roll the codebase back to
-                  how it was before this message, or "Fork chat only" to leave
-                  your files untouched.
-                </>
-              )}
-            </AlertDialogDescription>
-            {isStreaming && !isRestoreCodeUnavailable && (
-              <p className="mt-2 text-sm font-medium text-amber-600 dark:text-amber-500">
-                A generation is in progress. "Restore code & fork chat" will
-                stop it first; "Fork chat only" leaves it running.
-              </p>
-            )}
-          </AlertDialogHeader>
-          <AlertDialogFooter className="flex-col sm:flex-col sm:justify-normal">
-            <AlertDialogAction
-              data-testid="confirm-restore-to-message-button"
-              className="w-full"
-              disabled={!canRestoreToMessage || isRestoreCodeUnavailable}
-              onClick={() => handleRestoreToMessage(true)}
-            >
-              Restore code & fork chat
-            </AlertDialogAction>
-            <AlertDialogAction
-              data-testid="fork-chat-button"
-              className={`${buttonVariants({ variant: "outline" })} w-full text-foreground`}
-              disabled={!canRestoreToMessage}
-              onClick={() => handleRestoreToMessage(false)}
-            >
-              Fork chat only
-            </AlertDialogAction>
-            <AlertDialogCancel className="w-full">Cancel</AlertDialogCancel>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {showRestoreConfirm && (
+        <RestoreToMessageDialog
+          open={showRestoreConfirm}
+          onOpenChange={setShowRestoreConfirm}
+          appId={appId}
+          chatId={selectedChatId}
+          messageId={message.id}
+          isRepairTurn={isRepairTurn}
+          canRestore={canRestoreToMessage}
+          isStreaming={isStreaming}
+          restoreTargetBranch={restoreTargetBranch}
+          onRestore={sendRestoreToMessage}
+        />
+      )}
     </>
   ) : null;
 

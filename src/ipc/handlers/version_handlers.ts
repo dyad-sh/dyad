@@ -1,15 +1,15 @@
 import { db } from "../../db";
 import { supportsSupabaseFunctionDeploys } from "@/supabase_admin/supabase_function_sync_skip";
 import { getActiveWorkspaceForChat } from "@/ipc/services/chat_workspace_store";
+import { chatWorkspaceService } from "@/ipc/services/chat_workspace_service";
 import { assertCanUndoChatTurn } from "@/ipc/utils/workspace_repair_history";
 import {
   getTurnPrompt,
   isWorkspaceRepairPrompt,
   WORKSPACE_REPAIR_HISTORY_REASON,
 } from "@/shared/workspace_repair_turn";
-import { ISOLATED_WORKSPACE_RESTORE_REASON } from "@/shared/workspace_restore";
 import { apps, chats, messages, versions } from "../../db/schema";
-import { desc, eq, and, gt, gte, inArray, isNotNull } from "drizzle-orm";
+import { desc, eq, and, gt, gte, inArray, isNotNull, lt } from "drizzle-orm";
 import {
   parseDyadCommitTrailers,
   WORKTREE_BRANCH_PREFIX,
@@ -18,6 +18,17 @@ import {
   isAncestorCommit,
   listBranchesContaining,
 } from "@/ipc/utils/git_worktree_utils";
+import {
+  createRebuiltVersion,
+  resolveRestoreToMessageTarget,
+  sameRestoreTargetKey,
+  type IsolatedRestorePlan,
+  type RestoreToMessageResolution,
+} from "@/ipc/services/isolated_restore_target";
+import {
+  describeValidationFailure,
+  validateCommit,
+} from "@/ipc/services/workspace_validation";
 import type { GitCommit } from "../git_types";
 import fs from "node:fs";
 import path from "node:path";
@@ -32,6 +43,7 @@ import { versionContracts } from "../types/version";
 import type {
   CheckoutVersionParamsSchema,
   RevertVersionParamsSchema,
+  RestoreToMessageEligibility,
   RestoreToMessageParamsSchema,
   VersionCommandResult,
 } from "../types/version";
@@ -96,7 +108,12 @@ import {
   beginAppChatActorMutation,
   waitForAppChatActorsIdle,
 } from "@/ipc/services/chat_actor_service";
-import type { RestoreRecovery } from "@/version_preview/state";
+import type {
+  IsolatedRestoreTargetKey,
+  RestoreForkRecovery,
+  RestoreRecovery,
+} from "@/version_preview/state";
+import { queryInvalidationBus } from "@/window_infrastructure/main/query_invalidation_bus";
 import { readStoredReferencedAppIds } from "../utils/mention_apps";
 import { blockRecordingStart } from "../services/recording_registry";
 import {
@@ -163,6 +180,14 @@ export const versionPreviewHandlerService = {
       throw new Error("Version handlers are not registered");
     }
     return versionPreviewHandlerBridge.checkoutVersion(params);
+  },
+  /** Finds or creates an interrupted restore-to-message's fork. */
+  finishRestoreFork(input: {
+    appId: number;
+    fork: RestoreForkRecovery;
+    completedHead: string;
+  }): Promise<number> {
+    return finishRestoreFork(input);
   },
 };
 
@@ -593,6 +618,7 @@ async function revertCodebaseToVersion({
   previousVersionId,
   targetBranchName,
   preserveDirtyTree = false,
+  revertMessage,
   onRestoreProgress,
   onSupabaseRedeployNeeded,
   onNeonBackupCleanupNeeded,
@@ -603,6 +629,8 @@ async function revertCodebaseToVersion({
   previousVersionId: string;
   targetBranchName?: string;
   preserveDirtyTree?: boolean;
+  /** The revert commit's message, when it should not name `previousVersionId`. */
+  revertMessage?: string;
   onRestoreProgress?: (progress: RestoreRecovery) => void;
   /**
    * Called once the working tree is restored. Callers redeploy after releasing
@@ -801,9 +829,21 @@ async function revertCodebaseToVersion({
     checkpointGitStep("commit");
     await gitCommit({
       path: appPath,
-      message: `Reverted all changes back to version ${previousVersionId}`,
+      message:
+        revertMessage ??
+        `Reverted all changes back to version ${previousVersionId}`,
     });
   }
+  // Record where the branch ended up as soon as Git is done, before any
+  // provider or chat work: a restart from here on must not repeat the
+  // revert, and a restore-to-message resumed from here forks at this commit.
+  const restoreCompletion = {
+    ...restoreFacts,
+    completedHead: await getCurrentCommitHash({ path: appPath }),
+    repositoryOutcome: "target-applied",
+    nextStep: "chat-mutation",
+  } as const;
+  onRestoreProgress?.(restoreCompletion);
 
   if (app.neonProjectId && app.neonDevelopmentBranchId) {
     const version = await db.query.versions.findFirst({
@@ -900,12 +940,6 @@ async function revertCodebaseToVersion({
     );
   await syncCloudSandboxSnapshotBestEffort(appId);
 
-  const restoreCompletion = {
-    ...restoreFacts,
-    completedHead: await getCurrentCommitHash({ path: appPath }),
-    repositoryOutcome: "target-applied",
-    nextStep: "chat-mutation",
-  } as const;
   onRestoreProgress?.(restoreCompletion);
 
   return {
@@ -963,6 +997,474 @@ async function isWorktreeCheckpoint({
     result.exitCode === 0 &&
     parseDyadCommitTrailers(result.stdout).chatId !== null
   );
+}
+
+function staleIsolatedRestoreError(): DyadError {
+  return new DyadError(
+    "The app's history changed since you confirmed this restore. Open Restore to this point again to review what it changes now.",
+    DyadErrorKind.Conflict,
+  );
+}
+
+function mainFolderDirtyReason(files: readonly { path: string }[]): string {
+  const listed = files
+    .slice(0, 5)
+    .map((file) => file.path)
+    .join(", ");
+  return `The app's main folder has uncommitted changes (${listed}${files.length > 5 ? ", …" : ""}). Commit or discard them, then restore again.`;
+}
+
+/**
+ * Checks an isolated chat's restore target before (and again while) running
+ * it. Returns the plan, or null when the message's changes were made in the
+ * app's own folder (the ordinary restore applies). Refuses a target that is
+ * unavailable, differs from what the user confirmed, or would overwrite
+ * uncommitted files in the app's folder.
+ */
+async function assertIsolatedRestoreReady({
+  appPath,
+  resolution,
+  expected,
+}: {
+  appPath: string;
+  resolution: RestoreToMessageResolution;
+  expected: IsolatedRestoreTargetKey | undefined;
+}): Promise<IsolatedRestorePlan | null> {
+  if (resolution.kind === "unavailable") {
+    throw new DyadError(resolution.reason, DyadErrorKind.Precondition);
+  }
+  if (resolution.kind === "shared") {
+    if (expected) throw staleIsolatedRestoreError();
+    return null;
+  }
+  if (!expected || !sameRestoreTargetKey(resolution.plan.key, expected)) {
+    throw staleIsolatedRestoreError();
+  }
+  const dirty = await getGitUncommittedFilesWithStatus({ path: appPath });
+  if (dirty.length > 0) {
+    throw new DyadError(mainFolderDirtyReason(dirty), DyadErrorKind.Conflict);
+  }
+  return resolution.plan;
+}
+
+async function assertRebuiltVersionPasses({
+  appPath,
+  commit,
+  baselineCommit,
+}: {
+  appPath: string;
+  commit: string;
+  baselineCommit: string;
+}): Promise<void> {
+  const validation = await validateCommit({ appPath, commit, baselineCommit });
+  if (validation.passed) return;
+  throw new DyadError(
+    `Dyad rebuilt the app as it was before this message, but that version didn't pass its checks, so nothing was restored. ${describeValidationFailure(validation.checks)}${validation.transientFailure ? " The check may pass if you try again." : ""}`,
+    DyadErrorKind.Precondition,
+  );
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function isolatedRevertMessage(plan: IsolatedRestorePlan): string {
+  const base =
+    plan.target.kind === "rebuilt"
+      ? `Puts back the files of ${plan.parent.slice(0, 10)} plus the ${plural(plan.keptTurnCount, "earlier response")} of ${plan.squash.slice(0, 10)} that came before the restored message.`
+      : `Puts back the files of ${plan.target.commit.slice(0, 10)}.`;
+  return [
+    `Restore ${plan.branch} to before a chat's message`,
+    "",
+    `${base} Every later version stays in the history.`,
+  ].join("\n");
+}
+
+function isolatedRestoreSummary(plan: IsolatedRestorePlan): string {
+  return plan.laterCommitCount + plan.droppedTurnCount > 0
+    ? ` Changes that landed on ${plan.branch} after it were rolled back; they stay in Version History.`
+    : "";
+}
+
+type ChatRow = typeof chats.$inferSelect;
+type MessageRow = typeof messages.$inferSelect;
+
+/**
+ * Creates the forked chat with copies of the messages before the restored
+ * one, atomically. Inserted directly (instead of through the createChat
+ * handler) so `initialCommitHash` is the intended version rather than
+ * whatever createChat would capture; one transaction never leaves an
+ * orphaned, empty fork behind. better-sqlite3 transactions are synchronous,
+ * so this uses the sync query API (`.get()`/`.run()`).
+ */
+function insertForkedChat({
+  appId,
+  sourceChat,
+  messagesBefore,
+  initialCommitHash,
+  restoreOperationId,
+}: {
+  appId: number;
+  sourceChat: ChatRow;
+  messagesBefore: readonly MessageRow[];
+  initialCommitHash: string | null;
+  restoreOperationId: string | null;
+}): ChatRow {
+  // Keep `null` (rather than `[]`) when there is nothing to carry over so
+  // forked chats match the shape of freshly created ones.
+  const storedReferencedAppIds = readStoredReferencedAppIds(
+    sourceChat.referencedAppIds,
+  );
+  const forkReferencedAppIds =
+    storedReferencedAppIds.length > 0 ? storedReferencedAppIds : null;
+
+  // Compile-time guard so a new column added to the `messages` schema in
+  // db/schema.ts isn't silently dropped when copying messages into the
+  // forked chat. Every column must be classified below as either copied
+  // (in the `.map` further down) or intentionally excluded; adding a
+  // column to the schema without listing it here becomes a type error.
+  type CopiedMessageColumn =
+    | "role"
+    | "content"
+    | "approvalState"
+    | "sourceCommitHash"
+    | "commitHash"
+    | "requestId"
+    | "maxTokensUsed"
+    | "model"
+    | "inferenceSource"
+    | "aiMessagesJson"
+    | "isCompactionSummary"
+    | "createdAt";
+  // Deliberately not copied from the source message:
+  //  - `id`: autoIncrement primary key, generated per inserted row.
+  //  - `chatId`: set to the newly created chat below.
+  //  - `usingFreeAgentModeQuota`: reset to false (see note below).
+  //  - `userInputRequestId` / `chatTurnIntentId`: live delivery dedupe
+  //    keys, not message data.
+  type ExcludedMessageColumn =
+    | "id"
+    | "chatId"
+    | "usingFreeAgentModeQuota"
+    | "userInputRequestId"
+    | "chatTurnIntentId";
+  // If a column is neither copied nor excluded, this `Exclude` is no
+  // longer `never` and the assignment fails to compile, flagging the
+  // unclassified column.
+  const _assertAllMessageColumnsHandled: Exclude<
+    keyof MessageRow,
+    CopiedMessageColumn | ExcludedMessageColumn
+  > extends never
+    ? true
+    : never = true;
+  void _assertAllMessageColumnsHandled;
+
+  const messagesBeforeInInsertOrder = [...messagesBefore].sort(
+    (a, b) => a.id - b.id,
+  );
+  return db.transaction((tx) => {
+    const createdChat = tx
+      .insert(chats)
+      .values({
+        appId,
+        // Carry over the original chat's title so the fork is tied to the
+        // conversation it came from without storing an English-only suffix.
+        // An untitled original keeps the fork untitled, and the renderer's
+        // localized fallback title handles display.
+        title: sourceChat.title,
+        chatMode: sourceChat.chatMode,
+        modelSelection: sourceChat.modelSelection,
+        executionBackend: sourceChat.executionBackend,
+        // A fork starts a fresh CLI session with copied visible history,
+        // never resumes the original session against restored files.
+        claudeSessionState: null,
+        initialCommitHash,
+        // Carry over the sticky referenced apps. The fork copies the
+        // history containing the `@app:` mentions, so dropping these
+        // would leave the mention visible while the next agent turn
+        // silently lost read access to that app. We copy the whole set
+        // rather than re-deriving it from the copied messages: these ids
+        // exist precisely because message text is not a reliable source
+        // (compaction rewrites history), and the fork's chip row shows
+        // every carried-over app with a way to detach it.
+        referencedAppIds: forkReferencedAppIds,
+        restoreOperationId,
+      })
+      .returning()
+      .get();
+
+    // Copy all messages that came before the target message into the new
+    // chat, preserving display ordering via `createdAt` while inserting
+    // in original ID order. Compaction summaries are deliberately
+    // backdated for display but must keep their identity boundary after
+    // the user turn that triggered them. Copies keep `commitHash`: an
+    // isolated turn's checkpoint names its original turn, which is how a
+    // later restore in the fork finds where that turn landed.
+    if (messagesBeforeInInsertOrder.length > 0) {
+      tx.insert(messages)
+        .values(
+          // IMPORTANT: keep this field list in sync with the `messages`
+          // table schema in db/schema.ts. New columns are NOT copied
+          // automatically — add them here (or make a conscious decision to
+          // omit them, like `usingFreeAgentModeQuota` below) when the
+          // schema changes. The `_assertAllMessageColumnsHandled` guard
+          // above enforces this classification at compile time.
+          messagesBeforeInInsertOrder.map((m) => ({
+            chatId: createdChat.id,
+            role: m.role,
+            content: m.content,
+            approvalState: m.approvalState,
+            sourceCommitHash: m.sourceCommitHash,
+            commitHash: m.commitHash,
+            requestId: m.requestId,
+            maxTokensUsed: m.maxTokensUsed,
+            model: m.model,
+            inferenceSource: m.inferenceSource,
+            aiMessagesJson: m.aiMessagesJson,
+            // Don't carry over the free-agent quota flag. The copied
+            // messages represent already-completed turns; preserving the
+            // flag would make getFreeAgentQuotaStatus (which counts every
+            // row globally) double-count those past requests and could
+            // exhaust a non-Pro user's quota without any new model call.
+            usingFreeAgentModeQuota: false,
+            isCompactionSummary: m.isCompactionSummary,
+            createdAt: m.createdAt,
+          })),
+        )
+        .run();
+    }
+    return createdChat;
+  });
+}
+
+/** Messages a fork copies: those before `messageId`, in insertion order. */
+function messagesBeforeTarget(
+  chatMessages: readonly MessageRow[],
+  messageId: number,
+): MessageRow[] | null {
+  const targetIndex = chatMessages.findIndex((m) => m.id === messageId);
+  if (targetIndex === -1) return null;
+  return chatMessages
+    .slice(0, targetIndex)
+    .filter(
+      (message) => !(message.isCompactionSummary && message.id > messageId),
+    );
+}
+
+/**
+ * Finishes a restore-to-message whose code was restored but which stopped
+ * (Dyad restarted, or the chat step failed) before it reported its fork:
+ * finds the fork the restore created, by its operation id, or creates it
+ * now from the messages before the restored one, anchored at the commit
+ * the restore left on the branch. Returns the fork's id.
+ */
+async function finishRestoreFork({
+  appId,
+  fork,
+  completedHead,
+}: {
+  appId: number;
+  fork: RestoreForkRecovery;
+  completedHead: string;
+}): Promise<number> {
+  const { forkId, created } = await appOperationCoordinator.run(
+    {
+      appId,
+      operation: "finish-restore-to-message-fork",
+      resources: [
+        readAppResource("app-path"),
+        "chat-content",
+        "chat-membership",
+      ],
+    },
+    async () => {
+      const existing = await db.query.chats.findFirst({
+        columns: { id: true },
+        where: eq(chats.restoreOperationId, fork.operationId),
+      });
+      if (existing) return { forkId: existing.id, created: false };
+      const sourceChat = await db.query.chats.findFirst({
+        where: eq(chats.id, fork.chatId),
+      });
+      if (!sourceChat || sourceChat.appId !== appId) {
+        throw new DyadError(
+          "The chat this restore forked from no longer exists.",
+          DyadErrorKind.NotFound,
+        );
+      }
+      const chatMessages = await db.query.messages.findMany({
+        where: eq(messages.chatId, fork.chatId),
+        orderBy: (messages, { asc }) => [asc(messages.id)],
+      });
+      const messagesBefore = messagesBeforeTarget(chatMessages, fork.messageId);
+      if (!messagesBefore) {
+        throw new DyadError(
+          "The message this restore forked from no longer exists.",
+          DyadErrorKind.NotFound,
+        );
+      }
+      const created = insertForkedChat({
+        appId,
+        sourceChat,
+        messagesBefore,
+        initialCommitHash: completedHead,
+        restoreOperationId: fork.operationId,
+      });
+      logger.info(
+        `Created fork ${created.id} of chat ${fork.chatId} for interrupted restore ${fork.operationId}`,
+      );
+      queryInvalidationBus.publish([{ family: "chats" }]);
+      return { forkId: created.id, created: true };
+    },
+  );
+  if (created && fork.isolatedBranch) {
+    startRestoredForkWorkspace({
+      appId,
+      chatId: forkId,
+      branch: fork.isolatedBranch,
+      commit: completedHead,
+    });
+  }
+  return forkId;
+}
+
+/**
+ * Gives a fork of an isolated chat's restore its worktree at the restore's
+ * commit, in the background: the restore does not wait for the checkout.
+ * Must run outside the restore's claims (creating a worktree takes its own).
+ */
+function startRestoredForkWorkspace(input: {
+  appId: number;
+  chatId: number;
+  branch: string;
+  commit: string;
+}): void {
+  void chatWorkspaceService
+    .createWorkspaceForRestoredFork(input)
+    .catch((error) =>
+      logger.warn(
+        `Could not create the worktree of restored fork ${input.chatId}`,
+        error,
+      ),
+    );
+}
+
+/**
+ * The first line of the prompt each response answered (the user message
+ * just before it), for responses whose messages still exist.
+ */
+async function readTurnPrompts(
+  chatId: number,
+  turnIds: readonly number[],
+): Promise<string[]> {
+  const prompts: string[] = [];
+  for (const turnId of turnIds) {
+    const prompt = await db.query.messages.findFirst({
+      columns: { content: true },
+      where: and(
+        eq(messages.chatId, chatId),
+        eq(messages.role, "user"),
+        lt(messages.id, turnId),
+      ),
+      orderBy: desc(messages.id),
+    });
+    const line = prompt?.content
+      .replace(/<dyad-attachment\s+[^>]*><\/dyad-attachment>/g, "")
+      .trim()
+      .split("\n")[0]
+      .trim();
+    if (line) prompts.push(line.length > 80 ? `${line.slice(0, 79)}…` : line);
+  }
+  return prompts;
+}
+
+async function getRestoreToMessageEligibility({
+  appId,
+  chatId,
+  messageId,
+  targetBranchName,
+}: {
+  appId: number;
+  chatId: number;
+  messageId: number;
+  targetBranchName?: string;
+}): Promise<RestoreToMessageEligibility> {
+  const app = await db.query.apps.findFirst({ where: eq(apps.id, appId) });
+  if (!app) throw new DyadError("App not found", DyadErrorKind.NotFound);
+  const chat = await db.query.chats.findFirst({
+    columns: { appId: true },
+    where: eq(chats.id, chatId),
+  });
+  if (!chat) throw new DyadError("Chat not found", DyadErrorKind.NotFound);
+  if (chat.appId !== appId) {
+    throw new DyadError(
+      "Chat does not belong to this app",
+      DyadErrorKind.Validation,
+    );
+  }
+  const chatMessages = await db
+    .select({
+      id: messages.id,
+      role: messages.role,
+      content: messages.content,
+      chatTurnIntentId: messages.chatTurnIntentId,
+      commitHash: messages.commitHash,
+      sourceCommitHash: messages.sourceCommitHash,
+    })
+    .from(messages)
+    .where(eq(messages.chatId, chatId))
+    .orderBy(messages.id);
+  const targetIndex = chatMessages.findIndex((m) => m.id === messageId);
+  if (targetIndex === -1) {
+    throw new DyadError("Message not found", DyadErrorKind.NotFound);
+  }
+  if (isWorkspaceRepairPrompt(getTurnPrompt(chatMessages, targetIndex))) {
+    return { kind: "unavailable", reason: WORKSPACE_REPAIR_HISTORY_REASON };
+  }
+  const appPath = getDyadAppPath(app.path);
+  if (!fs.existsSync(appPath)) {
+    return { kind: "unavailable", reason: "The app's folder is missing." };
+  }
+  const resolution = await resolveRestoreToMessageTarget({
+    appPath,
+    chatId,
+    chatMessages,
+    targetIndex,
+    targetBranchName,
+  });
+  if (resolution.kind !== "isolated") return resolution;
+  const { plan } = resolution;
+  const dirty = await getGitUncommittedFilesWithStatus({ path: appPath });
+  if (dirty.length > 0) {
+    return { kind: "unavailable", reason: mainFolderDirtyReason(dirty) };
+  }
+  let database: "restored" | "code-only" | null = null;
+  if (app.neonProjectId && app.neonDevelopmentBranchId) {
+    // Restored exactly when `revertCodebaseToVersion` finds a snapshot for
+    // the version: a rebuilt version never existed on the branch.
+    const snapshot =
+      plan.target.kind === "version"
+        ? await db.query.versions.findFirst({
+            columns: { neonDbTimestamp: true },
+            where: and(
+              eq(versions.appId, appId),
+              eq(versions.commitHash, plan.target.commit),
+            ),
+          })
+        : undefined;
+    database = snapshot?.neonDbTimestamp ? "restored" : "code-only";
+  }
+  return {
+    kind: "isolated",
+    key: plan.key,
+    keptTurnCount: plan.keptTurnCount,
+    keptPrompts: await readTurnPrompts(plan.sourceChatId, plan.keptTurnIds),
+    droppedTurnCount: plan.droppedTurnCount,
+    laterCommitCount: plan.laterCommitCount,
+    laterOtherCommitCount: plan.laterOtherCommitCount,
+    rebuilt: plan.target.kind === "rebuilt",
+    database,
+  };
 }
 
 export function registerVersionHandlers() {
@@ -1062,6 +1564,11 @@ export function registerVersionHandlers() {
       };
     });
   });
+
+  createTypedHandler(
+    versionContracts.getRestoreToMessageEligibility,
+    (_, params) => getRestoreToMessageEligibility(params),
+  );
 
   createTypedHandler(versionContracts.setVersionFavorite, async (_, params) => {
     const { appId, versionId, isFavorite } = params;
@@ -1414,7 +1921,23 @@ export function registerVersionHandlers() {
       messageId,
       restoreCodebase = true,
       targetBranchName,
+      expectedIsolatedTarget,
+      operationId,
     } = params;
+    // Carries what a resumed restore needs to find or create its fork.
+    const forkRecovery = (
+      isolatedBranch: string | null,
+    ): RestoreForkRecovery | undefined =>
+      operationId
+        ? { operationId, chatId, messageId, isolatedBranch }
+        : undefined;
+    // An isolated restore's fork gets its worktree once the claims are
+    // released.
+    let forkWorkspace = null as {
+      chatId: number;
+      branch: string;
+      commit: string;
+    } | null;
 
     // Phase 1: validate the request and resolve the restore target under the
     // app lock WITHOUT cancelling any streams. Chat/message deletion endpoints
@@ -1485,14 +2008,25 @@ export function registerVersionHandlers() {
           );
         }
 
-        // A chat in an isolated workspace keeps its checkpoints on its own
-        // branch. Restoring one of them into the app's main folder would
-        // publish unmerged work and roll back other chats' merged changes.
-        if (restoreCodebase && getActiveWorkspaceForChat(chatId)) {
-          throw new DyadError(
-            ISOLATED_WORKSPACE_RESTORE_REASON,
-            DyadErrorKind.Precondition,
-          );
+        // A turn made in an isolated worktree has its checkpoints on the
+        // worktree's branch; its changes reached the app's branch in a
+        // squash. Restoring such a checkpoint into the app's folder would
+        // publish unmerged work, so the whole app is restored to just before
+        // the squash instead (see `resolveRestoreToMessageTarget`).
+        let isolated: IsolatedRestorePlan | null = null;
+        if (restoreCodebase) {
+          const resolution = await resolveRestoreToMessageTarget({
+            appPath,
+            chatId,
+            chatMessages: chat.messages,
+            targetIndex,
+            targetBranchName,
+          });
+          isolated = await assertIsolatedRestoreReady({
+            appPath,
+            resolution,
+            expected: expectedIsolatedTarget,
+          });
         }
 
         const messagesBefore = chat.messages
@@ -1513,7 +2047,7 @@ export function registerVersionHandlers() {
           initialCommitHash: chat.initialCommitHash,
         });
 
-        if (restoreCodebase) {
+        if (restoreCodebase && !isolated) {
           if (!targetCommitHash) {
             // No version could be determined, so we don't create a new chat.
             // Omit `newChatId` so the renderer stays on the current chat instead
@@ -1602,6 +2136,7 @@ export function registerVersionHandlers() {
           chat,
           messagesBefore,
           targetCommitHash,
+          isolated,
         };
       },
     );
@@ -1617,6 +2152,31 @@ export function registerVersionHandlers() {
         },
       });
     }
+    // Phase 1.5: a version rebuilt from part of a squash never existed on
+    // the branch, so it gets the same checks a worktree's work gets before
+    // it merges, still before anything is cancelled. Its commit stays
+    // reachable until the restore is over, and is released on every exit.
+    let rebuiltVersion: Awaited<
+      ReturnType<typeof createRebuiltVersion>
+    > | null = null;
+    if (prepared.isolated?.target.kind === "rebuilt") {
+      rebuiltVersion = await createRebuiltVersion({
+        appPath: prepared.appPath,
+        plan: prepared.isolated,
+        name: `chat-${chatId}-message-${messageId}-${operationId ?? Date.now()}`,
+      });
+      try {
+        await assertRebuiltVersionPasses({
+          appPath: prepared.appPath,
+          commit: rebuiltVersion.commit,
+          baselineCommit: prepared.isolated.parent,
+        });
+      } catch (error) {
+        await rebuiltVersion.release();
+        throw error;
+      }
+    }
+
     // Install the stream admission block that keeps new turns out while we
     // cancel and mutate. Only the codebase-restoring path mutates git/the
     // filesystem, so it needs an app-wide block to keep new turns in any chat
@@ -1624,9 +2184,15 @@ export function registerVersionHandlers() {
     // new chat via an atomic DB transaction; blocking every chat in the app
     // would be unnecessarily aggressive, so scope its block to the source
     // chat.
-    const releaseActorAdmissionBlock = restoreCodebase
-      ? await beginAppChatActorMutation(appId)
-      : undefined;
+    let releaseActorAdmissionBlock: (() => void) | undefined;
+    try {
+      releaseActorAdmissionBlock = restoreCodebase
+        ? await beginAppChatActorMutation(appId)
+        : undefined;
+    } catch (error) {
+      await rebuiltVersion?.release();
+      throw error;
+    }
     let releaseStreamAdmissionBlock: (() => void) | undefined;
     let releaseRecordingBlock: (() => void) | undefined;
     let supabaseRedeploy = null as SupabaseRedeployTarget | null;
@@ -1753,35 +2319,63 @@ export function registerVersionHandlers() {
             throw new DyadError("Message not found", DyadErrorKind.NotFound);
           }
 
+          // Resolve the isolated target again under the repository claim: an
+          // integration (or any commit) may have moved the branch while
+          // streams were cancelled, and the user confirmed the old impact.
+          let latestIsolated: IsolatedRestorePlan | null = null;
+          if (prepared.isolated) {
+            latestIsolated = await assertIsolatedRestoreReady({
+              appPath: latestAppPath,
+              resolution: await resolveRestoreToMessageTarget({
+                appPath: latestAppPath,
+                chatId,
+                chatMessages: latestChat.messages,
+                targetIndex: latestTargetIndex,
+                targetBranchName,
+              }),
+              expected: prepared.isolated.key,
+            });
+            if (!latestIsolated) throw staleIsolatedRestoreError();
+          }
+          const fork = forkRecovery(latestIsolated?.branch ?? null);
+          const reportProgress = (progress: RestoreRecovery) =>
+            onRestoreProgress?.(fork ? { ...progress, fork } : progress);
+
           const latestTargetTurnOutcome = await getRestoreTargetTurnOutcome({
             chatMessages: latestChat.messages,
             targetIndex: latestTargetIndex,
           });
+          // Cancelling a writer in a worktree says nothing about uncommitted
+          // files in the app's folder: they are the user's, so an isolated
+          // restore never commits them (it refuses instead).
           const preserveDirtyTree =
-            preservedByActiveCancellation ||
-            latestTargetTurnOutcome === "cancelled";
+            !latestIsolated &&
+            (preservedByActiveCancellation ||
+              latestTargetTurnOutcome === "cancelled");
           logger.info(
             `Restore-to-message dirty-tree preservation for app ${appId}: ${
-              preservedByActiveCancellation
-                ? "active-cancel"
-                : latestTargetTurnOutcome === "cancelled"
-                  ? "durable-cancelled-turn"
-                  : "none"
+              latestIsolated
+                ? "none (isolated restore)"
+                : preservedByActiveCancellation
+                  ? "active-cancel"
+                  : latestTargetTurnOutcome === "cancelled"
+                    ? "durable-cancelled-turn"
+                    : "none"
             }`,
           );
 
-          const latestMessagesBefore = latestChat.messages
-            .slice(0, latestTargetIndex)
-            .filter(
-              (message) =>
-                !(message.isCompactionSummary && message.id > messageId),
-            );
+          const latestMessagesBefore =
+            messagesBeforeTarget(latestChat.messages, messageId) ?? [];
 
-          const latestTargetCommitHash = resolveTargetCommitHash({
-            chatMessages: latestChat.messages,
-            targetIndex: latestTargetIndex,
-            initialCommitHash: latestChat.initialCommitHash,
-          });
+          const latestTargetCommitHash = latestIsolated
+            ? latestIsolated.target.kind === "version"
+              ? latestIsolated.target.commit
+              : (rebuiltVersion?.commit ?? null)
+            : resolveTargetCommitHash({
+                chatMessages: latestChat.messages,
+                targetIndex: latestTargetIndex,
+                initialCommitHash: latestChat.initialCommitHash,
+              });
 
           if (restoreCodebase && !latestTargetCommitHash) {
             return versionCommandResult({
@@ -1845,7 +2439,10 @@ export function registerVersionHandlers() {
               previousVersionId: latestTargetCommitHash,
               targetBranchName,
               preserveDirtyTree,
-              onRestoreProgress,
+              revertMessage: latestIsolated
+                ? isolatedRevertMessage(latestIsolated)
+                : undefined,
+              onRestoreProgress: reportProgress,
               onNeonBackupCleanupNeeded: (cleanup) => {
                 neonBackupCleanup = cleanup;
               },
@@ -1853,7 +2450,9 @@ export function registerVersionHandlers() {
                 supabaseRedeploy = target;
               },
             });
-            successMessage = result.successMessage;
+            successMessage = latestIsolated
+              ? `${result.successMessage}.${isolatedRestoreSummary(latestIsolated)}`
+              : result.successMessage;
             warningMessage = result.warningMessage;
             if (result.preservedInterruptedChanges) {
               successMessage = `${successMessage} ${INTERRUPTED_CHECKPOINT_NOTICE}`;
@@ -1867,30 +2466,21 @@ export function registerVersionHandlers() {
             restoreCompletion = result.restoreCompletion;
           }
 
-          // Carry over the original chat's title so the forked chat is tied to
-          // the conversation it came from without storing an English-only suffix
-          // in the database. If the original is untitled, keep the fork untitled
-          // and let the renderer's localized fallback title handle display.
-          const restoredTitle = latestChat.title;
-
-          // Keep `null` (rather than `[]`) when there is nothing to carry over so
-          // forked chats match the shape of freshly created ones.
-          const storedReferencedAppIds = readStoredReferencedAppIds(
-            latestChat.referencedAppIds,
-          );
-          const forkReferencedAppIds =
-            storedReferencedAppIds.length > 0 ? storedReferencedAppIds : null;
-
           // Anchor the forked chat to the version it actually starts from. When we
-          // restored the codebase, that's the target version. When we only forked
-          // the chat (codebase left untouched), the new chat starts from the
-          // live branch's current commit, so use that instead of the historical
-          // target. If the Version pane has a detached historical preview checked
-          // out, `targetBranchName` points at the branch the pane will restore on
-          // close; anchoring to that branch avoids leaving the fork attached to an
-          // abandoned preview commit.
+          // restored the codebase, that's the target version; for an isolated
+          // chat it is the commit actually on the branch (the revert, or the
+          // tip when the files already matched), which its worktree starts
+          // from. When we only forked the chat (codebase left untouched), the
+          // new chat starts from the live branch's current commit, so use that
+          // instead of the historical target. If the Version pane has a
+          // detached historical preview checked out, `targetBranchName` points
+          // at the branch the pane will restore on close; anchoring to that
+          // branch avoids leaving the fork attached to an abandoned preview
+          // commit.
           const forkInitialCommitHash = restoreCodebase
-            ? latestTargetCommitHash
+            ? latestIsolated && restoreCompletion
+              ? restoreCompletion.completedHead
+              : latestTargetCommitHash
             : await (async () => {
                 const currentBranch = await gitCurrentBranch({
                   path: latestAppPath,
@@ -1904,135 +2494,28 @@ export function registerVersionHandlers() {
                 () => latestChat.initialCommitHash ?? latestTargetCommitHash,
               );
 
-          // Compile-time guard so a new column added to the `messages` schema in
-          // db/schema.ts isn't silently dropped when copying messages into the
-          // forked chat. Every column must be classified below as either copied
-          // (in the `.map` further down) or intentionally excluded; adding a
-          // column to the schema without listing it here becomes a type error.
-          type CopiedMessageColumn =
-            | "role"
-            | "content"
-            | "approvalState"
-            | "sourceCommitHash"
-            | "commitHash"
-            | "requestId"
-            | "maxTokensUsed"
-            | "model"
-            | "inferenceSource"
-            | "aiMessagesJson"
-            | "isCompactionSummary"
-            | "createdAt";
-          // Deliberately not copied from the source message:
-          //  - `id`: autoIncrement primary key, generated per inserted row.
-          //  - `chatId`: set to the newly created chat below.
-          //  - `usingFreeAgentModeQuota`: reset to false (see note below).
-          //  - `userInputRequestId` / `chatTurnIntentId`: live delivery dedupe
-          //    keys, not message data.
-          type ExcludedMessageColumn =
-            | "id"
-            | "chatId"
-            | "usingFreeAgentModeQuota"
-            | "userInputRequestId"
-            | "chatTurnIntentId";
-          // If a column is neither copied nor excluded, this `Exclude` is no
-          // longer `never` and the assignment fails to compile, flagging the
-          // unclassified column.
-          const _assertAllMessageColumnsHandled: Exclude<
-            keyof typeof messages.$inferSelect,
-            CopiedMessageColumn | ExcludedMessageColumn
-          > extends never
-            ? true
-            : never = true;
-          void _assertAllMessageColumnsHandled;
-
-          const messagesBeforeInInsertOrder = [...latestMessagesBefore].sort(
-            (a, b) => a.id - b.id,
-          );
-
-          // Create the new chat pointing at that version and copy over the earlier
-          // messages atomically. We insert directly (instead of using the
-          // createChat handler) so `initialCommitHash` is the intended version
-          // rather than whatever the createChat handler would capture. Wrapping
-          // both inserts in a transaction ensures we never leave behind an
-          // orphaned, empty forked chat if the messages insert fails after
-          // the chat insert. better-sqlite3 transactions are synchronous, so the
-          // callback uses the sync query API (`.get()`/`.run()`) rather than
-          // `await`.
           if (!restoreCodebase) {
-            onRestoreProgress?.({
+            reportProgress({
               repositoryOutcome: "unchanged",
               nextStep: "chat-mutation",
             });
           }
-          const newChat = db.transaction((tx) => {
-            const createdChat = tx
-              .insert(chats)
-              .values({
-                appId,
-                title: restoredTitle,
-                chatMode: latestChat.chatMode,
-                modelSelection: latestChat.modelSelection,
-                executionBackend: latestChat.executionBackend,
-                // A fork starts a fresh CLI session with copied visible history,
-                // never resumes the original session against restored files.
-                claudeSessionState: null,
-                initialCommitHash: forkInitialCommitHash,
-                // Carry over the sticky referenced apps. The fork copies the
-                // history containing the `@app:` mentions, so dropping these
-                // would leave the mention visible while the next agent turn
-                // silently lost read access to that app. We copy the whole set
-                // rather than re-deriving it from the copied messages: these ids
-                // exist precisely because message text is not a reliable source
-                // (compaction rewrites history), and the fork's chip row shows
-                // every carried-over app with a way to detach it.
-                referencedAppIds: forkReferencedAppIds,
-              })
-              .returning()
-              .get();
-
-            // Copy all messages that came before the target message into the new
-            // chat, preserving display ordering via `createdAt` while inserting
-            // in original ID order. Compaction summaries are deliberately
-            // backdated for display but must keep their identity boundary after
-            // the user turn that triggered them.
-            if (messagesBeforeInInsertOrder.length > 0) {
-              tx.insert(messages)
-                .values(
-                  // IMPORTANT: keep this field list in sync with the `messages`
-                  // table schema in db/schema.ts. New columns are NOT copied
-                  // automatically — add them here (or make a conscious decision to
-                  // omit them, like `usingFreeAgentModeQuota` below) when the
-                  // schema changes. The `_assertAllMessageColumnsHandled` guard
-                  // above enforces this classification at compile time.
-                  messagesBeforeInInsertOrder.map((m) => ({
-                    chatId: createdChat.id,
-                    role: m.role,
-                    content: m.content,
-                    approvalState: m.approvalState,
-                    sourceCommitHash: m.sourceCommitHash,
-                    commitHash: m.commitHash,
-                    requestId: m.requestId,
-                    maxTokensUsed: m.maxTokensUsed,
-                    model: m.model,
-                    inferenceSource: m.inferenceSource,
-                    aiMessagesJson: m.aiMessagesJson,
-                    // Don't carry over the free-agent quota flag. The copied
-                    // messages represent already-completed turns; preserving the
-                    // flag would make getFreeAgentQuotaStatus (which counts every
-                    // row globally) double-count those past requests and could
-                    // exhaust a non-Pro user's quota without any new model call.
-                    usingFreeAgentModeQuota: false,
-                    isCompactionSummary: m.isCompactionSummary,
-                    createdAt: m.createdAt,
-                  })),
-                )
-                .run();
-            }
-
-            return createdChat;
+          const newChat = insertForkedChat({
+            appId,
+            sourceChat: latestChat,
+            messagesBefore: latestMessagesBefore,
+            initialCommitHash: forkInitialCommitHash,
+            restoreOperationId: operationId ?? null,
           });
+          if (latestIsolated && restoreCompletion) {
+            forkWorkspace = {
+              chatId: newChat.id,
+              branch: latestIsolated.branch,
+              commit: restoreCompletion.completedHead,
+            };
+          }
 
-          onRestoreProgress?.(
+          reportProgress(
             restoreCompletion
               ? { ...restoreCompletion, nextStep: "completed" }
               : {
@@ -2062,7 +2545,10 @@ export function registerVersionHandlers() {
       releaseActorAdmissionBlock?.();
       releaseRecordingBlock?.();
       scheduleNeonBackupCleanup(appId, neonBackupCleanup);
+      // The revert commit (if any) now holds the rebuilt files.
+      await rebuiltVersion?.release();
     }
+    if (forkWorkspace) startRestoredForkWorkspace({ appId, ...forkWorkspace });
     // After the admission blocks are released: new turns need not wait for
     // the upload. A failure after the tree was restored still redeploys.
     if (restoreFailure) {

@@ -59,11 +59,14 @@ it("disables repair history actions while allowing a chat-only fork and ordinary
     fireEvent.click(repairDialog.getByRole("button", { name: "Cancel" }));
     fireEvent.click(await enabledButton("Restore to this point"));
     const normalDialog = within(await screen.findByRole("alertdialog"));
-    expect(
-      normalDialog
-        .getByTestId("confirm-restore-to-message-button")
-        .hasAttribute("disabled"),
-    ).toBe(false);
+    // Enabled once the main process says how the code would be restored.
+    await waitFor(() =>
+      expect(
+        normalDialog
+          .getByTestId("confirm-restore-to-message-button")
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
   } finally {
     cleanup();
     await harness.dispose();

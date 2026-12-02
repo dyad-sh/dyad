@@ -897,17 +897,11 @@ export const MessagesList = forwardRef<HTMLDivElement, MessagesListProps>(
               executionBackend={selectedChat?.executionBackend}
               isLastMessage={isLastMessage}
               isCancelledPrompt={cancelledPromptIndices.has(index)}
-              isIsolatedWorkspace={isIsolatedWorkspace}
             />
           </div>
         );
       },
-      [
-        messages.length,
-        cancelledPromptIndices,
-        selectedChat?.executionBackend,
-        isIsolatedWorkspace,
-      ],
+      [messages.length, cancelledPromptIndices, selectedChat?.executionBackend],
     );
 
     // Create context object for Footer component with stable references
@@ -1003,7 +997,6 @@ export const MessagesList = forwardRef<HTMLDivElement, MessagesListProps>(
                     executionBackend={selectedChat?.executionBackend}
                     isLastMessage={isLastMessage}
                     isCancelledPrompt={cancelledPromptIndices.has(index)}
-                    isIsolatedWorkspace={isIsolatedWorkspace}
                   />
                 </div>
               );

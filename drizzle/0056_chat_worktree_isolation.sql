@@ -20,4 +20,6 @@ CREATE TABLE `chat_workspaces` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `chat_workspaces_chat_unique` ON `chat_workspaces` (`chat_id`);--> statement-breakpoint
-CREATE INDEX `chat_workspaces_app_idx` ON `chat_workspaces` (`app_id`);
+CREATE INDEX `chat_workspaces_app_idx` ON `chat_workspaces` (`app_id`);--> statement-breakpoint
+ALTER TABLE `chats` ADD `restore_operation_id` text;--> statement-breakpoint
+CREATE UNIQUE INDEX `chats_restore_operation_id_unique` ON `chats` (`restore_operation_id`);

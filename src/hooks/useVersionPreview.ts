@@ -60,6 +60,9 @@ function toIntent(
         chatId: event.chatId,
         messageId: event.messageId,
         restoreCodebase: event.restoreCodebase,
+        ...(event.expectedIsolatedTarget
+          ? { expectedIsolatedTarget: event.expectedIsolatedTarget }
+          : {}),
         operationId: id,
       };
     case "OPEN":

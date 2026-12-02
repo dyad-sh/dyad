@@ -383,6 +383,8 @@ export type {
   CheckoutVersionResponse,
   RestoreToMessageParams,
   RestoreToMessageResponse,
+  RestoreToMessageEligibility,
+  IsolatedRestoreTargetKeyDto,
   VersionCommandResult,
 } from "./version";
 

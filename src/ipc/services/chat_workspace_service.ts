@@ -108,6 +108,31 @@ function markWorkspaceUnavailable(workspace: ChatWorkspaceRow, detail: string) {
   publishWorkspaceChanged(workspace.appId);
 }
 
+/**
+ * Whether a restored fork's worktree can start at `start.commit`: only on
+ * the branch it was restored on, while that commit is still in the branch's
+ * history (not rewritten away).
+ */
+async function canStartAt({
+  start,
+  targetBranch,
+  repositoryPath,
+  tip,
+}: {
+  start: { branch: string; commit: string };
+  targetBranch: string;
+  repositoryPath: string;
+  tip: string;
+}): Promise<boolean> {
+  if (start.branch !== targetBranch) return false;
+  if (start.commit === tip) return true;
+  return isAncestorCommit({
+    path: repositoryPath,
+    ancestor: start.commit,
+    descendant: tip,
+  }).catch(() => false);
+}
+
 function getTurnWorkspaceRow(chatId: number) {
   const workspace = getWorkspaceForChat(chatId);
   if (workspace?.status === "unavailable") {
@@ -867,6 +892,65 @@ class ChatWorkspaceService {
   }
 
   /**
+   * Gives a fork made by restoring an isolated chat's code its worktree right
+   * away, at the restore's commit, so the fork (and its preview) shows the
+   * restored version even if the branch moves on before it is used. From its
+   * first turn on it synchronizes with the branch like any worktree. Reserved
+   * like a writable turn, so it never races the chat's own first turn. Best
+   * effort: when it can't be made now (isolation is off, the app moved to
+   * another branch, a turn got there first, or Git failed), the fork gets a
+   * worktree on its first writable turn like any chat. Call it outside any
+   * app claim: creating a worktree takes its own.
+   */
+  async createWorkspaceForRestoredFork({
+    appId,
+    chatId,
+    branch,
+    commit,
+  }: {
+    appId: number;
+    chatId: number;
+    branch: string;
+    commit: string;
+  }): Promise<ChatWorkspaceRow | null> {
+    await this.waitForRecovery();
+    if (!isWorktreeIsolationEnabled() || getWorkspaceForChat(chatId)) {
+      return null;
+    }
+    const decision = chatWorkspaceRegistry.reserveWritableTurn({
+      appId,
+      chatId,
+      existingWorkspaceId: null,
+      isolationEnabled: true,
+    });
+    if (decision.kind !== "new-workspace") {
+      if (decision.kind !== "wait") {
+        chatWorkspaceRegistry.release(decision.reservation);
+      }
+      return null;
+    }
+    try {
+      const created = await this.createWorkspace({
+        appId,
+        chatId,
+        start: { branch, commit },
+      });
+      if (created) {
+        chatWorkspaceRegistry.bindWorkspace(decision.reservation, created.id);
+      }
+      return created;
+    } catch (error) {
+      logger.warn(
+        `Could not create the worktree of restored fork ${chatId}; it gets one on its first writable turn`,
+        error,
+      );
+      return null;
+    } finally {
+      chatWorkspaceRegistry.release(decision.reservation);
+    }
+  }
+
+  /**
    * Creates the workspace a `new-workspace` reservation stands for, waiting
    * (and explaining why) while the app is not on a branch. There is no limit
    * on how many workspaces an app has; the user deletes them per chat.
@@ -903,13 +987,18 @@ class ChatWorkspaceService {
    * Creates a workspace from the branch the app's folder is on, or returns
    * null while it is on none. Both are read under the operation's claims, so
    * a branch switch or a move cannot land between reading and creating.
+   * `start` (a restored fork) starts it at that commit instead of the tip,
+   * and returns null unless the app is on that branch and the commit is
+   * still in its history.
    */
   private async createWorkspace({
     appId,
     chatId,
+    start,
   }: {
     appId: number;
     chatId: number;
+    start?: { branch: string; commit: string };
   }): Promise<ChatWorkspaceRow | null> {
     return runWorkspaceScopedOperation(
       {
@@ -942,10 +1031,22 @@ class ChatWorkspaceService {
             DyadErrorKind.Precondition,
           );
         }
-        const baseCommit = await getCurrentCommitHash({
+        const tip = await getCurrentCommitHash({
           path: originalAppPath,
           ref: `refs/heads/${targetBranch}`,
         });
+        if (
+          start &&
+          !(await canStartAt({
+            start,
+            targetBranch,
+            repositoryPath: originalAppPath,
+            tip,
+          }))
+        ) {
+          return null;
+        }
+        const baseCommit = start?.commit ?? tip;
         const branch = await uniqueBranchName(originalAppPath, chatId);
         const worktreeRoot = buildWorkspaceRootPath(appId, chatId);
         await writeMarker(worktreeRoot, {

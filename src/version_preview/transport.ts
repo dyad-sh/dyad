@@ -131,6 +131,15 @@ export const VersionPreviewInvocationRefSchema = z
   })
   .strict();
 
+const isolatedRestoreTargetKeySchema = z
+  .object({
+    branch: SafeGitRefSchema,
+    tip: z.string().regex(/^[a-f0-9]{40,64}$/i),
+    squash: z.string().regex(/^[a-f0-9]{40,64}$/i),
+    target: z.string().regex(/^[a-f0-9]{40,64}$/i),
+  })
+  .strict();
+
 const currentChatMessageIdSchema = z
   .object({
     chatId: z.number().int().positive(),
@@ -181,6 +190,7 @@ export const VersionPreviewIntentEventSchema = z.discriminatedUnion("type", [
       chatId: z.number().int().positive(),
       messageId: z.number().int().positive(),
       restoreCodebase: z.boolean(),
+      expectedIsolatedTarget: isolatedRestoreTargetKeySchema.optional(),
       operationId: z.string().min(1),
     })
     .strict(),
@@ -220,6 +230,11 @@ export type VersionPreviewProducerEvent =
       branch: string | null;
       headOid: string | null;
       isClean: boolean;
+      /**
+       * An interrupted restore-to-message whose code was restored has its
+       * forked chat now (found or created while reconciling).
+       */
+      restoreForkCompleted?: boolean;
     }
   | {
       type: "ORIGIN_RESOLVED";
@@ -560,6 +575,9 @@ export function toPreviewDomainEvent(
         chatId: event.chatId,
         messageId: event.messageId,
         restoreCodebase: event.restoreCodebase,
+        ...(event.expectedIsolatedTarget
+          ? { expectedIsolatedTarget: event.expectedIsolatedTarget }
+          : {}),
       };
     case "ORIGIN_RESOLVED":
       return { type: event.type, branch: event.branch };

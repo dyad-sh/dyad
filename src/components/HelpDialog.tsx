@@ -43,6 +43,7 @@ import { IssueForm } from "./IssueForm";
 import { ScreenshotField } from "./ScreenshotField";
 import { ReportDisclosures } from "./ReportDisclosures";
 import { ScreenshotCaptureBar } from "./ScreenshotCaptureBar";
+import { applySessionBundleChoices } from "@/lib/sessionBundleChoices";
 
 const UPLOAD_URL_ENDPOINT = "https://upload-logs.dyad.sh/generate-upload-url";
 
@@ -140,6 +141,7 @@ interface OutgoingReport {
   includeSystemInfo: boolean;
   includeSession: boolean;
   includeCrashDumps: boolean;
+  includeOtherPrograms: boolean;
   chatId: number | null;
   bundle: SessionDebugBundle | null;
   /** Names this report's own capture, so another report's cannot be pasted. */
@@ -238,6 +240,7 @@ export function HelpDialog() {
   const [includeSystemInfo, setIncludeSystemInfo] = useState(true);
   const [includeSession, setIncludeSession] = useState(true);
   const [includeCrashDumps, setIncludeCrashDumps] = useState(true);
+  const [includeOtherPrograms, setIncludeOtherPrograms] = useState(true);
 
   // Shown in the disclosures, and sent as-is: the reporter agrees to what
   // they can see, so the body never carries anything else. A submit that
@@ -367,6 +370,7 @@ export function HelpDialog() {
     setIncludeSystemInfo(true);
     setIncludeSession(true);
     setIncludeCrashDumps(true);
+    setIncludeOtherPrograms(true);
     setSessionChatId(null);
     setFormDebugInfo(null);
     setFormDebugInfoFailed(false);
@@ -563,7 +567,7 @@ export function HelpDialog() {
   const uploadSession = async (
     chatId: number,
     loaded: SessionDebugBundle | null,
-    includeCrashDumps: boolean,
+    choices: { includeCrashDumps: boolean; includeOtherPrograms: boolean },
     token: number,
   ): Promise<UploadedSession | null> => {
     const alreadyUploaded = uploadedSession.current;
@@ -571,14 +575,13 @@ export function HelpDialog() {
 
     const read = loaded ?? (await readSession(chatId));
     if (captureToken.current !== token) return null;
-    // Unticked, the dumps never leave the machine: the bundle is sent
-    // without them rather than with them emptied.
-    const { crashDumps, ...rest } = read;
-    const bundle: SessionDebugBundle = includeCrashDumps ? read : rest;
+    // Unticked parts never leave the machine.
+    const bundle = applySessionBundleChoices(read, choices);
     // Absent when main could not read the dumps, which is not the same as
     // there being none.
-    const crashDumpCount =
-      includeCrashDumps && crashDumps ? crashDumps.dumps.length : null;
+    const crashDumpCount = bundle.crashDumps
+      ? bundle.crashDumps.dumps.length
+      : null;
 
     const response = await fetch(UPLOAD_URL_ENDPOINT, {
       method: "POST",
@@ -910,6 +913,7 @@ export function HelpDialog() {
       includeSystemInfo,
       includeSession: includeSession && sessionChatId != null,
       includeCrashDumps,
+      includeOtherPrograms,
       chatId: sessionChatId ?? null,
       bundle: debugBundle,
       captureId,
@@ -940,7 +944,10 @@ export function HelpDialog() {
         session = await uploadSession(
           report.chatId,
           report.bundle,
-          report.includeCrashDumps,
+          {
+            includeCrashDumps: report.includeCrashDumps,
+            includeOtherPrograms: report.includeOtherPrograms,
+          },
           token,
         );
       } catch (error) {
@@ -1254,6 +1261,8 @@ export function HelpDialog() {
               onSessionExpand={loadSessionBundle}
               includeCrashDumps={includeCrashDumps}
               onIncludeCrashDumpsChange={setIncludeCrashDumps}
+              includeOtherPrograms={includeOtherPrograms}
+              onIncludeOtherProgramsChange={setIncludeOtherPrograms}
               sessionUploaded={sessionUploaded}
               locked={isFiling}
               sessionUnavailableReason={

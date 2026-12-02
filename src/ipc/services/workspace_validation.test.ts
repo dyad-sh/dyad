@@ -60,6 +60,9 @@ describe("workspace validation isolation", () => {
     workspace = path.join(root, "chat");
     await fs.mkdir(repo);
     git(repo, "init", "-b", "main");
+    // As Dyad sets for apps: Git for Windows defaults to CRLF checkouts,
+    // which the content assertions below would not expect.
+    git(repo, "config", "core.autocrlf", "false");
   });
 
   afterEach(async () => {

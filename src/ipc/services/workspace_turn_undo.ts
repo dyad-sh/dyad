@@ -22,6 +22,7 @@ import {
 } from "@/ipc/utils/turn_outcome";
 import { workspaceRuntimeId } from "../../../shared/workspace_runtime_id";
 import { readAppResource } from "./app_operation_coordinator";
+import { readCommitOrigin } from "./isolated_restore_target";
 import { publishChatInvalidations } from "./chat_actor_platform";
 import { chatWorkspaceRegistry } from "./chat_workspace_registry";
 import { chatWorkspaceService } from "./chat_workspace_service";
@@ -38,6 +39,10 @@ import {
   workspaceIntegrationQueue,
 } from "./workspace_integration_queue";
 import { runWorkspaceScopedOperation } from "./workspace_coordination";
+
+function turnKey(chatId: number, turnId: number): string {
+  return `${chatId}:${turnId}`;
+}
 
 /** Checks every turn the action would revert against the same target tip. */
 export async function getWorkspaceTurnsToUndo(
@@ -60,6 +65,23 @@ export async function getWorkspaceTurnsToUndo(
     path: workspace.path,
     ref: `refs/heads/${workspace.targetBranch}`,
   });
+  // The turn each response was written in, which is what its landing squash
+  // names: a fork's copied responses have new ids, but their checkpoint
+  // (copied as `commitHash`) still names the original chat and turn. One
+  // with no trailers was written here, or in the app's folder.
+  const checkpoints = new Map<string, string>();
+  const chatIds = new Set<number>();
+  for (const turn of turns) {
+    const origin = await readCommitOrigin(workspace.path, turn.commitHash!);
+    const chatId = origin?.chatId ?? workspace.chatId;
+    const turnId =
+      origin?.turnMessageIds[0] ??
+      (chatId === workspace.chatId ? turn.id : null);
+    if (turnId === null) continue;
+    checkpoints.set(turnKey(chatId, turnId), turn.commitHash!);
+    chatIds.add(chatId);
+  }
+  if (checkpoints.size === 0) return { turns, blockedReason: null };
   // A squash that includes a turn can only land after its starting commit.
   // Older messages may lack that checkpoint, in which case search all history.
   const beforeTurns = turns.at(-1)?.sourceCommitHash;
@@ -69,7 +91,8 @@ export async function getWorkspaceTurnsToUndo(
       "-z",
       "--format=%H%x00%B",
       "--fixed-strings",
-      `--grep=Dyad-Chat: ${workspace.chatId}`,
+      // Any of them: `--grep` options are alternatives.
+      ...[...chatIds].map((chatId) => `--grep=Dyad-Chat: ${chatId}`),
       targetTip,
       ...(beforeTurns ? [`^${beforeTurns}`] : []),
       "--",
@@ -83,14 +106,14 @@ export async function getWorkspaceTurnsToUndo(
     );
   }
 
-  const checkpoints = new Map(turns.map((turn) => [turn.id, turn.commitHash]));
   const entries = log.stdout.split("\0");
   for (let i = 0; i + 1 < entries.length; i += 2) {
     const oid = entries[i];
     const origin = parseDyadCommitTrailers(entries[i + 1]);
-    if (origin.chatId !== workspace.chatId || !origin.workspaceBranch) continue;
+    if (origin.chatId === null || !origin.workspaceBranch) continue;
     for (const id of origin.turnMessageIds) {
-      const checkpoint = checkpoints.get(id);
+      const key = turnKey(origin.chatId, id);
+      const checkpoint = checkpoints.get(key);
       if (!checkpoint || checkpoint === oid) continue;
       if (oid !== targetTip) {
         return {
@@ -100,7 +123,7 @@ export async function getWorkspaceTurnsToUndo(
       }
       // The tip itself includes this turn, even if an older copy of the
       // squash is also reachable (for example after a cherry-pick).
-      checkpoints.delete(id);
+      checkpoints.delete(key);
     }
   }
   return { turns, blockedReason: null };

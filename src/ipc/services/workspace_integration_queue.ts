@@ -441,7 +441,7 @@ export class WorkspaceIntegrationQueue {
    */
   private readonly passedTrees = new Map<
     number,
-    { tree: string; targetCommit: string }
+    { tree: string; targetCommit: string; checks: WorkspaceValidationCheck[] }
   >();
   /**
    * The squash made for an attempt, reused while the target and the files
@@ -737,7 +737,7 @@ export class WorkspaceIntegrationQueue {
         .map((file) => toAppRelativePath(workspace, file));
       return {
         outcome: "unresolved",
-        detail: `These conflicts have no conflict markers (a file one side deleted, or a binary file): ${shown.join(", ")}${untouched.length > 5 ? ` and ${untouched.length - 5} more` : ""}. Reply in this chat to change or delete each one, or to keep one as it is by staging it with \`git add\`.`,
+        detail: `These conflicts have no conflict markers (a file one side deleted, a binary file, or a submodule): ${shown.join(", ")}${untouched.length > 5 ? ` and ${untouched.length - 5} more` : ""}. Reply in this chat to change or delete each one, or to keep one as it is by staging it with \`git add\`.`,
         filesNeedingAttention: untouched,
       };
     }
@@ -1116,14 +1116,15 @@ export class WorkspaceIntegrationQueue {
     // uncommitted meanwhile.
     const head = await getCurrentCommitHash({ path: appPath });
     const tree = await getCommitTree({ path: appPath, ref: head });
+    // Queuing this attempt cleared the stored results; a remembered verdict
+    // is still its checks'.
     const passed = this.passedTrees.get(workspace.id);
     if (passed?.tree === tree && passed.targetCommit === targetCommit) {
+      updateWorkspace(workspace.id, { validationJson: passed.checks });
       return { event: { type: "VALIDATION_PASSED" } };
     }
     const failed = this.failedTrees.get(workspace.id);
     if (failed?.tree === tree && failed.targetCommit === targetCommit) {
-      // Queuing this attempt cleared the stored results; the verdict is
-      // still these checks'.
       updateWorkspace(workspace.id, { validationJson: failed.checks });
       return {
         event: {
@@ -1151,7 +1152,11 @@ export class WorkspaceIntegrationQueue {
     updateWorkspace(workspace.id, { validationJson: result.checks });
     if (signal.aborted) return null;
     if (result.passed) {
-      this.passedTrees.set(workspace.id, { tree, targetCommit });
+      this.passedTrees.set(workspace.id, {
+        tree,
+        targetCommit,
+        checks: result.checks,
+      });
       this.failedTrees.delete(workspace.id);
     } else if (
       !result.transientFailure &&

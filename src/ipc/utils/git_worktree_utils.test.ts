@@ -303,6 +303,69 @@ describe("git worktree helpers", () => {
     expect(await listUntouchedConflictsWithoutMarkers(repo)).toEqual([]);
   });
 
+  it("lists submodule conflicts until they are staged or deleted", async () => {
+    // A submodule's commits live in its own repository, never in this one.
+    const [base, chat, target] = ["1", "2", "3"].map((digit) =>
+      digit.repeat(40),
+    );
+    execFileSync("git", ["update-index", "--index-info"], {
+      cwd: repo,
+      input: [
+        // Both sides moved it, and the target deleted one the chat moved.
+        `160000 ${base} 1\tvendor/both`,
+        `160000 ${chat} 2\tvendor/both`,
+        `160000 ${target} 3\tvendor/both`,
+        `160000 ${base} 1\tvendor/kept`,
+        `160000 ${chat} 2\tvendor/kept`,
+        "",
+      ].join("\n"),
+    });
+    // Git leaves each submodule's folder in place.
+    await fs.promises.mkdir(path.join(repo, "vendor/both"), {
+      recursive: true,
+    });
+    await fs.promises.mkdir(path.join(repo, "vendor/kept"));
+    expect((await listUntouchedConflictsWithoutMarkers(repo)).sort()).toEqual([
+      "vendor/both",
+      "vendor/kept",
+    ]);
+    await git(repo, [
+      "update-index",
+      "--cacheinfo",
+      `160000,${chat},vendor/both`,
+    ]);
+    await fs.promises.rm(path.join(repo, "vendor/kept"), { recursive: true });
+    expect(await listUntouchedConflictsWithoutMarkers(repo)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "lists a link conflict until the link changes",
+    async () => {
+      const linkBlob = async (name: string, target: string) => {
+        const file = path.join(root, `link-${name}`);
+        await fs.promises.writeFile(file, target);
+        return git(repo, ["hash-object", "-w", "--no-filters", file]);
+      };
+      // The target deleted a link the chat pointed elsewhere.
+      execFileSync("git", ["update-index", "--index-info"], {
+        cwd: repo,
+        input: [
+          `120000 ${await linkBlob("base", "a.txt")} 1\tsrc/current`,
+          `120000 ${await linkBlob("chat", "b.txt")} 2\tsrc/current`,
+          "",
+        ].join("\n"),
+      });
+      const link = path.join(repo, "src/current");
+      await fs.promises.symlink("b.txt", link);
+      expect(await listUntouchedConflictsWithoutMarkers(repo)).toEqual([
+        "src/current",
+      ]);
+      await fs.promises.rm(link);
+      await fs.promises.symlink("c.txt", link);
+      expect(await listUntouchedConflictsWithoutMarkers(repo)).toEqual([]);
+    },
+  );
+
   it("leaves a conflicted merge in progress that linked-worktree checks can see", async () => {
     await createWorkspace();
     await commitFile(worktree, "src/App.tsx", "line 1\nOURS\nline 3\n", "ours");
@@ -976,6 +1039,53 @@ describe("git worktree helpers", () => {
     expect(await git(repo, ["show", "stash@{0}:package-lock.json"])).toBe(
       "user edit",
     );
+  });
+
+  it("never resets a file whose mode change or conflict would be lost", async () => {
+    await commitFile(repo, "package-lock.json", "v1\n", "lockfile");
+    await fs.promises.writeFile(path.join(repo, "yarn.lock"), "y\n");
+    const next = await commitFile(repo, "package-lock.json", "v2\n", "bump");
+    await git(repo, ["reset", "--hard", "HEAD~1"]);
+    // Both already have the content `next` brings; HEAD has no yarn.lock.
+    await fs.promises.writeFile(path.join(repo, "package-lock.json"), "v2\n");
+    await fs.promises.writeFile(path.join(repo, "yarn.lock"), "y\n");
+    const losesNothing = (file: string) =>
+      resetFileLosesNothing({ checkoutPath: repo, file, ref: next });
+    expect(await losesNothing("package-lock.json")).toBe(true);
+    expect(await losesNothing("yarn.lock")).toBe(true);
+
+    // A staged mode change keeps HEAD's blob, and the reset would drop it.
+    const headBlob = await git(repo, ["rev-parse", "HEAD:package-lock.json"]);
+    await git(repo, [
+      "update-index",
+      "--cacheinfo",
+      `100755,${headBlob},package-lock.json`,
+    ]);
+    expect(await losesNothing("package-lock.json")).toBe(false);
+    await git(repo, ["reset", "-q", "--", "package-lock.json"]);
+    expect(await losesNothing("package-lock.json")).toBe(true);
+    if (process.platform !== "win32") {
+      // So would one made in the working tree only (core.fileMode is on).
+      await fs.promises.chmod(path.join(repo, "package-lock.json"), 0o755);
+      expect(await losesNothing("package-lock.json")).toBe(false);
+    }
+
+    // A conflict over a file HEAD lacks has no stage 0 and no HEAD entry,
+    // yet the reset would end it.
+    const oursFile = path.join(root, "yarn-ours");
+    await fs.promises.writeFile(oursFile, "ours\n");
+    const ours = await git(repo, [
+      "hash-object",
+      "-w",
+      "--no-filters",
+      oursFile,
+    ]);
+    const theirs = await git(repo, ["rev-parse", `${next}:yarn.lock`]);
+    execFileSync("git", ["update-index", "--index-info"], {
+      cwd: repo,
+      input: `100644 ${ours} 2\tyarn.lock\n100644 ${theirs} 3\tyarn.lock\n`,
+    });
+    expect(await losesNothing("yarn.lock")).toBe(false);
   });
   it("splits changed and deleted files relative to an app folder", async () => {
     const base = await commitFile(repo, "web/src/old.ts", "old\n", "web app");

@@ -939,6 +939,9 @@ export async function findFilesWithConflictMarkers(
   return withMarkers;
 }
 
+/** The index mode of a submodule's commit (a gitlink). */
+const GITLINK_MODE = "160000";
+
 /**
  * Unmerged files that are still exactly what Git left in the working tree
  * for a conflict it could not mark up: the surviving side of a modify/delete
@@ -947,8 +950,10 @@ export async function findFilesWithConflictMarkers(
  * file the target deleted, say), so they need an explicit resolution: an
  * edit, a deletion, or staging them (`git add`) to keep them as they are.
  * Text conflicts are left to the marker check, since Git marks them up and
- * keeping one side's text exactly is a real resolution. Paths are relative
- * to the repository root, as Git reports them.
+ * keeping one side's text exactly is a real resolution. A submodule
+ * (gitlink) conflict has no file to compare, so it stays listed until it is
+ * staged or deleted. Paths are relative to the repository root, as Git
+ * reports them.
  */
 export async function listUntouchedConflictsWithoutMarkers(
   worktreePath: string,
@@ -960,8 +965,11 @@ export async function listUntouchedConflictsWithoutMarkers(
       "Failed to find the repository root",
     )
   ).trim();
-  // `<mode> <blob> <stage>\t<path>` per unmerged index entry.
-  const stages = new Map<string, Map<number, string>>();
+  // `<mode> <object> <stage>\t<path>` per unmerged index entry.
+  const stages = new Map<
+    string,
+    Map<number, { mode: string; object: string }>
+  >();
   const listed = await runOrThrow(
     ["ls-files", "--unmerged", "-z"],
     root,
@@ -969,38 +977,61 @@ export async function listUntouchedConflictsWithoutMarkers(
   );
   for (const record of listed.split("\0").filter(Boolean)) {
     const tab = record.indexOf("\t");
-    const [, blob, stage] = record.slice(0, tab).split(" ");
+    const [mode, object, stage] = record.slice(0, tab).split(" ");
     const file = record.slice(tab + 1);
     if (!stages.has(file)) stages.set(file, new Map());
-    stages.get(file)!.set(Number(stage), blob);
+    stages.get(file)!.set(Number(stage), { mode, object });
   }
   const untouched: string[] = [];
-  for (const [file, blobs] of stages) {
-    const ours = blobs.get(2);
-    const theirs = blobs.get(3);
+  for (const [file, entries] of stages) {
+    const ours = entries.get(2);
+    const theirs = entries.get(3);
+    // A submodule's commits are not in this repository to compare, and its
+    // folder is not a file to hash.
+    const submodule =
+      ours?.mode === GITLINK_MODE || theirs?.mode === GITLINK_MODE;
     let leftByGit: string | undefined;
-    if (ours && theirs) {
+    if (ours && theirs && !submodule) {
       // `-` counts mean Git found it binary (attributes included).
       const numstat = await runOrThrow(
-        ["diff", "--numstat", ours, theirs],
+        ["diff", "--numstat", ours.object, theirs.object],
         root,
         "Failed to compare conflicting versions",
       );
       if (!numstat.startsWith("-\t-\t")) continue;
-      leftByGit = ours;
+      leftByGit = ours.object;
     } else {
       // One side deleted it (or both did, which needs no choice).
-      leftByGit = ours ?? theirs;
+      leftByGit = (ours ?? theirs)?.object;
     }
     if (!leftByGit) continue;
+    let stat: fs.Stats;
     try {
-      await fsPromises.lstat(path.join(root, file));
+      stat = await fsPromises.lstat(path.join(root, file));
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       // Deleted: that is a resolution.
       if (code === "ENOENT" || code === "ENOTDIR") continue;
       throw error;
     }
+    if (submodule) {
+      untouched.push(file);
+      continue;
+    }
+    if (stat.isSymbolicLink()) {
+      // A link's blob holds its target.
+      const target = await runOrThrow(
+        ["cat-file", "blob", leftByGit],
+        root,
+        "Failed to read a conflicting version",
+      );
+      if ((await fsPromises.readlink(path.join(root, file))) === target) {
+        untouched.push(file);
+      }
+      continue;
+    }
+    // Replaced by a folder: not what Git left.
+    if (!stat.isFile()) continue;
     const working = await runOrThrow(
       ["hash-object", "--", file],
       root,
@@ -1086,10 +1117,11 @@ export async function listChangedPaths({
 /**
  * Whether putting `file` (relative to the repository root) back to HEAD, in
  * the index and the working tree, and then checking out `ref` loses nothing:
- * the working-tree file already has exactly `ref`'s content, and its index
- * entry has nothing staged (it is HEAD's) or is `ref`'s too. A different
- * staged version would be lost by the reset. False when `ref` has no such
- * file or Git cannot tell.
+ * the working-tree file already has exactly `ref`'s content with no mode
+ * change of its own, and its index entry (mode and blob) has nothing staged
+ * (it is HEAD's) or is `ref`'s too. A different staged version, a staged or
+ * unstaged mode change, or an unmerged path would be lost by the reset.
+ * False when `ref` has no such file or Git cannot tell.
  */
 export async function resetFileLosesNothing({
   checkoutPath,
@@ -1107,22 +1139,58 @@ export async function resetFileLosesNothing({
       "Failed to find the repository root",
     )
   ).trim();
-  const blobAt = (spec: string) =>
-    execGit(["rev-parse", "--verify", "--quiet", spec], root).then((result) =>
-      result.exitCode === 0 ? result.stdout.trim() : null,
+  const pathspec = `:(literal)${file}`;
+  const read = (args: string[]) =>
+    execGit(args, root).then((result) =>
+      result.exitCode === 0 ? result.stdout : null,
     );
-  const [working, committed, indexed, head] = await Promise.all([
-    // Applies the path's clean filters, as committing it would.
-    execGit(["hash-object", "--", file], root).then((result) =>
-      result.exitCode === 0 ? result.stdout.trim() : null,
-    ),
-    blobAt(`${ref}:${file}`),
-    // Stage 0: an unmerged path has none, and is never "nothing staged".
-    blobAt(`:0:${file}`),
-    blobAt(`HEAD:${file}`),
-  ]);
-  if (working === null || committed === null || working !== committed) {
+  const [working, indexListing, headListing, refListing, unstagedListing] =
+    await Promise.all([
+      // Applies the path's clean filters, as committing it would.
+      read(["hash-object", "--", file]),
+      // `<mode> <blob> <stage>\t<path>` per index entry.
+      read(["ls-files", "--stage", "-z", "--", pathspec]),
+      // `<mode> <type> <object>\t<path>`.
+      read(["ls-tree", "-z", "HEAD", "--", pathspec]),
+      read(["ls-tree", "-z", ref, "--", pathspec]),
+      // `:<index mode> <working mode> ...` when the working tree differs
+      // from the index (honoring core.fileMode). Plumbing: it leaves the
+      // index alone.
+      read(["diff-files", "-z", "--", pathspec]),
+    ]);
+  if (
+    working === null ||
+    indexListing === null ||
+    headListing === null ||
+    refListing === null ||
+    unstagedListing === null
+  ) {
     return false;
+  }
+  const fieldsOf = (listing: string) =>
+    listing
+      .split("\0")
+      .filter(Boolean)
+      .map((record) => record.slice(0, record.indexOf("\t")).split(" "));
+  const indexEntries = fieldsOf(indexListing);
+  // An unmerged path has stages 1-3, and is never "nothing staged".
+  if (indexEntries.some(([, , stage]) => stage !== "0")) return false;
+  const indexed = indexEntries.length
+    ? `${indexEntries[0][0]} ${indexEntries[0][1]}`
+    : null;
+  const treeEntry = (listing: string) => {
+    const [fields] = fieldsOf(listing);
+    return fields ? `${fields[0]} ${fields[2]}` : null;
+  };
+  const head = treeEntry(headListing);
+  const committed = treeEntry(refListing);
+  if (committed === null || committed.split(" ")[1] !== working.trim()) {
+    return false;
+  }
+  const [unstaged] = unstagedListing.split("\0");
+  if (unstaged) {
+    const [indexMode, workingMode] = unstaged.slice(1).split(" ");
+    if (indexMode !== workingMode) return false;
   }
   return indexed === head || indexed === committed;
 }

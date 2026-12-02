@@ -28,8 +28,10 @@ worktree use the app's original folder.
   `ctx.dyadMetadataPath`. Media/attachments (with the folders zip attachments
   were unpacked into) are mirrored into the worktree at turn start. Generated images are saved to the app immediately. Other new
   media files are mirrored back at settlement. A kept worktree's unpacked
-  archive is replaced (staged, then swapped in) when it lacks a file of the
-  app's copy at its size (`holdsExtractedFiles`), as the app side does. The chat's plan files are
+  archive is replaced (staged, then swapped in with
+  `replaceWithStagedDirectory`, which retries Windows scan locks) when it
+  lacks a file of the app's copy at its size (`holdsExtractedFiles`), as the
+  app side does. The chat's plan files are
   mirrored in too (`/implement-plan` edits the working plan with ordinary
   file tools). The working plan is copied back only if the turn changed it
   and the app's copy is unchanged since it was mirrored in (`write_plan`,
@@ -327,10 +329,13 @@ worktree use the app's original folder.
   owner) without holding any claim. While MERGE_HEAD exists, neither the
   Local Agent turn nor a Build-mode response commits (the resolution stays
   staged); `settleMergeTurn` checks markers and unmerged entries before
-  completing the merge. A conflict Git cannot mark up (modify/delete, binary)
-  still exactly as Git left it is unresolved
+  completing the merge. A conflict Git cannot mark up (modify/delete, binary,
+  a link) still exactly as Git left it is unresolved
   (`listUntouchedConflictsWithoutMarkers`): staging it would silently keep
-  one side. The agent changes or deletes it, or stages it to keep it. Approving a proposal is refused until then.
+  one side. The agent changes or deletes it, or stages it to keep it. A
+  submodule (gitlink) conflict has nothing to hash or diff (its commits are
+  not in the repository), so it stays unresolved until staged or deleted.
+  Approving a proposal is refused until then.
   While the integration queue waits for the repair turn, it cannot be
   removed from the chat's queue (`awaitWorkspaceRepairIntent`); once the
   repair is released, a leftover entry is removable like any other.
@@ -352,6 +357,8 @@ worktree use the app's original folder.
   tests (`failedTrees`; never install failures, which are often transient,
   nor `transientFailure` results: a timeout or a check that could not run)
   fails again without rerunning until Retry calls `forgetValidation`.
+  Entering `queued` clears `validationJson`, so either cached verdict writes
+  its remembered checks back.
   A missing TypeScript package or tsconfig after a successful snapshot
   install makes the type-check `missing` (non-blocking), not transient: it
   would still be missing on a retry.
@@ -376,7 +383,9 @@ worktree use the app's original folder.
   a `git stash` entry naming the chat before it is reset, never discarded.
   A file that already has the merge's content, with nothing else staged, is
   reset with nothing to keep (`resetFileLosesNothing`: the reset restores
-  the index too, so a different staged version is stashed instead).
+  the index too, so a different staged version is stashed instead). Compare
+  index entries by mode and blob, and treat an unmerged path as staged even
+  when HEAD lacks it (no stage 0 and no HEAD entry are both "missing").
   A stash is reported to the user: `INTEGRATED` carries it as the merged
   phase's `detail`, which shows a merged status row (normally hidden), or
   it is appended to the `WAITING` reason when the fast-forward still fails.
@@ -460,6 +469,9 @@ worktree use the app's original folder.
   eligible. For a merged turn, its squash (identified by its `Dyad-Turn`
   trailer) must still be the tip of the workspace's target branch. The footer
   and the Undo/Retry handler both check this, including after a workspace sync.
+  A fork's copied responses are matched by their checkpoint's
+  `Dyad-Chat`/`Dyad-Turn` (the source chat's turn), as Restore does, never by
+  the fork's own message ids.
   An unavailable worktree blocks both, with its recovery reason
   (`getUnavailableWorkspaceUndoReason`), in the footer as in the handler.
   A version restore that names a chat message (`currentChatMessageId`) of a

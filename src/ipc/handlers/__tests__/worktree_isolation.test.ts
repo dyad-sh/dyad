@@ -1171,6 +1171,57 @@ describe("worktree isolation (integration)", () => {
     await discardWorkspace(chatId);
   }, 60_000);
 
+  it("blocks undo of a forked response once newer changes land after its original squash", async () => {
+    await waitForQuietApp();
+    const sourceChatId = await createChat();
+    const [landed] = await landPromptedTurns(sourceChatId, [
+      {
+        prompt: "Add F",
+        files: { "src/forked-f.ts": "export const f = 1;\n" },
+      },
+    ]);
+    const original = (await messagesOf(sourceChatId)).find(
+      (message) => message.id === landed.assistantId,
+    )!;
+    // A fork copies the messages with new ids and keeps their checkpoints.
+    const forkId = await createChat();
+    const [forkPrompt] = await harness.db
+      .insert(messages)
+      .values({ chatId: forkId, role: "user", content: "Add F" })
+      .returning();
+    await harness.db.insert(messages).values({
+      chatId: forkId,
+      role: "assistant",
+      content: original.content,
+      sourceCommitHash: original.sourceCommitHash,
+      commitHash: original.commitHash,
+    });
+    await landTurn(forkId, {});
+    await waitForQuietApp();
+    const input = { chatId: forkId, fromUserMessageId: forkPrompt.id };
+    const reason = async () => {
+      const handler = h.ipcHandlers.get("workspace:get-undo-block-reason");
+      const reply = await handler(createFakeIpcEvent([]), input);
+      expect(reply.ok).toBe(true);
+      return reply.value;
+    };
+    // The source chat's squash of that turn is still the target's tip.
+    expect(await reason()).toBeNull();
+
+    commitInApp(
+      { "uses-f.ts": 'import { f } from "./src/forked-f";\n' },
+      "Depend on F",
+    );
+    const targetTip = git(["rev-parse", targetBranch]);
+    const blocked = `Newer changes have landed on ${targetBranch} since this response was merged.`;
+    expect(await reason()).toBe(blocked);
+    await expect(undoIsolatedChatTurns(input)).rejects.toThrow(blocked);
+    expect(git(["rev-parse", targetBranch])).toBe(targetTip);
+    expect((await lastAssistant(forkId)).content).toBe(original.content);
+    await discardWorkspace(forkId);
+    await discardWorkspace(sourceChatId);
+  }, 60_000);
+
   it("keeps merged worktrees until the user deletes one", async () => {
     await waitForQuietApp();
     const featureWorkspace = getWorkspaceForChat(featureChatId)!;
@@ -2062,9 +2113,18 @@ describe("worktree isolation (integration)", () => {
     );
     expect(harness.readAppFile("src/unrelated.ts")).toBe("local\n");
     git(["checkout", "--", "src/unrelated.ts"]);
+    const callsBeforeResume = vi.mocked(validateWorkspace).mock.calls.length;
     workspaceIntegrationQueue.resumePending();
     await waitForMerged(chatId);
     expect(harness.readAppFile("src/unrelated.ts")).toBe("chat again\n");
+    // The waiting attempt was queued again, but the same files had passed:
+    // they are not checked again, and the checks that passed stay shown.
+    expect(vi.mocked(validateWorkspace).mock.calls.length).toBe(
+      callsBeforeResume,
+    );
+    expect(getWorkspaceForChat(chatId)?.validationJson).toContainEqual(
+      expect.objectContaining({ name: "test", outcome: "missing" }),
+    );
     await discardWorkspace(chatId);
   }, 60_000);
 

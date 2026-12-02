@@ -83,7 +83,10 @@ import {
 } from "./workspace_integration_queue";
 import { resolvePackageManager } from "./isolated_package_install";
 import { syncEnvironmentFiles } from "./workspace_environment";
-import { holdsExtractedFiles } from "@/ipc/utils/zip/zip_attachment";
+import {
+  holdsExtractedFiles,
+  replaceWithStagedDirectory,
+} from "@/ipc/utils/zip/zip_attachment";
 import type { ExtractedZipFile } from "@/ipc/utils/zip/zip_extract";
 import {
   appUsesSupabase,
@@ -453,11 +456,11 @@ async function listRegularFiles(
  * app's copy was cut short when it was mirrored and has since been
  * re-extracted, or the copy was changed in the worktree) is replaced, so a
  * worktree kept across turns is repaired from the app's complete copy. The
- * new copy is staged and renamed into place, so a failure never leaves a
- * partial directory that later turns would take for a complete one, and the
- * old one is moved aside first and put back if that fails. Only directories
- * and regular files are copied: a link inside it is neither copied nor
- * followed.
+ * new copy is staged and swapped into place as the app side does
+ * (`replaceWithStagedDirectory`), so a failure never leaves a partial
+ * directory that later turns would take for a complete one, and the old one
+ * is put back if the swap fails. Only directories and regular files are
+ * copied: a link inside it is neither copied nor followed.
  */
 async function mirrorUnpackedArchive(
   fromDir: string,
@@ -469,8 +472,7 @@ async function mirrorUnpackedArchive(
   if (await holdsExtractedFiles(destination, await listRegularFiles(source))) {
     return;
   }
-  const token = randomUUID();
-  const staging = path.join(toDir, `${name}.extracting-${token}`);
+  const staging = path.join(toDir, `${name}.extracting-${randomUUID()}`);
   try {
     await fsPromises.cp(source, staging, {
       recursive: true,
@@ -482,29 +484,10 @@ async function mirrorUnpackedArchive(
         return stat.isDirectory() || stat.isFile();
       },
     });
-    const retired = path.join(toDir, `${name}.old-${token}`);
-    let wasRetired = false;
-    try {
-      await fsPromises.rename(destination, retired);
-      wasRetired = true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    try {
-      await fsPromises.rename(staging, destination);
-    } catch (error) {
-      if (wasRetired) {
-        await fsPromises.rename(retired, destination).catch(() => undefined);
-      }
-      throw error;
-    }
-    if (wasRetired) {
-      await fsPromises
-        .rm(retired, { recursive: true, force: true })
-        .catch((error) =>
-          logger.warn(`Failed to remove replaced archive copy ${name}`, error),
-        );
-    }
+    await replaceWithStagedDirectory({
+      stagingDir: staging,
+      destinationDir: destination,
+    });
   } catch (error) {
     await fsPromises
       .rm(staging, { recursive: true, force: true })

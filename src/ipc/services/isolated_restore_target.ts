@@ -109,7 +109,8 @@ function sortedUnique(ids: readonly number[]): number[] {
   return [...new Set(ids)].sort((a, b) => a - b);
 }
 
-async function readCommitOrigin(
+/** A commit's `Dyad-*` trailers, or null when the commit is missing. */
+export async function readCommitOrigin(
   appPath: string,
   commit: string,
 ): Promise<DyadCommitOrigin | null> {

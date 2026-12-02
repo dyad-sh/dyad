@@ -22,6 +22,7 @@ import {
   resolvePackageManager,
   runCleanPackageInstall,
 } from "./isolated_package_install";
+import { syncEnvironmentFiles } from "./workspace_environment";
 
 const logger = log.scope("workspace_validation");
 
@@ -376,7 +377,7 @@ async function runScript(
  * Installs dependencies, then runs the type-check, build, and unit tests
  * against the combined workspace as committed: `commit` (by default the
  * checkout's HEAD), checked out in a disposable snapshot. Integration squashes
- * exactly that tree, so uncommitted changes in the worktree (a preview's
+ * exactly that tree, so uncommitted source changes in the worktree (a preview's
  * install, an external editor) can neither pass nor fail it. Stops after a
  * failed install because every later check would fail for the same reason.
  */
@@ -438,6 +439,7 @@ async function withValidationSnapshot<T>(
     signal: input.signal,
   });
   try {
+    await syncEnvironmentFiles(input.appPath, snapshot.targetPath);
     // An app that is a member of an npm/pnpm workspace installs from the
     // workspace root (root dependencies, workspace links), as its own
     // installs do; scripts still run in the app's folder. Read from the

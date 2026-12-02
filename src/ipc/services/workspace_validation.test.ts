@@ -170,17 +170,22 @@ describe("workspace validation isolation", () => {
     });
   }
 
-  it("validates the committed tree, not uncommitted edits in the worktree", async () => {
+  it("builds committed source with the worktree's ignored environment", async () => {
     await commitAndBranch({
+      ".gitignore": ".env.local\n",
       "package.json": JSON.stringify({ scripts: { build: "build-app" } }),
       "feature.ts": "committed\n",
     });
+    await fs.writeFile(path.join(workspace, ".env.local"), "APP_MODE=local\n");
     // A preview install or an external editor changed the worktree after
     // the attempt checked it was clean.
     await fs.writeFile(path.join(workspace, "feature.ts"), "uncommitted fix\n");
     await fs.writeFile(path.join(workspace, "extra.ts"), "untracked\n");
     const seen: { feature: string; extra: boolean }[] = [];
     vi.mocked(spawnStreaming).mockImplementationOnce(async ({ cwd }) => {
+      expect(await fs.readFile(path.join(cwd, ".env.local"), "utf8")).toBe(
+        "APP_MODE=local\n",
+      );
       seen.push({
         feature: await fs.readFile(path.join(cwd, "feature.ts"), "utf8"),
         extra: await fs
@@ -207,6 +212,7 @@ describe("workspace validation isolation", () => {
 
   it("validates a commit no checkout has, comparing type errors with the baseline", async () => {
     await commitAndBranch({
+      ".gitignore": ".env.local\n",
       "package.json": JSON.stringify({}),
       "tsconfig.json": "{}",
       "a.ts": "baseline\n",
@@ -218,6 +224,7 @@ describe("workspace validation isolation", () => {
     git(workspace, "commit", "-m", "rebuilt version");
     const commit = git(workspace, "rev-parse", "HEAD");
     git(workspace, "reset", "--hard", baselineCommit);
+    await fs.writeFile(path.join(workspace, ".env.local"), "APP_MODE=local\n");
     const existing = {
       file: "a.ts",
       line: 1,
@@ -229,6 +236,9 @@ describe("workspace validation isolation", () => {
     const checked: string[] = [];
     // The same error on both sides: the rebuilt version adds none.
     const check = async ({ appPath }: { appPath: string }) => {
+      expect(await fs.readFile(path.join(appPath, ".env.local"), "utf8")).toBe(
+        "APP_MODE=local\n",
+      );
       checked.push(await fs.readFile(path.join(appPath, "a.ts"), "utf8"));
       return { problems: [existing] };
     };

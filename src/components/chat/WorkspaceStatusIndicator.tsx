@@ -251,7 +251,7 @@ function DeleteWorktreeButton({
   );
 }
 
-/** Only ongoing or blocked merges need a separate row beneath the toolbar. */
+/** Only ongoing or blocked merges need a separate row atop the composer. */
 export function WorkspaceIntegrationStatus({
   appId,
   chatId,
@@ -285,7 +285,7 @@ export function WorkspaceIntegrationStatus({
 
   return (
     <div
-      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-2 pt-0.5 text-xs text-muted-foreground"
+      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
       data-testid="workspace-integration-row"
     >
       <Tooltip>

@@ -1004,6 +1004,11 @@ export function ChatInput({ chatId }: { chatId?: number }) {
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
         >
+          {/* Merge progress for an isolated workspace. It sits above the
+              input so the textbox and toolbar don't jump as it comes and
+              goes: the composer is anchored to the bottom and grows upward. */}
+          <WorkspaceIntegrationStatus appId={appId} chatId={chatId} />
+
           {/* Show active questionnaire if exists */}
           <QuestionnaireInput />
 
@@ -1309,7 +1314,6 @@ export function ChatInput({ chatId }: { chatId?: number }) {
               </div>
             </div>
           </div>
-          <WorkspaceIntegrationStatus appId={appId} chatId={chatId} />
           {/* TokenBar is only displayed when showTokenBar is true */}
           {showTokenBar && <TokenBar chatId={chatId} />}
         </div>

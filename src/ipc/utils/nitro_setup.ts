@@ -191,12 +191,11 @@ export async function ensureNitroOnViteApp(
       "utf8",
     );
 
-    viteConfigBackup = await addNitroToViteConfig(appPath);
-
     const result = await installPackages({
       packages: NITRO_DEPENDENCIES,
       appPath,
     });
+    viteConfigBackup = await addNitroToViteConfig(appPath);
     // After the install, because the backup taken here is what a rollback
     // restores: taken earlier it would also revert the dependencies the
     // install just wrote, leaving package.json without nitro while

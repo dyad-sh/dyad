@@ -16,6 +16,8 @@ interface FakeWorker {
   name: string;
   tag: string;
   routeEnabled: boolean;
+  /** Runtime secrets by name. Their values are never read back. */
+  secrets: Record<string, string>;
 }
 
 interface FakeTrigger {
@@ -150,6 +152,7 @@ export function registerFakeCloudflare(app: Express): void {
       name: req.params.name,
       tag: id("tag"),
       routeEnabled: false,
+      secrets: {},
     };
     state.workers = state.workers.filter((w) => w.name !== worker.name);
     state.workers.push(worker);
@@ -160,6 +163,21 @@ export function registerFakeCloudflare(app: Express): void {
     if (!authed(req, res)) return;
     state.workers = state.workers.filter((w) => w.name !== req.params.name);
     ok(res, null);
+  });
+
+  app.put(`${account}/workers/scripts/:name/secrets`, (req, res) => {
+    if (!authed(req, res)) return;
+    const worker = state.workers.find((w) => w.name === req.params.name);
+    if (!worker) return fail(res, 404, 10007, "Worker not found");
+    const { name, text } = req.body ?? {};
+    worker.secrets[String(name)] = String(text);
+    ok(res, { name, type: "secret_text" });
+  });
+
+  // No fake Worker has custom domains.
+  app.get(`${account}/workers/domains`, (req, res) => {
+    if (!authed(req, res)) return;
+    ok(res, []);
   });
 
   app.get(`${account}/workers/scripts/:name/subdomain`, (req, res) => {

@@ -131,6 +131,20 @@ export default defineConfig({
     ).toContain('from "nitro/vite"');
   });
 
+  it("does not install Nitro when the Vite config cannot be patched", async () => {
+    const viteConfigPath = path.join(appPath, "vite.config.ts");
+    const unpatchable = `export default {
+  plugins: [],
+};
+`;
+    await fs.writeFile(viteConfigPath, unpatchable, "utf8");
+
+    await expect(ensureNitroOnViteApp(appPath)).rejects.toThrow("defineConfig");
+
+    expect(installPackagesMock).not.toHaveBeenCalled();
+    expect(await fs.readFile(viteConfigPath, "utf8")).toBe(unpatchable);
+  });
+
   it("leaves Vite config and package state unchanged when install fails", async () => {
     const viteConfigPath = path.join(appPath, "vite.config.ts");
     const packageJsonPath = path.join(appPath, "package.json");

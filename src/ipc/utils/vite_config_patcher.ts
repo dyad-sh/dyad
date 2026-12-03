@@ -172,9 +172,20 @@ function insertNitroImport(ast: any): void {
   program.body.splice(lastImportIdx + 1, 0, importDecl);
 }
 
-export async function addNitroToViteConfig(
+export interface NitroViteConfigPatch {
+  filePath: string;
+  original: string;
+  /** The patched contents, or null when Nitro is already wired in. */
+  next: string | null;
+}
+
+/**
+ * Works out the Nitro patch without writing it, so a config the patcher
+ * rejects can fail before anything else changes.
+ */
+export async function prepareNitroViteConfig(
   appPath: string,
-): Promise<ViteConfigBackup> {
+): Promise<NitroViteConfigPatch> {
   const filePath = await findViteConfig(appPath);
   const original = await fs.readFile(filePath, "utf8");
 
@@ -219,7 +230,7 @@ export async function addNitroToViteConfig(
     bindingState.kind === "fromNitroVite" &&
     pluginsArrayContainsNitroCall(pluginsArr)
   ) {
-    return { filePath, backup: original, wasPatched: false };
+    return { filePath, original, next: null };
   }
 
   if (bindingState.kind === "none") {
@@ -232,9 +243,27 @@ export async function addNitroToViteConfig(
     );
   }
 
-  const next = recast.print(ast).code;
-  await fs.writeFile(filePath, next, "utf8");
-  return { filePath, backup: original, wasPatched: true };
+  return { filePath, original, next: recast.print(ast).code };
+}
+
+export async function applyNitroViteConfigPatch(
+  patch: NitroViteConfigPatch,
+): Promise<ViteConfigBackup> {
+  if (patch.next === null) {
+    return {
+      filePath: patch.filePath,
+      backup: patch.original,
+      wasPatched: false,
+    };
+  }
+  await fs.writeFile(patch.filePath, patch.next, "utf8");
+  return { filePath: patch.filePath, backup: patch.original, wasPatched: true };
+}
+
+export async function addNitroToViteConfig(
+  appPath: string,
+): Promise<ViteConfigBackup> {
+  return applyNitroViteConfigPatch(await prepareNitroViteConfig(appPath));
 }
 
 export async function restoreViteConfig(

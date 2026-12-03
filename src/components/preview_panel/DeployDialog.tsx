@@ -502,6 +502,43 @@ function useDeploymentCommit(
   return { commit, mounted };
 }
 
+// Past this, the push is requested anyway and a refusal is reported as usual.
+const BANNER_DISMISSAL_OBSERVE_TIMEOUT_MS = 5_000;
+
+/**
+ * Dismisses the GitHub banner and resolves once this renderer has seen the
+ * dismissal. The host refuses a push requested against an older snapshot than
+ * its own, so a push sent before the dismissal arrives is rejected.
+ */
+function useDismissGithubBanner({
+  dispatch,
+  revision,
+}: Pick<ReturnType<typeof useGithubOps>, "dispatch" | "revision">) {
+  const observed = useRef(revision);
+  const wakers = useRef(new Set<() => void>());
+  useEffect(() => {
+    observed.current = revision;
+    for (const wake of wakers.current) wake();
+  }, [revision]);
+  return useCallback(async () => {
+    const receipt = await dispatch({ type: "BANNER_DISMISSED" });
+    if (receipt?.kind !== "applied") return;
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        wakers.current.delete(wake);
+        resolve();
+      };
+      const wake = () => {
+        if (observed.current >= receipt.revision) done();
+      };
+      const timer = setTimeout(done, BANNER_DISMISSAL_OBSERVE_TIMEOUT_MS);
+      wakers.current.add(wake);
+      wake();
+    });
+  }, [dispatch]);
+}
+
 function GithubStep({
   app,
   onComplete,
@@ -512,7 +549,8 @@ function GithubStep({
   onBusyChange: (busy: boolean) => void;
 }) {
   const { app: current } = useLoadApp(app.id);
-  const { projection, connection, dispatch } = useGithubOps(app.id);
+  const { projection, connection, dispatch, revision } = useGithubOps(app.id);
+  const dismissBanner = useDismissGithubBanner({ dispatch, revision });
   const { commit, mounted } = useDeploymentCommit(app.id, onBusyChange);
   const files = useQuery({
     queryKey: queryKeys.uncommittedFiles.byApp({ appId: app.id }),
@@ -522,7 +560,7 @@ function GithubStep({
   const sync = useMutation({
     mutationFn: async () => {
       if (!(await commit())) return;
-      await dispatch({ type: "BANNER_DISMISSED" });
+      await dismissBanner();
       if (!mounted.current) return;
       const receipt = await dispatch({
         type: "OP_REQUESTED",
@@ -938,6 +976,7 @@ function PushDeployment({
   onBusyChange: (busy: boolean) => void;
 }) {
   const github = useGithubOps(app.id);
+  const dismissBanner = useDismissGithubBanner(github);
   const { commit, mounted } = useDeploymentCommit(app.id, onBusyChange);
   const started = useRef(false);
   const verifiedBanner = useRef(github.projection.banner);
@@ -963,7 +1002,7 @@ function PushDeployment({
         setEnvironmentWarning(result.warning);
       }
       if (!(await commit())) return;
-      await github.dispatch({ type: "BANNER_DISMISSED" });
+      await dismissBanner();
       if (!mounted.current) return;
       const receipt = await github.dispatch({
         type: "OP_REQUESTED",

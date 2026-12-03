@@ -434,6 +434,13 @@ timers or nondeterministic UUIDs; retrofitting existing machines is optional.
   admission, transition commit, command completion, and durable acceptance are
   distinct outcomes; expose the narrow receipt or settlement signal the caller
   actually needs.
+- A renderer dispatch carries the client's last observed snapshot revision, and
+  `reject-stale` intents (e.g. GitHub ops `OP_REQUESTED` other than `fetch`)
+  are refused with `{ kind: "rejected", reason: "revision-conflict" }` if it is
+  behind. So `await dispatch(A); await dispatch(B)` races when A changes state:
+  the applied receipt resolves before A's snapshot arrives. Wait until the hook's
+  `revision` reaches A's `receipt.revision` before sending B (see
+  `useDismissGithubBanner` in `DeployDialog.tsx`).
 - Manager admission and transition application are separate facts. Before
   deleting an admission-gated side channel, characterize admitted events that
   the transition deliberately ignores (including startup, shutdown, and

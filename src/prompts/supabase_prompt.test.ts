@@ -104,6 +104,19 @@ describe("self-hosted Supabase prompt", () => {
     }
   });
 
+  it("gives the steps that get a new secret to functions on each setup", () => {
+    for (const prompt of [selfHosted(true), selfHosted(false)]) {
+      expect(prompt).toContain(
+        "    - Coolify: add it in the Supabase service's Environment Variables, then click Restart\n",
+      );
+      // A variable only in .env never reaches the functions container on
+      // Docker Compose, and a restart keeps the container's old variables.
+      expect(prompt).toContain(
+        "add a matching line under functions: -> environment: in docker-compose.yml (for example `OPENAI_API_KEY: ${OPENAI_API_KEY}`), then run `sh run.sh recreate functions`",
+      );
+    }
+  });
+
   it("keeps the Cloud passages for Cloud projects", () => {
     const prompt = getSupabaseAvailableSystemPrompt("// client");
     expect(prompt).toContain(

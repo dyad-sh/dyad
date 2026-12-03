@@ -100,7 +100,9 @@ function supabasePromptPassages(
 - Do NOT tell the user to manually deploy the edge function. It's unhelpful and not needed.`
       : `- Edge Functions are NOT deployed to this instance because it was added without SSH access. Their code is saved but does not run. Prefer database features such as RLS policies and Postgres functions.`,
     newSecrets: `  - Secrets can't be set from Dyad or Supabase Studio on this instance
-  - Tell the user to add each secret as an environment variable on the server that runs Supabase (its .env file, or the service's environment variables in Coolify) and then restart the edge functions container
+  - Tell the user how to add each secret on the server. You don't know which setup the instance uses, so give both:
+    - Coolify: add it in the Supabase service's Environment Variables, then click Restart
+    - Docker Compose: add it to .env, add a matching line under functions: -> environment: in docker-compose.yml (for example \`OPENAI_API_KEY: \${OPENAI_API_KEY}\`), then run \`sh run.sh recreate functions\`. A plain restart doesn't pick up the change.
   - Name the exact variables the function reads`,
     linking:
       "Don't link to the Supabase Cloud dashboard: this instance isn't on Supabase Cloud.",

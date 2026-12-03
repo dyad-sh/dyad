@@ -133,7 +133,12 @@ worktree use the app's original folder.
   worktree may have deployed a function the main folder lacks yet. A named
   function the folder lacks is deleted unless the user keeps extra
   functions. Two chats editing one function still overwrite each other's
-  deployment until one merges. SQL is never undone.
+  deployment until one merges. SQL is never undone. A self-hosted instance
+  added without SSH access gets no functions: `appUsesSupabase` and the
+  resync check `supportsSupabaseFunctionDeploys`, and the resync treats
+  `isSupabaseFunctionSyncSkipped` (recording deferral or unsupported
+  project) as quiet, never as a failure toast. The shared-functions prompt
+  rule is likewise only in prompts whose functions deploy.
 
 ## Coordination
 

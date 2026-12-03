@@ -4,7 +4,10 @@ import { db } from "@/db";
 import { apps } from "@/db/schema";
 import { readSettings } from "@/main/settings";
 import { reconcileSupabaseFunctions } from "@/supabase_admin/supabase_function_reconcile";
-import { isSupabaseFunctionSyncDeferred } from "@/supabase_admin/supabase_recording_deferred_sync";
+import {
+  isSupabaseFunctionSyncSkipped,
+  supportsSupabaseFunctionDeploys,
+} from "@/supabase_admin/supabase_function_sync_skip";
 import {
   extractFunctionNameFromPath,
   isServerFunction,
@@ -49,13 +52,19 @@ export function findSupabaseFunctionChanges(
     : null;
 }
 
-/** Whether the app deploys edge functions to a Supabase project. */
+/**
+ * Whether the app deploys edge functions to a Supabase project. A
+ * self-hosted instance added without SSH access never receives them.
+ */
 export async function appUsesSupabase(appId: number): Promise<boolean> {
   const app = await db.query.apps.findFirst({
     columns: { supabaseProjectId: true },
     where: eq(apps.id, appId),
   });
-  return Boolean(app?.supabaseProjectId);
+  return (
+    !!app?.supabaseProjectId &&
+    supportsSupabaseFunctionDeploys(app.supabaseProjectId)
+  );
 }
 
 export type SupabaseResyncReason = "merged" | "worktree-deleted";
@@ -107,7 +116,12 @@ async function resync(
       },
       where: eq(apps.id, appId),
     });
-    if (!app?.supabaseProjectId) return;
+    if (
+      !app?.supabaseProjectId ||
+      !supportsSupabaseFunctionDeploys(app.supabaseProjectId)
+    ) {
+      return;
+    }
     logger.info(
       `Redeploying Supabase functions from app ${appId}'s main folder (${reason}): ${[...changes.functionNames, ...changes.sharedModulePaths].join(", ")}`,
     );
@@ -126,10 +140,11 @@ async function resync(
       reportFailure(appId, reason, errors.join(", "));
     }
   } catch (error) {
-    if (isSupabaseFunctionSyncDeferred(error)) {
-      // Registered to run once the app's recording ends.
+    if (isSupabaseFunctionSyncSkipped(error)) {
+      // A recording registered it to run once the recording ends, or the
+      // project stopped accepting deploys since the check above.
       logger.info(
-        `Deferred redeploying Supabase functions for app ${appId} until its recording ends`,
+        `Skipped redeploying Supabase functions for app ${appId}: ${error.message}`,
       );
       return;
     }

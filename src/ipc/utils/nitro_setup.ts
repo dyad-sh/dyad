@@ -8,7 +8,7 @@ import {
 } from "@/ipc/processors/executeAddDependency";
 import { appendNitroRules, restoreAiRules } from "@/ipc/utils/ai_rules_patcher";
 import {
-  applyNitroViteConfigPatch,
+  addNitroToViteConfig,
   prepareNitroViteConfig,
   restoreViteConfig,
   ViteConfigBackup,
@@ -195,12 +195,12 @@ export async function ensureNitroOnViteApp(
     // Checked before the install, because once `nitro` is in package.json
     // later calls treat the app as converted; written after it, because a
     // running preview reloads on the change and must find `nitro/vite`.
-    const viteConfigPatch = await prepareNitroViteConfig(appPath);
+    await prepareNitroViteConfig(appPath);
     const result = await installPackages({
       packages: NITRO_DEPENDENCIES,
       appPath,
     });
-    viteConfigBackup = await applyNitroViteConfigPatch(viteConfigPatch);
+    viteConfigBackup = await addNitroToViteConfig(appPath);
     // After the install, because the backup taken here is what a rollback
     // restores: taken earlier it would also revert the dependencies the
     // install just wrote, leaving package.json without nitro while

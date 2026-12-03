@@ -246,24 +246,15 @@ export async function prepareNitroViteConfig(
   return { filePath, original, next: recast.print(ast).code };
 }
 
-export async function applyNitroViteConfigPatch(
-  patch: NitroViteConfigPatch,
-): Promise<ViteConfigBackup> {
-  if (patch.next === null) {
-    return {
-      filePath: patch.filePath,
-      backup: patch.original,
-      wasPatched: false,
-    };
-  }
-  await fs.writeFile(patch.filePath, patch.next, "utf8");
-  return { filePath: patch.filePath, backup: patch.original, wasPatched: true };
-}
-
 export async function addNitroToViteConfig(
   appPath: string,
 ): Promise<ViteConfigBackup> {
-  return applyNitroViteConfigPatch(await prepareNitroViteConfig(appPath));
+  const { filePath, original, next } = await prepareNitroViteConfig(appPath);
+  if (next === null) {
+    return { filePath, backup: original, wasPatched: false };
+  }
+  await fs.writeFile(filePath, next, "utf8");
+  return { filePath, backup: original, wasPatched: true };
 }
 
 export async function restoreViteConfig(

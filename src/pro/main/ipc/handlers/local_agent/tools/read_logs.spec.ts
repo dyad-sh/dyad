@@ -36,6 +36,7 @@ const h = vi.hoisted(() => ({
   providerGate: null as Promise<void> | null,
   /** Runs while the app association is re-read after the fetch. */
   onAssociationCheck: null as null | (() => void),
+  selfHostedProjectIds: new Set<string>(),
 }));
 
 vi.mock("@/db", () => ({
@@ -52,6 +53,11 @@ vi.mock("@/db", () => ({
       },
     },
   },
+}));
+
+vi.mock("@/supabase_admin/supabase_self_hosted_store", () => ({
+  isSupabaseSelfHostedProject: (projectId: string) =>
+    h.selfHostedProjectIds.has(projectId),
 }));
 
 vi.mock("@/main/settings", () => ({
@@ -163,6 +169,7 @@ beforeEach(() => {
   h.providerError = null;
   h.providerGate = null;
   h.onAssociationCheck = null;
+  h.selfHostedProjectIds = new Set();
   supabaseFunctionLogCache.clear();
   clearLogs(APP_ID);
 });
@@ -405,6 +412,25 @@ describe("read_logs", () => {
     const local = await run({ type: "client" });
     expect(local.result).toContain("client message");
     expect(local.result).not.toContain("Partial results");
+  });
+
+  it("reads a self-hosted instance's logs with no Supabase account connected", async () => {
+    h.settings = {};
+    h.app = {
+      id: APP_ID,
+      supabaseProjectId: "instance-1",
+      supabaseOrganizationSlug: null,
+    };
+    h.selfHostedProjectIds = new Set(["instance-1"]);
+    h.providerRows = [supabaseRow("e1", NOW - MINUTE, "self-hosted log")];
+
+    const { result } = await run({ type: "edge-function" });
+
+    expect(h.providerCalls.map((call) => call.projectId)).toContain(
+      "instance-1",
+    );
+    expect(result).toContain("self-hosted log");
+    expect(result).not.toContain("Partial results");
   });
 
   it("omits logs fetched for a project the app was unlinked from", async () => {

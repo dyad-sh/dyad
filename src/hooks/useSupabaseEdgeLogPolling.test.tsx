@@ -74,7 +74,7 @@ function edgeEntry(id: string, timestamp: number): ConsoleEntry {
   };
 }
 
-function setup({ selectedAppId = APP_ID } = {}) {
+function setup({ selectedAppId = APP_ID, selfHosted = false } = {}) {
   const store = createStore();
   store.set(selectedAppIdAtom, selectedAppId);
   const queryClient = new QueryClient({
@@ -89,8 +89,9 @@ function setup({ selectedAppId = APP_ID } = {}) {
     () =>
       useSupabase({
         edgeLogsProjectId: "proj-1",
-        edgeLogsOrganizationSlug: "org-1",
+        edgeLogsOrganizationSlug: selfHosted ? null : "org-1",
         edgeLogsAppId: APP_ID,
+        edgeLogsSelfHosted: selfHosted,
       }),
     { wrapper },
   );
@@ -175,6 +176,15 @@ describe("useSupabase edge log polling", () => {
     const { unmount, queryClient } = setup();
     await flush(EDGE_LOGS_POLL_INTERVAL_MS * 2);
     expect(mocks.getEdgeLogs).not.toHaveBeenCalled();
+    unmount();
+    queryClient.clear();
+  });
+
+  it("polls a self-hosted instance with no Supabase account connected", async () => {
+    mocks.settings = { autoFetchSupabaseEdgeFunctionLogs: true };
+    const { unmount, queryClient } = setup({ selfHosted: true });
+    await flush(EDGE_LOGS_POLL_INTERVAL_MS);
+    expect(mocks.getEdgeLogs).toHaveBeenCalled();
     unmount();
     queryClient.clear();
   });

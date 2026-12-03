@@ -23,6 +23,7 @@ import {
   type TimeRange,
 } from "./supabase_log_cache";
 import { getSupabaseProjectLogs } from "./supabase_management_client";
+import { isSupabaseSelfHostedProject } from "./supabase_self_hosted_store";
 import { extractFunctionName } from "./supabase_utils";
 
 export const fetchSupabaseFunctionLogPage: SupabaseLogPageFetcher = async ({
@@ -57,6 +58,22 @@ export const supabaseFunctionLogCache = new SupabaseLogCache({
   now: () => Date.now(),
 });
 
+/**
+ * Whether Dyad can read the project's logs: with the organization's
+ * credentials, or over SSH for a self-hosted instance, which has no
+ * organization.
+ */
+export function canReadSupabaseLogs(
+  settings: Pick<UserSettings, "supabase"> | null,
+  projectId: string,
+  organizationSlug: string | null,
+): boolean {
+  return (
+    isSupabaseSelfHostedProject(projectId) ||
+    hasSupabaseCredentialsForOrganization(settings, organizationSlug)
+  );
+}
+
 /** The Supabase project an app's Edge Function logs come from. */
 export interface AppSupabaseLogTarget {
   appId: number;
@@ -77,9 +94,10 @@ export function resolveAppSupabaseLogTarget(app: {
 }): AppSupabaseLogTarget | null {
   if (!app.supabaseProjectId) return null;
   if (
-    !hasSupabaseCredentialsForOrganization(
+    !canReadSupabaseLogs(
       readSettings(),
-      app.supabaseOrganizationSlug,
+      app.supabaseProjectId,
+      app.supabaseOrganizationSlug ?? null,
     )
   ) {
     return null;
@@ -162,8 +180,9 @@ export async function getAppEdgeFunctionLogs({
   // keeps that account's rows from being returned.
   if (
     !(await isAppStillLinkedTo(target)) ||
-    !hasSupabaseCredentialsForOrganization(
+    !canReadSupabaseLogs(
       readSettings(),
+      target.projectId,
       target.organizationSlug,
     )
   ) {
@@ -212,6 +231,6 @@ export function clearSupabaseLogCacheWithoutCredentials(
 ): void {
   supabaseFunctionLogCache.clear(
     (scope) =>
-      !hasSupabaseCredentialsForOrganization(settings, scope.organizationSlug),
+      !canReadSupabaseLogs(settings, scope.projectRef, scope.organizationSlug),
   );
 }

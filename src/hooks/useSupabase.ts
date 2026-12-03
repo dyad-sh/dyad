@@ -59,6 +59,8 @@ export interface UseSupabaseOptions {
   edgeLogsProjectId?: string | null;
   edgeLogsOrganizationSlug?: string | null;
   edgeLogsAppId?: number | null; // The app id that `edgeLogsProjectId` belongs to
+  /** The project is a self-hosted instance, read over SSH with no account. */
+  edgeLogsSelfHosted?: boolean;
 }
 
 export function useSupabase(options: UseSupabaseOptions = {}) {
@@ -68,6 +70,7 @@ export function useSupabase(options: UseSupabaseOptions = {}) {
     edgeLogsProjectId,
     edgeLogsOrganizationSlug,
     edgeLogsAppId,
+    edgeLogsSelfHosted = false,
   } = options;
   const queryClient = useQueryClient();
   const { settings } = useSettings();
@@ -248,10 +251,11 @@ export function useSupabase(options: UseSupabaseOptions = {}) {
   // would only fail on every tick.
   const edgeLogsEnabled =
     autoFetchEdgeLogs &&
-    hasSupabaseCredentialsForOrganization(
-      settings,
-      edgeLogsOrganizationSlug ?? null,
-    ) &&
+    (edgeLogsSelfHosted ||
+      hasSupabaseCredentialsForOrganization(
+        settings,
+        edgeLogsOrganizationSlug ?? null,
+      )) &&
     isPreviewOpen &&
     previewMode === "preview" &&
     !!edgeLogsProjectId &&

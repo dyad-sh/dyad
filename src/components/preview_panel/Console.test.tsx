@@ -1,7 +1,6 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createStore, Provider } from "jotai";
-import { selectedAppIdAtom } from "@/atoms/appAtoms";
 import type { ConsoleEntry } from "@/ipc/types";
 import { Console } from "./Console";
 
@@ -13,6 +12,15 @@ const h = vi.hoisted(() => ({
   }[],
 }));
 
+// Which runtime the console shows has its own suite (usePreviewRuntime.test).
+vi.mock("@/hooks/usePreviewRuntime", () => ({
+  usePreviewRuntime: () => ({
+    runtimeAppId: 1,
+    appId: 1,
+    resolved: true,
+    isWorkspace: false,
+  }),
+}));
 vi.mock("@/hooks/useSettings", () => ({
   useSettings: () => ({ settings: { isTestMode: true } }),
 }));
@@ -78,10 +86,8 @@ function resize(...heights: number[]) {
 }
 
 it("sizes the log list to the space left below the notices", () => {
-  const store = createStore();
-  store.set(selectedAppIdAtom, 1);
   render(
-    <Provider store={store}>
+    <Provider store={createStore()}>
       <Console
         supabaseProjectId="proj-1"
         supabaseOrganizationSlug="org-1"

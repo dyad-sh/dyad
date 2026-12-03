@@ -422,7 +422,7 @@
     "ollama": "Ollama",
     "ollamaModels": "نماذج Ollama",
     "errorLoading": "خطأ في التحميل",
-    "noneAvailable": "لا يوجد نماذج متاحة",
+    "noneAvailable": "لا توجد نماذج متاحة",
     "isOllamaRunning": "هل Ollama قيد التشغيل؟",
     "noLocalModels": "لم يتم العثور على نماذج محلية",
     "ensureOllamaRunning": "تأكد من أن Ollama قيد التشغيل وأن النماذج مُنزَّلة.",
@@ -543,7 +543,7 @@
   },
   "testOutput": {
     "runLabel": "التشغيل {{number}} · {{target}}",
-    "files": "{{count}} ملف",
+    "files": "الملفات: {{count}}",
     "closeRun": "إغلاق مخرجات {{label}}",
     "close": "إغلاق تبويب المخرجات",
     "title": "المخرجات",

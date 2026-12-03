@@ -92,18 +92,28 @@ describe("Arabic locale", () => {
           }
           continue;
         }
-        // Plural variants: placeholders must come from English's other form.
-        // few/many/other must carry all of them; zero/one/two may omit the
-        // count, which Arabic grammar often does.
+        // Plural variants. The English source is the _other form. Numeral
+        // placeholders are the only ones Arabic may omit, and only in the
+        // zero/one/two forms where Arabic grammar drops the numeral.
         const enOther = enFlat[`${baseKey(key)}_other`];
-        const enSet = new Set(enOther.match(/\{\{\s*[\w.]+\s*\}\}/g) ?? []);
-        const arSet = new Set(value.match(/\{\{\s*[\w.]+\s*\}\}/g) ?? []);
+        const numerals = new Set(["{{count}}", "{{credits}}"]);
+        const placeholdersOf = (text: string) =>
+          new Set(text.match(/\{\{\s*[\w.]+\s*\}\}/g) ?? []);
+        const enSet = placeholdersOf(enOther);
+        const arSet = placeholdersOf(value);
         for (const placeholder of arSet) {
-          expect(enSet.has(placeholder), key).toBe(true);
+          expect(enSet.has(placeholder), `${key}: ${placeholder}`).toBe(true);
         }
         if (/_(few|many|other)$/.test(key)) {
           for (const placeholder of enSet) {
-            expect(arSet.has(placeholder), key).toBe(true);
+            expect(arSet.has(placeholder), `${key}: ${placeholder}`).toBe(true);
+          }
+        } else {
+          const requiredInZeroOneTwo = [...enSet].filter(
+            (placeholder) => !numerals.has(placeholder),
+          );
+          for (const placeholder of requiredInZeroOneTwo) {
+            expect(arSet.has(placeholder), `${key}: ${placeholder}`).toBe(true);
           }
         }
       }

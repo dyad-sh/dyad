@@ -1,6 +1,10 @@
 import { useEffect } from "react";
 import { useSetAtom, useAtomValue } from "jotai";
-import { useQuery, type QueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  type QueryClient,
+  type QueryFilters,
+} from "@tanstack/react-query";
 import { selectedAppIdAtom } from "@/atoms/appAtoms";
 import { planStateAtom } from "@/atoms/planAtoms";
 import { selectedChatIdAtom } from "@/atoms/chatAtoms";
@@ -64,6 +68,15 @@ export function usePlan({ enabled = true }: { enabled?: boolean } = {}) {
   };
 }
 
+/** Matches every cached `plans.forChat` entry for one chat, in any app. */
+export function planQueriesForChat(chatId: number): QueryFilters {
+  return {
+    queryKey: queryKeys.plans.all,
+    predicate: (query) =>
+      query.queryKey[1] === "forChat" && query.queryKey[3] === chatId,
+  };
+}
+
 /**
  * Removes every cached `plans.forChat` entry for a deleted chat, so a later
  * chat with the same id does not show the deleted chat's plan file name.
@@ -72,9 +85,5 @@ export function removePlanQueriesForChat(
   queryClient: QueryClient,
   chatId: number,
 ): void {
-  queryClient.removeQueries({
-    queryKey: queryKeys.plans.all,
-    predicate: (query) =>
-      query.queryKey[1] === "forChat" && query.queryKey[3] === chatId,
-  });
+  queryClient.removeQueries(planQueriesForChat(chatId));
 }

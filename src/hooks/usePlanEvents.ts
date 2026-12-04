@@ -13,8 +13,8 @@ import {
   type Plan,
   type PlanUpdatePayload,
 } from "@/ipc/types/plan";
-import { queryKeys } from "@/lib/queryKeys";
 import { canonicalPlanSlug } from "@/shared/plan_slug";
+import { planQueriesForChat } from "@/hooks/usePlan";
 
 /**
  * Hook to handle plan mode IPC events.
@@ -63,9 +63,16 @@ export function usePlanEvents() {
         // when it matches the plan on screen (for example on a retry). The
         // chat's plan no longer comes from a loaded legacy file, so the
         // cached plan gets the canonical id and the draft status.
-        queryClient.setQueriesData<Plan | null>(
-          { queryKey: queryKeys.plans.all },
-          (plan) =>
+        //
+        // A plan read that started before this write can still be in flight.
+        // Its result is the old plan (for example an accepted one), so cancel
+        // it first: otherwise it lands after this update and overwrites it.
+        // Wait for the cancel (it puts back the entry from before the read)
+        // and then write the new plan. The read does not start again: the
+        // plan is now in memory, and that disables the query.
+        const chatPlanQueries = planQueriesForChat(payload.chatId);
+        void queryClient.cancelQueries(chatPlanQueries).then(() => {
+          queryClient.setQueriesData<Plan | null>(chatPlanQueries, (plan) =>
             plan?.chatId === payload.chatId
               ? {
                   ...plan,
@@ -76,7 +83,8 @@ export function usePlanEvents() {
                   status: "draft",
                 }
               : plan,
-        );
+          );
+        });
 
         // Switch to plan preview mode
         setPreviewMode("plan");

@@ -506,9 +506,10 @@ function useDeploymentCommit(
 const BANNER_DISMISSAL_OBSERVE_TIMEOUT_MS = 5_000;
 
 /**
- * Dismisses the GitHub banner and resolves once this renderer has seen the
- * dismissal. The host refuses a push requested against an older snapshot than
- * its own, so a push sent before the dismissal arrives is rejected.
+ * Dismisses the GitHub banner and resolves once this renderer has caught up
+ * with the host. The host refuses a push requested against an older snapshot
+ * than its own, so a push sent before then is rejected. An ignored dismissal
+ * still needs the wait: another view may have just dismissed the banner.
  */
 function useDismissGithubBanner({
   dispatch,
@@ -522,7 +523,7 @@ function useDismissGithubBanner({
   }, [revision]);
   return useCallback(async () => {
     const receipt = await dispatch({ type: "BANNER_DISMISSED" });
-    if (receipt?.kind !== "applied") return;
+    if (!receipt || receipt.kind === "rejected") return;
     await new Promise<void>((resolve) => {
       const done = () => {
         clearTimeout(timer);

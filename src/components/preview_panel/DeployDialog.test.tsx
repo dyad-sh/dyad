@@ -1645,6 +1645,83 @@ describe("already hosted", () => {
     expect(screen.queryByText(/GitHub could not start the push/)).toBeNull();
   });
 
+  it("waits for the host revision when the banner was already dismissed elsewhere", async () => {
+    h.app.neonActiveBranchId = "prod";
+    h.dispatch.mockImplementation(async (event) =>
+      event.type === "BANNER_DISMISSED"
+        ? { kind: "ignored", revision: 1, reason: "no-change" }
+        : { kind: "applied", revision: 2 },
+    );
+    const view = mount();
+    const confirm = await screen.findByRole("button", {
+      name: "Review and deploy",
+    });
+    await waitFor(() =>
+      expect((confirm as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(h.dispatch).toHaveBeenCalledWith({ type: "BANNER_DISMISSED" }),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(
+      h.dispatch.mock.calls.filter(([event]) => event.type === "OP_REQUESTED"),
+    ).toHaveLength(0);
+
+    h.githubRevision = 1;
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <DeployDialog appId={1} onClose={onClose} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(h.dispatch).toHaveBeenCalledWith({
+        type: "OP_REQUESTED",
+        op: { type: "push", mode: "normal", provider: "github" },
+      }),
+    );
+  });
+
+  it("requests the push anyway when the dismissal never reaches the dialog", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      h.app.neonActiveBranchId = "prod";
+      h.dispatch.mockImplementation(async (event) =>
+        event.type === "BANNER_DISMISSED"
+          ? { kind: "applied", revision: 1 }
+          : { kind: "applied", revision: 2 },
+      );
+      mount();
+      const confirm = await screen.findByRole("button", {
+        name: "Review and deploy",
+      });
+      await waitFor(() =>
+        expect((confirm as HTMLButtonElement).disabled).toBe(false),
+      );
+      fireEvent.click(confirm);
+      await waitFor(() =>
+        expect(h.dispatch).toHaveBeenCalledWith({ type: "BANNER_DISMISSED" }),
+      );
+      expect(
+        h.dispatch.mock.calls.filter(
+          ([event]) => event.type === "OP_REQUESTED",
+        ),
+      ).toHaveLength(0);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await waitFor(() =>
+        expect(h.dispatch).toHaveBeenCalledWith({
+          type: "OP_REQUESTED",
+          op: { type: "push", mode: "normal", provider: "github" },
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("ends the push spinner on failure and allows one explicit retry", async () => {
     h.app.neonActiveBranchId = "prod";
     let rejectPush!: (error: Error) => void;

@@ -218,18 +218,33 @@ interface AppScopedDeployArgs {
   supabaseProjectId: string;
   onSnapshotCaptured?: () => void | Promise<void>;
   signal?: AbortSignal;
+  skipPruneEdgeFunctions: boolean;
+  /**
+   * With `appId`: the coordination key of the isolated worktree `appPath`
+   * is. Deploys `appPath` instead of the app's folder, and never prunes
+   * functions that worktree lacks: the app's folder and other chats'
+   * worktrees may have deployed them.
+   */
+  workspaceKey?: number;
 }
 
 /**
  * With an `appId`, admits the deploy under the app's function-deployment
- * ownership, resolves the current app path, and releases the repository and
- * provider preparation claims once the batch snapshot is captured.
+ * ownership, resolves the current app path (or uses the worktree's, with
+ * `workspaceKey`), and releases the repository and provider preparation
+ * claims once the batch snapshot is captured. A worktree deploy never
+ * prunes, whichever entry point it came through.
  */
 function withAppDeploymentOwnership<Args extends AppScopedDeployArgs, Result>(
-  { appId, ...args }: Args,
+  { appId, workspaceKey, ...rest }: Args,
   sync: Omit<DeferredSupabaseFunctionSync, "supabaseProjectId">,
-  deploy: (args: Omit<Args, "appId">) => Promise<Result>,
+  deploy: (args: Omit<Args, "appId" | "workspaceKey">) => Promise<Result>,
 ): Promise<Result> {
+  const args = {
+    ...rest,
+    skipPruneEdgeFunctions:
+      rest.skipPruneEdgeFunctions || workspaceKey !== undefined,
+  };
   if (appId === undefined) return deploy(args);
   return withSupabaseFunctionDeployment(
     {
@@ -237,6 +252,10 @@ function withAppDeploymentOwnership<Args extends AppScopedDeployArgs, Result>(
       supabaseProjectId: args.supabaseProjectId,
       signal: args.signal,
       sync,
+      sourceWorkspace:
+        workspaceKey === undefined
+          ? undefined
+          : { coordinationKey: workspaceKey, appPath: args.appPath },
     },
     (operation, appPath) =>
       deploy({
@@ -252,7 +271,6 @@ function withAppDeploymentOwnership<Args extends AppScopedDeployArgs, Result>(
 
 interface DeployAffectedSupabaseFunctionsArgs extends AppScopedDeployArgs {
   supabaseOrganizationSlug: string | null;
-  skipPruneEdgeFunctions: boolean;
   sharedModulesChanged: boolean;
   changedSharedModulePaths: string[];
   pendingFunctionDeploys: string[];
@@ -295,7 +313,10 @@ async function deployAffectedUnscoped({
   onScopeResolved,
   onSnapshotCaptured,
   signal,
-}: Omit<DeployAffectedSupabaseFunctionsArgs, "appId">): Promise<string[]> {
+}: Omit<
+  DeployAffectedSupabaseFunctionsArgs,
+  "appId" | "workspaceKey"
+>): Promise<string[]> {
   const deployArgs = {
     appPath,
     supabaseProjectId,
@@ -359,7 +380,6 @@ async function deployAffectedUnscoped({
 
 interface DeploySupabaseFunctionsArgs extends AppScopedDeployArgs {
   supabaseOrganizationSlug: string | null;
-  skipPruneEdgeFunctions: boolean;
   functionNames?: string[];
   onProgress?: (progress: SupabaseDeployProgress) => void;
   onSummary?: (summary: SupabaseDeploySummary) => void;
@@ -399,7 +419,9 @@ async function deploySupabaseFunctionsUnscoped({
   onSnapshotCaptured,
   signal,
   onSummary,
-}: Omit<DeploySupabaseFunctionsArgs, "appId">): Promise<string[]> {
+}: Omit<DeploySupabaseFunctionsArgs, "appId" | "workspaceKey">): Promise<
+  string[]
+> {
   signal?.throwIfAborted();
   const functionsDir = path.join(appPath, "supabase", "functions");
   const prunedFunctionNames: string[] = [];

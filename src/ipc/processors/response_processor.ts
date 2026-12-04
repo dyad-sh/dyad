@@ -42,6 +42,7 @@ import {
   getGitUncommittedFiles,
   hasStagedChanges,
 } from "../utils/git_utils";
+import { isMergeInProgress } from "../utils/git_worktree_utils";
 import { readSettings } from "@/main/settings";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import { writeMigrationFile } from "../utils/file_utils";
@@ -156,10 +157,19 @@ export async function processFullResponseActions(
     chatSummary,
     messageId,
     signal,
+    workspaceAppPath,
+    workspaceCoordinationKey,
   }: {
     chatSummary: string | undefined;
     messageId: number;
     signal?: AbortSignal;
+    /**
+     * The chat's isolated workspace when the changes belong there. Omitted,
+     * they apply to the app's original folder.
+     */
+    workspaceAppPath?: string;
+    /** Coordination key of that workspace (for file copies into it). */
+    workspaceCoordinationKey?: number;
   },
 ): Promise<{
   updatedFiles?: boolean;
@@ -181,7 +191,16 @@ export async function processFullResponseActions(
     return {};
   }
 
-  const appPath = getDyadAppPath(chatWithApp.app.path);
+  const appPath = workspaceAppPath ?? getDyadAppPath(chatWithApp.app.path);
+  // Edge-function deploys capture the worktree's files, not the app folder's.
+  const supabaseWorkspaceKey =
+    workspaceAppPath === undefined ? undefined : workspaceCoordinationKey;
+  // Links an isolated workspace's commits to their chat and turn; the
+  // workspace's work reaches the target branch as one squash.
+  const withCommitTrailers = (subject: string) =>
+    workspaceAppPath
+      ? `${subject}\n\nDyad-Chat: ${chatId}\nDyad-Turn: ${messageId}`
+      : subject;
   const dyadDeletePaths = getDyadDeleteTags(fullResponse);
   let preparedDeletePaths: PreparedDeletePath[];
   try {
@@ -211,6 +230,7 @@ export async function processFullResponseActions(
     try {
       await storeDbTimestampAtCurrentVersion({
         appId: chatWithApp.app.id,
+        appPath,
       });
     } catch (error) {
       logger.error("Error creating Neon branch at current version:", error);
@@ -462,6 +482,8 @@ export async function processFullResponseActions(
             signal,
             supabaseProjectId: chatWithApp.app.supabaseProjectId!,
             functionName: extractFunctionNameFromPath(filePath),
+            appPath,
+            workspaceKey: supabaseWorkspaceKey,
             organizationSlug: chatWithApp.app.supabaseOrganizationSlug ?? null,
           });
         } catch (error) {
@@ -518,6 +540,8 @@ export async function processFullResponseActions(
             signal,
             supabaseProjectId: chatWithApp.app.supabaseProjectId!,
             functionName: extractFunctionNameFromPath(tag.from),
+            appPath,
+            workspaceKey: supabaseWorkspaceKey,
             organizationSlug: chatWithApp.app.supabaseOrganizationSlug ?? null,
           });
         } catch (error) {
@@ -541,6 +565,7 @@ export async function processFullResponseActions(
               supabaseProjectId: chatWithApp.app.supabaseProjectId!,
               functionName,
               appPath,
+              workspaceKey: supabaseWorkspaceKey,
               organizationSlug:
                 chatWithApp.app.supabaseOrganizationSlug ?? null,
             });
@@ -598,6 +623,7 @@ export async function processFullResponseActions(
                 supabaseProjectId: chatWithApp.app.supabaseProjectId!,
                 functionName,
                 appPath,
+                workspaceKey: supabaseWorkspaceKey,
                 organizationSlug:
                   chatWithApp.app.supabaseOrganizationSlug ?? null,
               });
@@ -628,6 +654,15 @@ export async function processFullResponseActions(
           from: tag.from,
           to: tag.to,
           appId: chatWithApp.app.id,
+          // Into the chat's workspace; media stays in the app's own folder.
+          workspace:
+            workspaceAppPath && workspaceCoordinationKey !== undefined
+              ? {
+                  appPath: workspaceAppPath,
+                  mediaAppPath: getDyadAppPath(chatWithApp.app.path),
+                  coordinationKey: workspaceCoordinationKey,
+                }
+              : undefined,
           signal,
           isSharedModulesChanged: sharedModulesChanged,
         });
@@ -693,6 +728,7 @@ export async function processFullResponseActions(
               supabaseProjectId: chatWithApp.app.supabaseProjectId!,
               functionName,
               appPath,
+              workspaceKey: supabaseWorkspaceKey,
               organizationSlug:
                 chatWithApp.app.supabaseOrganizationSlug ?? null,
             });
@@ -719,6 +755,7 @@ export async function processFullResponseActions(
           appId: chatWithApp.app.id,
           signal,
           appPath,
+          workspaceKey: supabaseWorkspaceKey,
           supabaseProjectId: chatWithApp.app.supabaseProjectId,
           supabaseOrganizationSlug:
             chatWithApp.app.supabaseOrganizationSlug ?? null,
@@ -799,11 +836,18 @@ export async function processFullResponseActions(
           "No actual git changes detected after staging (files may have been rewritten with identical content), skipping commit",
         );
         hasChanges = false;
+      } else if (workspaceAppPath && isMergeInProgress(appPath)) {
+        // The response resolves a merge of the target branch into the chat's
+        // workspace. Dyad checks for leftover conflicts and completes the
+        // merge after the turn, so the resolution stays staged.
+        logger.log(
+          "Merge in progress in the chat's workspace; leaving changes staged",
+        );
       } else {
         // Use chat summary, if provided, or default for commit message
         let commitHash = await gitCommit({
           path: appPath,
-          message,
+          message: withCommitTrailers(message),
         });
         logger.log(`Successfully committed changes: ${changes.join(", ")}`);
 
@@ -816,7 +860,9 @@ export async function processFullResponseActions(
           try {
             commitHash = await gitCommit({
               path: appPath,
-              message: message + " + extra files edited outside of Dyad",
+              message: withCommitTrailers(
+                message + " + extra files edited outside of Dyad",
+              ),
               amend: true,
             });
             logger.log(
@@ -850,7 +896,8 @@ export async function processFullResponseActions(
       })
       .where(eq(messages.id, messageId));
 
-    if (hasChanges) {
+    // A workspace's changes reach the app's sandbox once they are merged.
+    if (hasChanges && !workspaceAppPath) {
       queueCloudSandboxSnapshotSync({
         appId: chatWithApp.app.id,
         changedPaths: [...writtenFiles, ...renamedFiles],

@@ -67,9 +67,14 @@ const ALLOWED_EXTENSIONS = [
 // be conservative and never include these directories.
 //
 // ex: https://github.com/dyad-sh/dyad/issues/727
+//
+// `.dyad` is Dyad's own metadata (media, plans, chat backups); with worktree
+// isolation only the repository's `info/exclude` may ignore it, which the
+// traversal fallback's `.gitignore` matching does not read.
 const EXCLUDED_DIRS = [
   "node_modules",
   ".git",
+  ".dyad",
   "dist",
   "build",
   ".next",

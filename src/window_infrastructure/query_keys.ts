@@ -73,6 +73,21 @@ export function queryKeysForInvalidationScope(
           ? queryKeys.uncommittedFiles.all
           : queryKeys.uncommittedFiles.byApp({ appId: scope.appId }),
       ];
+    case "workspaces":
+      return [
+        scope.appId === undefined
+          ? queryKeys.workspaces.all
+          : queryKeys.workspaces.byApp({ appId: scope.appId }),
+      ];
+    case "test-specs":
+      // The spec list and the legacy `tests/` detection both read spec
+      // files, which a merge can add, move, or remove.
+      return scope.appId === undefined
+        ? [queryKeys.tests.lists, queryKeys.tests.legacyAll]
+        : [
+            queryKeys.tests.list({ appId: scope.appId }),
+            queryKeys.tests.legacy({ appId: scope.appId }),
+          ];
     case "chat":
       return [queryKeys.chats.detail({ chatId: scope.chatId })];
     case "provider-status":

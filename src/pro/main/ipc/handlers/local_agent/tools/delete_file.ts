@@ -2,7 +2,9 @@ import fs from "node:fs";
 import { z } from "zod";
 import log from "electron-log";
 import { ToolDefinition, AgentContext, escapeXmlAttr } from "./types";
-import { lstatIfExists, prepareDeletePath } from "@/ipc/utils/path_utils";
+import { lstatIfExists } from "@/ipc/utils/path_utils";
+import { prepareAgentFileMutation } from "./agent_file_path";
+import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import { gitRemove } from "@/ipc/utils/git_utils";
 import {
   deleteSupabaseFunction,
@@ -49,8 +51,12 @@ export const deleteFileTool: ToolDefinition<z.infer<typeof deleteFileSchema>> =
       result.startsWith("File deleted,"),
 
     execute: async (args, ctx: AgentContext) => {
-      const { relativePath: operationPath, fullPath: fullFilePath } =
-        await prepareDeletePath(ctx.appPath, args.path);
+      const {
+        relativePath: operationPath,
+        fullPath: fullFilePath,
+        root,
+        inApp,
+      } = await prepareAgentFileMutation(ctx, args.path, "delete");
 
       let functionToReconcile: string | undefined;
       const didDelete = await withLock(
@@ -59,13 +65,19 @@ export const deleteFileTool: ToolDefinition<z.infer<typeof deleteFileSchema>> =
           const currentStat = lstatIfExists(fullFilePath);
           if (currentStat) {
             // Track if this is a shared module
-            if (isSharedServerModule(operationPath)) {
+            if (inApp && isSharedServerModule(operationPath)) {
               ctx.isSharedModulesChanged = true;
               ctx.sharedServerModulePaths.push(operationPath);
               ctx.onSharedServerModuleChange?.(operationPath);
             }
 
             if (currentStat.isDirectory()) {
+              if (!inApp) {
+                throw new DyadError(
+                  "Merge repair can delete individual files outside the app folder.",
+                  DyadErrorKind.Precondition,
+                );
+              }
               fs.rmdirSync(fullFilePath, { recursive: true });
             } else {
               fs.unlinkSync(fullFilePath);
@@ -74,7 +86,7 @@ export const deleteFileTool: ToolDefinition<z.infer<typeof deleteFileSchema>> =
 
             // Remove from git
             try {
-              await gitRemove({ path: ctx.appPath, filepath: operationPath });
+              await gitRemove({ path: root, filepath: operationPath });
             } catch (error) {
               logger.warn(
                 `Failed to git remove deleted file ${args.path}:`,
@@ -82,7 +94,11 @@ export const deleteFileTool: ToolDefinition<z.infer<typeof deleteFileSchema>> =
               );
             }
 
-            if (ctx.supabaseProjectId && isServerFunction(operationPath)) {
+            if (
+              inApp &&
+              ctx.supabaseProjectId &&
+              isServerFunction(operationPath)
+            ) {
               const functionName = extractFunctionNameFromPath(operationPath);
               if (ctx.allowDeploySideEffects === false) {
                 ctx.onDeferredFunctionDelete?.(functionName);
@@ -94,9 +110,10 @@ export const deleteFileTool: ToolDefinition<z.infer<typeof deleteFileSchema>> =
             logger.warn(`File to delete does not exist: ${fullFilePath}`);
           }
 
-          if (currentStat) {
+          if (currentStat && inApp) {
             queueCloudSandboxSnapshotSync({
-              appId: ctx.appId,
+              // Isolated workspace edits reach the app's sandbox once merged.
+              appId: ctx.runtimeAppId ?? ctx.appId,
               deletedPaths: [operationPath],
             });
           }
@@ -120,6 +137,7 @@ export const deleteFileTool: ToolDefinition<z.infer<typeof deleteFileSchema>> =
               supabaseProjectId: ctx.supabaseProjectId,
               functionName,
               appPath: ctx.appPath,
+              workspaceKey: ctx.workspaceCoordinationKey,
               organizationSlug: ctx.supabaseOrganizationSlug ?? null,
               signal: ctx.abortSignal,
             });
@@ -128,6 +146,8 @@ export const deleteFileTool: ToolDefinition<z.infer<typeof deleteFileSchema>> =
               appId: ctx.appId,
               supabaseProjectId: ctx.supabaseProjectId,
               functionName,
+              appPath: ctx.appPath,
+              workspaceKey: ctx.workspaceCoordinationKey,
               organizationSlug: ctx.supabaseOrganizationSlug ?? null,
               signal: ctx.abortSignal,
             });

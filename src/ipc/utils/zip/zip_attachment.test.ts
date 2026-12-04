@@ -13,6 +13,7 @@ import {
   buildArchiveManifestEntries,
   describeSkippedArchiveEntries,
   extractZipAttachment,
+  replaceWithStagedDirectory,
   toZipExtractionErrorMessage,
   withFinalizedEntryNames,
   type ExtractedArchiveSummary,
@@ -776,6 +777,52 @@ describe("extractZipAttachment", () => {
     expect(
       fs.readFileSync(path.join(mediaDir, "same-unpacked", "a.txt"), "utf8"),
     ).toBe("alpha");
+  });
+});
+
+describe("replaceWithStagedDirectory", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "dyad-replace-staged-"));
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("waits out a brief lock on the directory it replaces", async () => {
+    const destinationDir = path.join(dir, "copy");
+    const stagingDir = path.join(dir, "copy.extracting-1");
+    fs.mkdirSync(destinationDir);
+    fs.writeFileSync(path.join(destinationDir, "a.txt"), "partial");
+    fs.mkdirSync(stagingDir);
+    fs.writeFileSync(path.join(stagingDir, "a.txt"), "complete");
+    const realRename = fsPromises.rename;
+    let locked = 2;
+    const renameSpy = vi
+      .spyOn(fsPromises, "rename")
+      .mockImplementation(async (from, to) => {
+        // A scanner holds a file in the old copy for the first attempts.
+        if (from === destinationDir && locked > 0) {
+          locked--;
+          throw Object.assign(new Error("simulated scan lock"), {
+            code: "EBUSY",
+          });
+        }
+        return realRename(from, to);
+      });
+    try {
+      await replaceWithStagedDirectory({ stagingDir, destinationDir });
+    } finally {
+      renameSpy.mockRestore();
+    }
+    expect(locked).toBe(0);
+    expect(fs.readFileSync(path.join(destinationDir, "a.txt"), "utf8")).toBe(
+      "complete",
+    );
+    // Neither the staged nor the replaced copy is left behind.
+    expect(fs.readdirSync(dir)).toEqual(["copy"]);
   });
 });
 

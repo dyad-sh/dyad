@@ -347,6 +347,100 @@ describe("context compaction (integration)", () => {
     });
   });
 
+  it("lets a restore resumed after a restart find or make exactly one fork", async () => {
+    const initialCommitHash = await getCurrentCommitHash({
+      path: harness.appDir,
+    });
+    const [chatRow] = await harness.db
+      .insert(chats)
+      .values({
+        appId: harness.appId,
+        chatMode: "local-agent",
+        initialCommitHash,
+      })
+      .returning();
+    const [, , secondPrompt] = await harness.db
+      .insert(messages)
+      .values([
+        { chatId: chatRow.id, role: "user", content: "First prompt" },
+        {
+          chatId: chatRow.id,
+          role: "assistant",
+          content: "First answer",
+          sourceCommitHash: initialCommitHash,
+          commitHash: initialCommitHash,
+        },
+        { chatId: chatRow.id, role: "user", content: "Second prompt" },
+      ])
+      .returning();
+
+    const progress: RestoreRecovery[] = [];
+    const operationId = "ordinary-restore-op";
+    const result = await versionPreviewHandlerService.restoreToMessage(
+      {
+        appId: harness.appId,
+        chatId: chatRow.id,
+        messageId: secondPrompt.id,
+        restoreCodebase: true,
+        operationId,
+      },
+      undefined,
+      (checkpoint) => progress.push(checkpoint),
+    );
+    const forkId = result.createdChatId!;
+    // Recorded as soon as Git was done, with what the fork still needs: an
+    // ordinary chat's fork gets no worktree from the restore.
+    const fork = {
+      operationId,
+      chatId: chatRow.id,
+      messageId: secondPrompt.id,
+      isolatedBranch: null,
+    };
+    const recorded = progress.find(
+      (checkpoint) =>
+        checkpoint.nextStep === "chat-mutation" &&
+        "completedHead" in checkpoint,
+    );
+    expect(recorded).toMatchObject({ fork });
+    const completedHead = (recorded as { completedHead: string }).completedHead;
+
+    // Restarted after the fork was made: the same fork.
+    await expect(
+      versionPreviewHandlerService.finishRestoreFork({
+        appId: harness.appId,
+        fork,
+        completedHead,
+      }),
+    ).resolves.toBe(forkId);
+    // Restarted before it was made: one new fork, found again on a retry.
+    const beforeFork = { ...fork, operationId: "ordinary-restore-op-2" };
+    const madeId = await versionPreviewHandlerService.finishRestoreFork({
+      appId: harness.appId,
+      fork: beforeFork,
+      completedHead,
+    });
+    await expect(
+      versionPreviewHandlerService.finishRestoreFork({
+        appId: harness.appId,
+        fork: beforeFork,
+        completedHead,
+      }),
+    ).resolves.toBe(madeId);
+    for (const id of [forkId, madeId]) {
+      expect(
+        (await loadChatMessages(id)).map((message) => message.content),
+      ).toEqual(["First prompt", "First answer"]);
+    }
+    expect(
+      await harness.db.query.chats.findFirst({
+        where: (chats, { eq }) => eq(chats.id, madeId),
+      }),
+    ).toMatchObject({
+      initialCommitHash: completedHead,
+      restoreOperationId: "ordinary-restore-op-2",
+    });
+  });
+
   it("checkpoints partial files when restoring to an already-stopped generation", async () => {
     const targetCommitHash = await getCurrentCommitHash({
       path: harness.appDir,

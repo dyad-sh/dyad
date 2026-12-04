@@ -7,7 +7,7 @@ import {
   escapeXmlAttr,
   escapeXmlContent,
 } from "./types";
-import { assertMutationPathAllowed, safeJoin } from "@/ipc/utils/path_utils";
+import { prepareAgentFileMutation } from "./agent_file_path";
 import { applySearchReplace } from "@/pro/main/ipc/processors/search_replace_processor";
 import { escapeSearchReplaceMarkers } from "@/pro/shared/search_replace_markers";
 import { deploySupabaseFunction } from "@/supabase_admin/supabase_management_client";
@@ -102,14 +102,14 @@ CRITICAL REQUIREMENTS FOR USING THIS TOOL:
       );
     }
 
-    const operationPath = await assertMutationPathAllowed({
-      appPath: ctx.appPath,
-      relativePath: args.file_path,
-    });
-    const fullFilePath = safeJoin(ctx.appPath, operationPath);
+    const {
+      relativePath: operationPath,
+      fullPath: fullFilePath,
+      inApp,
+    } = await prepareAgentFileMutation(ctx, args.file_path, "write");
 
     // Track if this is a shared module
-    if (isSharedServerModule(operationPath)) {
+    if (inApp && isSharedServerModule(operationPath)) {
       ctx.isSharedModulesChanged = true;
       ctx.sharedServerModulePaths.push(operationPath);
       ctx.onSharedServerModuleChange?.(operationPath);
@@ -144,17 +144,19 @@ CRITICAL REQUIREMENTS FOR USING THIS TOOL:
 
       await fs.promises.writeFile(fullFilePath, result.content);
       logger.log(`Successfully applied search-replace to: ${fullFilePath}`);
-      queueCloudSandboxSnapshotSync({
-        appId: ctx.appId,
-        changedPaths: [operationPath],
-      });
+      if (inApp) {
+        queueCloudSandboxSnapshotSync({
+          appId: ctx.runtimeAppId ?? ctx.appId,
+          changedPaths: [operationPath],
+        });
+      }
       sendTelemetryEvent("local_agent:search_replace:success", {
         filePath: operationPath,
       });
     });
 
     // Deploy Supabase function if applicable
-    if (ctx.supabaseProjectId && isServerFunction(operationPath)) {
+    if (inApp && ctx.supabaseProjectId && isServerFunction(operationPath)) {
       try {
         const functionName = extractFunctionNameFromPath(operationPath);
         if (ctx.allowDeploySideEffects === false) {
@@ -169,6 +171,7 @@ CRITICAL REQUIREMENTS FOR USING THIS TOOL:
             supabaseProjectId: ctx.supabaseProjectId,
             functionName,
             appPath: ctx.appPath,
+            workspaceKey: ctx.workspaceCoordinationKey,
             organizationSlug: ctx.supabaseOrganizationSlug ?? null,
             signal: ctx.abortSignal,
           });

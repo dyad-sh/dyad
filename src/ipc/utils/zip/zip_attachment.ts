@@ -40,7 +40,7 @@ const FILE_CHECK_BATCH_SIZE = 32;
  * Whether `dir` is a real directory that holds every one of `files` at its
  * extracted size, so a copy cut short partway through a file is caught.
  */
-async function holdsExtractedFiles(
+export async function holdsExtractedFiles(
   dir: string,
   files: readonly ExtractedZipFile[],
 ): Promise<boolean> {
@@ -174,6 +174,52 @@ async function clearPartialCopy(dir: string): Promise<void> {
   }
 }
 
+/**
+ * Puts the finished staging directory `stagingDir` at `destinationDir`, in
+ * place of whatever is there. The old directory is moved aside first and
+ * put back if the new one cannot be installed, so readers are never left
+ * with nothing; once the new one is in place the old one is removed (best
+ * effort: media cleanup sweeps a leftover `.old-*`). Moves retry while
+ * Windows briefly holds a file inside (antivirus, the indexer), and the
+ * staged files are copied into place when the move stays blocked. The
+ * caller removes `stagingDir` if this throws.
+ */
+export async function replaceWithStagedDirectory({
+  stagingDir,
+  destinationDir,
+  signal,
+}: {
+  stagingDir: string;
+  destinationDir: string;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const retiredDir = `${destinationDir}.old-${crypto.randomUUID()}`;
+  let retired = false;
+  try {
+    await renameWithRetry(destinationDir, retiredDir);
+    retired = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  try {
+    await installStagedDirectory(stagingDir, destinationDir, signal);
+  } catch (error) {
+    if (retired) {
+      await renameWithRetry(retiredDir, destinationDir).catch(() => undefined);
+    }
+    throw error;
+  }
+  if (retired) {
+    await fs
+      .rm(retiredDir, {
+        recursive: true,
+        force: true,
+        maxRetries: RENAME_RETRY_DELAYS_MS.length,
+      })
+      .catch(() => undefined);
+  }
+}
+
 async function renameWithRetry(from: string, to: string): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -273,46 +319,22 @@ export async function extractZipAttachment({
         const now = new Date();
         await fs.utimes(destinationDir, now, now);
       } else {
-        // Move a damaged directory aside rather than deleting it, so a failed
+        // A damaged directory is moved aside, not deleted, so a failed
         // install can put it back for chats still reading its files. A real
         // directory's time is refreshed first so cleanup doesn't take it as
         // expired meanwhile; a symlink is skipped, as utimes would follow it.
-        const retiredDir = `${destinationDir}.old-${token}`;
-        let retired = false;
-        try {
-          const destinationStat = await fs
-            .lstat(destinationDir)
-            .catch(() => null);
-          if (destinationStat?.isDirectory()) {
-            const now = new Date();
-            await fs.utimes(destinationDir, now, now).catch(() => undefined);
-          }
-          await renameWithRetry(destinationDir, retiredDir);
-          retired = true;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-            throw error;
-          }
+        const destinationStat = await fs
+          .lstat(destinationDir)
+          .catch(() => null);
+        if (destinationStat?.isDirectory()) {
+          const now = new Date();
+          await fs.utimes(destinationDir, now, now).catch(() => undefined);
         }
-        try {
-          await installStagedDirectory(stagingDir, destinationDir, signal);
-        } catch (error) {
-          if (retired) {
-            await renameWithRetry(retiredDir, destinationDir).catch(
-              () => undefined,
-            );
-          }
-          throw error;
-        }
-        if (retired) {
-          await fs
-            .rm(retiredDir, {
-              recursive: true,
-              force: true,
-              maxRetries: RENAME_RETRY_DELAYS_MS.length,
-            })
-            .catch(() => undefined);
-        }
+        await replaceWithStagedDirectory({
+          stagingDir,
+          destinationDir,
+          signal,
+        });
       }
     } catch (error) {
       await fs

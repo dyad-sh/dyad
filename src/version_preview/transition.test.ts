@@ -824,6 +824,34 @@ describe("restore", () => {
     ]);
   });
 
+  it("carries the confirmed isolated restore target onto the command", () => {
+    const expectedIsolatedTarget = {
+      branch: "main",
+      tip: "a".repeat(40),
+      squash: "b".repeat(40),
+      target: "c".repeat(40),
+    };
+    const result = step(CLOSED_STATE, {
+      type: "RESTORE_TO_MESSAGE",
+      appId: APP_ID,
+      chatId: 2,
+      messageId: 3,
+      restoreCodebase: true,
+      expectedIsolatedTarget,
+    });
+    expect(commandsOf(result)).toEqual([
+      {
+        type: "restore-to-message",
+        appId: APP_ID,
+        chatId: 2,
+        messageId: 3,
+        restoreCodebase: true,
+        targetBranch: null,
+        expectedIsolatedTarget,
+      },
+    ]);
+  });
+
   it("retains preview ownership when restore-to-message leaves Git unchanged", () => {
     const result = run([
       ...toPreviewing,

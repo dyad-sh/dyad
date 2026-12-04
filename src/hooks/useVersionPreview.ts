@@ -7,6 +7,7 @@ import { showError } from "@/lib/toast";
 import {
   CLOSED_STATE,
   isRestoreRecoveryFlowState,
+  ownsHistoricalCheckout,
   type PreviewEvent,
   type PreviewState,
 } from "@/version_preview/state";
@@ -59,6 +60,9 @@ function toIntent(
         chatId: event.chatId,
         messageId: event.messageId,
         restoreCodebase: event.restoreCodebase,
+        ...(event.expectedIsolatedTarget
+          ? { expectedIsolatedTarget: event.expectedIsolatedTarget }
+          : {}),
         operationId: id,
       };
     case "OPEN":
@@ -82,6 +86,20 @@ function toIntent(
     case "SWITCH_BRANCH_FAILED":
       throw new Error(`${event.type} is a host-only version preview event`);
   }
+}
+
+/**
+ * Whether Version History currently has an older version checked out in the
+ * app's original folder. Reads only the main-owned actor, so it needs no
+ * presentation store.
+ */
+export function useVersionPreviewOwnsCheckout(appId: number | null): boolean {
+  const { projection } = useDistributedMachine(
+    versionPreviewClientDefinition,
+    versionPreviewKey(appId ?? NULL_APP_ID),
+    (snapshot) => ownsHistoricalCheckout(snapshot.state),
+  );
+  return appId !== null && projection;
 }
 
 export function useVersionPreview(appId: number | null): {

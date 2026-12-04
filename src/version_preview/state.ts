@@ -33,6 +33,45 @@ export type CurrentRepositoryAssessment =
         | "bisect";
     };
 
+/**
+ * The impact the user confirmed for restoring an isolated chat's code (see
+ * `IsolatedRestoreTargetKeySchema`); the restore refuses when it changed.
+ */
+export interface IsolatedRestoreTargetKey {
+  readonly branch: string;
+  readonly tip: string;
+  readonly squash: string;
+  readonly target: string;
+}
+
+export function sameRestoreTargetKey(
+  a: IsolatedRestoreTargetKey,
+  b: IsolatedRestoreTargetKey,
+): boolean {
+  return (
+    a.branch === b.branch &&
+    a.tip === b.tip &&
+    a.squash === b.squash &&
+    a.target === b.target
+  );
+}
+
+/**
+ * The chat a restore-to-message still has to fork once its code is restored.
+ * A restore resumed after a restart finds that fork by `operationId`, or
+ * creates it from these facts, so it never makes a second one.
+ */
+export interface RestoreForkRecovery {
+  readonly operationId: string;
+  readonly chatId: number;
+  readonly messageId: number;
+  /**
+   * The branch an isolated chat's code was restored on: the fork gets its
+   * worktree there, at the restore's commit. Null for an ordinary restore.
+   */
+  readonly isolatedBranch: string | null;
+}
+
 export type RestoreRecovery = (
   | {
       readonly preRestoreHead: string;
@@ -58,7 +97,10 @@ export type RestoreRecovery = (
       readonly repositoryOutcome: "unchanged";
       readonly nextStep: "chat-mutation" | "completed";
     }
-) & { readonly affectedChatId?: number };
+) & {
+  readonly affectedChatId?: number;
+  readonly fork?: RestoreForkRecovery;
+};
 
 export interface PreviewSession {
   /** The app that owns this session. Never substituted after creation. */
@@ -193,6 +235,7 @@ export type PreviewEvent =
       chatId: number;
       messageId: number;
       restoreCodebase: boolean;
+      expectedIsolatedTarget?: IsolatedRestoreTargetKey;
     }
   | { type: "RETRY_RETURN" }
   | { type: "ACCEPT_CURRENT_REPOSITORY" }
@@ -254,6 +297,7 @@ export type PreviewCommand =
       messageId: number;
       restoreCodebase: boolean;
       targetBranch: string | null;
+      expectedIsolatedTarget?: IsolatedRestoreTargetKey;
     }
   | { type: "notify-error"; message: string }
   | { type: "validate-current-repository"; appId: number }

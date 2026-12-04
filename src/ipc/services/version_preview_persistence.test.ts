@@ -84,6 +84,39 @@ describe("version preview persistence", () => {
     });
   });
 
+  it("retains the fork a restore-to-message still owes once its code is restored", () => {
+    const restoring = {
+      type: "restoring",
+      session: { ...session, originBranch: null, checkedOutVersionId: null },
+      fallback: "closed",
+    } as const;
+    const fork = {
+      operationId: "restore-op",
+      chatId: 3,
+      messageId: 9,
+      isolatedBranch: "main",
+    };
+    versionPreviewPersistence.checkpointRestore(7, restoring, {
+      preRestoreHead: "live-head",
+      preRestoreBranch: "main",
+      targetHead: "abc123",
+      completedHead: "restore-commit",
+      repositoryOutcome: "target-applied",
+      nextStep: "chat-mutation",
+      affectedChatId: 3,
+      fork,
+    });
+
+    expect(versionPreviewPersistence.load(7)).toMatchObject({
+      type: "restoring",
+      restoreRecovery: {
+        completedHead: "restore-commit",
+        nextStep: "chat-mutation",
+        fork,
+      },
+    });
+  });
+
   it("keeps the previous safe snapshot until restore facts are checkpointed", () => {
     versionPreviewPersistence.checkpoint(7, {
       type: "previewing",

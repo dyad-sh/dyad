@@ -55,36 +55,45 @@ Before categorizing review comments, read `rules/product-principles.md`. Use the
 
 2. **Fetch all unresolved PR review threads:**
 
-   Use the GitHub GraphQL API to get all review threads and their resolution status:
+   Use the GitHub GraphQL API to get all review threads and their resolution status. Bot-reviewed PRs often have more than 100 threads, so paginate: a single `first: 100` page silently hides unresolved threads (see "Always paginate `reviewThreads`" in `rules/git-workflow.md`). Write the query to a file (an inline `-f query='...'` with `$` variables is blocked by the sandbox hook), name the cursor variable `$endCursor` (any other name makes `--paginate` re-fetch page 1 forever), and request `pageInfo`:
 
    ```
-   gh api graphql -f query='
-     query($owner: String!, $repo: String!, $pr: Int!) {
-       repository(owner: $owner, name: $repo) {
-         pullRequest(number: $pr) {
-           reviewThreads(first: 100) {
-             nodes {
-               id
-               isResolved
-               isOutdated
-               path
-               line
-               comments(first: 10) {
-                 nodes {
-                   id
-                   databaseId
-                   body
-                   author { login }
-                   createdAt
-                 }
+   # .claude/tmp/threads.graphql
+   query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
+     repository(owner: $owner, name: $repo) {
+       pullRequest(number: $pr) {
+         reviewThreads(first: 100, after: $endCursor) {
+           pageInfo { hasNextPage endCursor }
+           nodes {
+             id
+             isResolved
+             isOutdated
+             path
+             line
+             comments(first: 10) {
+               nodes {
+                 id
+                 databaseId
+                 url
+                 body
+                 author { login }
+                 createdAt
                }
              }
            }
          }
        }
      }
-   ' -f owner=OWNER -f repo=REPO -F pr=PR_NUMBER
+   }
    ```
+
+   ```
+   gh api graphql --paginate -F query=@.claude/tmp/threads.graphql \
+     -f owner=OWNER -f repo=REPO -F pr=PR_NUMBER \
+     --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)'
+   ```
+
+   `--paginate` prints one result per page, so the `--jq` filter runs per page. Delete the query file when done.
 
    Filter to only:
    - Unresolved threads (`isResolved: false`)

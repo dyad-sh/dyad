@@ -130,6 +130,29 @@ describe.runIf(process.platform !== "win32")(
       });
     });
 
+    it("redeploys without deleting a function renamed within its own folder", async () => {
+      const functionDir = path.join(appPath, "supabase", "functions", "hello");
+      await fs.mkdir(functionDir, { recursive: true });
+      await fs.writeFile(path.join(functionDir, "handler.ts"), "handler");
+      deleteSupabaseFunction.mockRejectedValue(new Error("delete failed"));
+
+      const result = await renameFileTool.execute(
+        {
+          from: "supabase/functions/hello/handler.ts",
+          to: "supabase/functions/hello/index.ts",
+        },
+        context({ supabaseProjectId: "project-id" }),
+      );
+
+      expect(deleteSupabaseFunction).not.toHaveBeenCalled();
+      expect(deploySupabaseFunction).toHaveBeenCalledWith(
+        expect.objectContaining({ functionName: "hello" }),
+      );
+      expect(result).toBe(
+        "Successfully renamed supabase/functions/hello/handler.ts to supabase/functions/hello/index.ts",
+      );
+    });
+
     it("renames a direct final symlink entry without moving its target", async () => {
       await fs.writeFile(path.join(appPath, "target.txt"), "target");
       await fs.symlink("target.txt", path.join(appPath, "source-link"));

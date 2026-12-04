@@ -1,4 +1,5 @@
 import { INFERENCE_SOURCES } from "@/shared/inference_source";
+import { INTEGRATION_PHASES } from "@/workspace_integration/state";
 import { sql } from "drizzle-orm";
 import {
   index,
@@ -198,43 +199,57 @@ export const testBranchCleanup = sqliteTable("test_branch_cleanup", {
   projectId: text("project_id").notNull(),
 });
 
-export const chats = sqliteTable("chats", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  appId: integer("app_id")
-    .notNull()
-    .references(() => apps.id, { onDelete: "cascade" }),
-  title: text("title"),
-  executionBackend: text("execution_backend")
-    .$type<"dyad" | "claude-code">()
-    .notNull()
-    .default("dyad"),
-  claudeSessionId: text("claude_session_id"),
-  claudeSessionState: text("claude_session_state").$type<
-    "ready" | "running" | "interrupted"
-  >(),
-  initialCommitHash: text("initial_commit_hash"),
-  createdAt: integer("created_at", { mode: "timestamp" })
-    .notNull()
-    .default(sql`(unixepoch())`),
-  // Context compaction fields
-  compactedAt: integer("compacted_at", { mode: "timestamp" }),
-  compactionBackupPath: text("compaction_backup_path"),
-  pendingCompaction: integer("pending_compaction", { mode: "boolean" }),
-  chatMode: text("chat_mode").$type<StoredChatMode | null>(),
-  modelSelection: text("model_selection", {
-    mode: "json",
-  }).$type<ModelSelection | null>(),
-  // App ids referenced via `@app:Name` that stay available for the rest of the
-  // chat (agent-backed modes only). Stored on the chat rather than derived from
-  // message history so references survive compaction, which rewrites history.
-  // Ids, not paths: apps can be renamed or moved, so paths are resolved per turn.
-  referencedAppIds: text("referenced_app_ids", { mode: "json" }).$type<
-    number[] | null
-  >(),
-  isFavorite: integer("is_favorite", { mode: "boolean" })
-    .notNull()
-    .default(sql`0`),
-});
+export const chats = sqliteTable(
+  "chats",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    appId: integer("app_id")
+      .notNull()
+      .references(() => apps.id, { onDelete: "cascade" }),
+    title: text("title"),
+    executionBackend: text("execution_backend")
+      .$type<"dyad" | "claude-code">()
+      .notNull()
+      .default("dyad"),
+    claudeSessionId: text("claude_session_id"),
+    claudeSessionState: text("claude_session_state").$type<
+      "ready" | "running" | "interrupted"
+    >(),
+    initialCommitHash: text("initial_commit_hash"),
+    createdAt: integer("created_at", { mode: "timestamp" })
+      .notNull()
+      .default(sql`(unixepoch())`),
+    // Context compaction fields
+    compactedAt: integer("compacted_at", { mode: "timestamp" }),
+    compactionBackupPath: text("compaction_backup_path"),
+    pendingCompaction: integer("pending_compaction", { mode: "boolean" }),
+    chatMode: text("chat_mode").$type<StoredChatMode | null>(),
+    modelSelection: text("model_selection", {
+      mode: "json",
+    }).$type<ModelSelection | null>(),
+    // App ids referenced via `@app:Name` that stay available for the rest of the
+    // chat (agent-backed modes only). Stored on the chat rather than derived from
+    // message history so references survive compaction, which rewrites history.
+    // Ids, not paths: apps can be renamed or moved, so paths are resolved per turn.
+    referencedAppIds: text("referenced_app_ids", { mode: "json" }).$type<
+      number[] | null
+    >(),
+    isFavorite: integer("is_favorite", { mode: "boolean" })
+      .notNull()
+      .default(sql`0`),
+    /**
+     * The restore-to-message operation that created this chat as a fork. A
+     * restore that is retried after a restart finds its fork by this id
+     * instead of creating a second one.
+     */
+    restoreOperationId: text("restore_operation_id"),
+  },
+  (table) => [
+    uniqueIndex("chats_restore_operation_id_unique").on(
+      table.restoreOperationId,
+    ),
+  ],
+);
 
 export const messages = sqliteTable(
   "messages",
@@ -544,6 +559,99 @@ export const versions = sqliteTable(
   (table) => [
     // Unique constraint to prevent duplicate versions
     unique("versions_app_commit_unique").on(table.appId, table.commitHash),
+  ],
+);
+
+/**
+ * Integration progress for an isolated chat workspace. "queued" is shown as
+ * "Waiting to merge"; "paused" and "failed" carry an explanation in `detail`.
+ */
+export const WORKSPACE_INTEGRATION_STATUSES = INTEGRATION_PHASES;
+export type WorkspaceIntegrationStatus =
+  (typeof WORKSPACE_INTEGRATION_STATUSES)[number];
+
+/** One validation check run against a workspace's combined result. */
+export interface WorkspaceValidationCheck {
+  name: "install" | "type-check" | "build" | "test";
+  outcome: "passed" | "failed" | "missing" | "skipped";
+  /** Command that ran, or why nothing ran. */
+  summary: string;
+  /** Bounded tail of the command output when it failed. */
+  output?: string;
+}
+
+/**
+ * A chat's isolated Git workspace: a linked worktree on its own branch, cut
+ * from the app's branch at the time the workspace was assigned.
+ *
+ * Chats that use the app's original directory have no row. A row outlives
+ * successful integration so the chat keeps its workspace across turns. Nothing
+ * removes it automatically: the user deletes it from the chat, or it goes with
+ * the chat or the app.
+ */
+export const chatWorkspaces = sqliteTable(
+  "chat_workspaces",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    appId: integer("app_id")
+      .notNull()
+      .references(() => apps.id, { onDelete: "cascade" }),
+    chatId: integer("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    /** Absolute path of the linked worktree's root. */
+    path: text("path").notNull(),
+    /**
+     * The app's location relative to its repository root ("" for the root),
+     * so an app imported from a subdirectory maps to the same subdirectory of
+     * its worktree.
+     */
+    appSubpath: text("app_subpath").notNull().default(""),
+    /** Branch checked out in the worktree. */
+    branch: text("branch").notNull(),
+    /**
+     * The app branch this workspace integrates into, captured when the
+     * workspace was assigned. Switching the original directory to another
+     * branch pauses integration instead of retargeting it.
+     */
+    targetBranch: text("target_branch").notNull(),
+    status: text("status", {
+      enum: ["creating", "active", "removing", "unavailable"],
+    })
+      .notNull()
+      .default("creating"),
+    integrationStatus: text("integration_status", {
+      enum: WORKSPACE_INTEGRATION_STATUSES,
+    })
+      .notNull()
+      .default("idle"),
+    /** User-facing explanation for paused/failed integration. */
+    integrationDetail: text("integration_detail"),
+    /** Target commit captured for the merge currently in progress. */
+    integrationTargetCommit: text("integration_target_commit"),
+    /** Validation results for the most recent combined result. */
+    validationJson: text("validation_json", { mode: "json" }).$type<
+      WorkspaceValidationCheck[] | null
+    >(),
+    /** Automatic conflict/validation repair turns started for this attempt. */
+    repairAttempts: integer("repair_attempts").notNull().default(0),
+    /**
+     * Workspace commit whose content is already represented in the target.
+     * Initialized to the creation commit, then updated after integration or
+     * synchronization. The workspace is fully integrated while HEAD is still
+     * this commit.
+     */
+    lastIntegratedCommit: text("last_integrated_commit").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp" })
+      .notNull()
+      .default(sql`(unixepoch())`),
+    updatedAt: integer("updated_at", { mode: "timestamp" })
+      .notNull()
+      .default(sql`(unixepoch())`),
+  },
+  (table) => [
+    uniqueIndex("chat_workspaces_chat_unique").on(table.chatId),
+    index("chat_workspaces_app_idx").on(table.appId),
   ],
 );
 

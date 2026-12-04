@@ -123,6 +123,35 @@ export const queryKeys = {
       appId: number | null;
       versionId: string | null;
     }) => ["versions", appId, "changes", versionId] as const,
+    workspaceUndo: ({
+      appId,
+      chatId,
+      fromUserMessageId,
+    }: {
+      appId: number | null;
+      chatId: number | null;
+      fromUserMessageId: number | null;
+    }) =>
+      ["versions", appId, "workspace-undo", chatId, fromUserMessageId] as const,
+    restoreToMessageEligibility: ({
+      appId,
+      chatId,
+      messageId,
+      targetBranchName,
+    }: {
+      appId: number | null;
+      chatId: number | null;
+      messageId: number;
+      targetBranchName: string | null;
+    }) =>
+      [
+        "versions",
+        appId,
+        "restore-to-message",
+        chatId,
+        messageId,
+        targetBranchName,
+      ] as const,
     restoreToMessageMutation: ({ appId }: { appId: number | null }) =>
       ["restoreToMessageVersion", appId] as const,
     revertMutation: ({ appId }: { appId: number | null }) =>
@@ -137,6 +166,22 @@ export const queryKeys = {
       ["branches", appId, "current"] as const,
     inventory: ({ appId }: { appId: number }) =>
       ["branches", appId, "inventory"] as const,
+  },
+
+  // Isolated chat workspaces (worktrees) and their integration status.
+  workspaces: {
+    all: ["workspaces"] as const,
+    byApp: ({ appId }: { appId: number | null }) =>
+      ["workspaces", appId] as const,
+    overview: ({ appId }: { appId: number | null }) =>
+      ["workspaces", appId, "overview"] as const,
+    chat: ({
+      appId,
+      chatId,
+    }: {
+      appId: number | null;
+      chatId: number | null;
+    }) => ["workspaces", appId, "chat", chatId] as const,
   },
 
   uncommittedFiles: {
@@ -166,6 +211,7 @@ export const queryKeys = {
   // ─────────────────────────────────────────────────────────────────────────────
   tests: {
     all: ["tests"] as const,
+    lists: ["tests", "list"] as const,
     activeRun: ({ appId }: { appId: number | null }) =>
       ["tests", appId, "active-run"] as const,
     activeRuns: ({ appId }: { appId: number | null }) =>
@@ -180,6 +226,8 @@ export const queryKeys = {
       ["tests", appId, "recent-runs"] as const,
     list: ({ appId }: { appId: number | null }) =>
       ["tests", "list", appId] as const,
+    /** Prefix of every app's legacy `tests/` detection. */
+    legacyAll: ["tests", "legacy"] as const,
     legacy: ({ appId }: { appId: number | null }) =>
       ["tests", "legacy", appId] as const,
   },
@@ -584,6 +632,7 @@ export type AppQueryKey =
   | QueryKeyOf<
       (typeof queryKeys.uncommittedFiles)[keyof typeof queryKeys.uncommittedFiles]
     >
+  | QueryKeyOf<(typeof queryKeys.workspaces)[keyof typeof queryKeys.workspaces]>
   | QueryKeyOf<(typeof queryKeys.problems)[keyof typeof queryKeys.problems]>
   | QueryKeyOf<(typeof queryKeys.tests)[keyof typeof queryKeys.tests]>
   | QueryKeyOf<

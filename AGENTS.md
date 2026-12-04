@@ -41,9 +41,9 @@ Detailed rules and learnings are in the `rules/` directory. Read the relevant fi
 | [rules/windows-spawn.md](rules/windows-spawn.md)                           | Spawning child processes with arguments on Windows — `.cmd` shim resolution and what `cmd.exe` quoting can and cannot contain — or deleting a worktree or other tree that may contain junctions                                           |
 | [rules/i18n.md](rules/i18n.md)                                             | Adding translation keys to `src/i18n/locales/*/chat.json` or building i18n-aware chat tool cards                                                                                                                                          |
 | [rules/model-effort-and-catalog.md](rules/model-effort-and-catalog.md)     | Sending reasoning effort or output-token limits to models via the engine, editing the remote model catalog, or debugging 400s / truncation from a provider (Gemini thought signatures, OpenRouter context limits, Anthropic 4096 default) |
-
-| [rules/claude-code-backend.md](rules/claude-code-backend.md) | Claude Code backend, model picker, subscription usage, and tool presentation |
-| [rules/user-app-test-isolation.md](rules/user-app-test-isolation.md) | Changing Tests-panel database isolation: Supabase test users, Neon test data cleanup, per-test lifecycle timeouts, or the generated fixture shim |
+| [rules/claude-code-backend.md](rules/claude-code-backend.md)               | Claude Code backend, model picker, subscription usage, and tool presentation                                                                                                                                                              |
+| [rules/user-app-test-isolation.md](rules/user-app-test-isolation.md)       | Changing Tests-panel database isolation: Supabase test users, Neon test data cleanup, per-test lifecycle timeouts, or the generated fixture shim                                                                                          |
+| [rules/worktree-isolation.md](rules/worktree-isolation.md)                 | Touching isolated chat workspaces: turn workspace selection, Build-mode/proposal application, worktree Git helpers, app moves and branch renames, workspace runtimes/ports, integration queue, or Undo/Retry/Restore for isolated chats   |
 
 ## Project setup and lints
 
@@ -95,7 +95,7 @@ npm run lint:fix
 
 > **WARNING: Do NOT run `npx prettier --write` either.** Formatting is **oxfmt** via `npm run fmt` (check with `npm run fmt:check`). Prettier disagrees with oxfmt on operator/argument indentation, so it silently reformats untouched blocks in files you edited — `worker/dyad-recorder-client.js` picked up an unrelated 6-line hunk this way. `npm run fmt` reverts it, but only if you notice; check `git diff` for hunks you did not write.
 
-> **WARNING: Never run `npx oxlint --fix` or `npx oxfmt` before `node_modules` is installed.** Without the pinned local binary, `npx` downloads the _latest_ version, which can rewrite files repo-wide differently from the pinned version (observed: de-indented code blocks inside `e2e-tests/fixtures/*.md` and reflowed unrelated `src/` files). Use the lockfile-pinned `./node_modules/.bin/oxlint` / `./node_modules/.bin/oxfmt`, and check `git status` for collateral edits after any repo-wide `--fix` run.
+> **WARNING: Never run `npx oxlint --fix` or `npx oxfmt` before `node_modules` is installed.** Without the pinned local binary, `npx` downloads the _latest_ version, which can rewrite files repo-wide differently from the pinned version (observed: de-indented code blocks inside `e2e-tests/fixtures/*.md` and reflowed unrelated `src/` files). Use the lockfile-pinned `./node_modules/.bin/oxlint` / `./node_modules/.bin/oxfmt`, and check `git status` for collateral edits after any repo-wide `--fix` run. `e2e-tests/fixtures/**` and `src/prompts/guides/**` are in `.oxfmtrc.json` `ignorePatterns`, so any diff there after formatting means an unpinned oxfmt ran (it also mangles `{/* */}` into `{/_ _/}` in prompt guides). The pinned binary accepts explicit paths, but the agent shell is zsh: an unquoted `$FILES` list arrives as one argument, so `oxfmt $FILES` fails with `Expected at least one target file` (the same message as when every path is ignored); use `${=FILES}` or an array.
 
 **Type-checks**
 
@@ -168,6 +168,8 @@ Vitest's `toMatchObject({ key: undefined })` fails when `key` is absent from the
 When mocking a widely imported module such as `@/lib/schemas`, prefer a partial mock with `importOriginal` and override only the target exports. A full replacement can make unrelated transitive imports fail with `No "<export>" export is defined` as the module graph evolves.
 
 For a renderer component whose UI depends on the current route (`useRouterState`, `useNavigate`), prefer a real TanStack router over mocking `useRouterState`: `createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [path] }) })` with a root route that renders the component plus `<Outlet />`. `RouterProvider` renders asynchronously, so `await screen.findByTestId(<route marker>)` before asserting, and drive transitions with `await act(() => router.navigate({ to }))`. See `src/components/AppList.test.tsx`.
+
+A test-file `afterEach(() => vi.clearAllMocks())` clears calls but keeps `mockImplementation`/`mockResolvedValue`, so one test's implementation silently drives later tests in the file (seen as an unrelated `expected 'failed' to be 'passed'`). In such files, stub per call with `mockImplementationOnce`.
 
 When adding another suite or prerequisite to the root `test` script, keep Vitest as the final shell command. `npm test -- <path>` appends its arguments only to the final command, so placing another runner last silently turns a targeted Vitest run into the full suite.
 

@@ -100,7 +100,7 @@ export function assertDyadInternalAccessAllowed({
       .some((part) => part.toLowerCase() === ".git")
   ) {
     throw new DyadError(
-      "Cannot read Git metadata through file tools.",
+      "Cannot access Git metadata through file tools.",
       DyadErrorKind.Validation,
     );
   }

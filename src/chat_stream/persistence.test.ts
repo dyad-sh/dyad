@@ -11,6 +11,7 @@ import { DyadErrorKind } from "@/errors/dyad_error";
 import { createInMemoryTestDb, type TestDb } from "@/testing/test_db";
 import {
   assertQueueSnapshotWithinLimit,
+  awaitWorkspaceRepairIntent,
   claimQueueHead,
   disposeSessionChatQueue,
   getAcceptedMessageId,
@@ -380,6 +381,67 @@ describe("chat stream persistence", () => {
     expect(loadChatQueue(database, chatId).queue).toMatchObject([
       { intentId: "plan-turn" },
     ]);
+  });
+
+  it("does not remove a merge-conflict repair turn Dyad is waiting for", async () => {
+    const release = awaitWorkspaceRepairIntent("repair-turn");
+    try {
+      persistQueuedIntent(
+        database,
+        intent("repair-turn", "Resolve the conflicts", {
+          kind: "workspace-integration",
+          workspaceId: 3,
+        }),
+      );
+
+      await expect(
+        mutateChatQueue(database, chatId, {
+          type: "mutate-queue",
+          mutation: { type: "remove", itemId: "repair-turn" },
+          expectedQueueRevision: 1,
+          mutationId: "remove-repair",
+        }),
+      ).rejects.toMatchObject({ kind: DyadErrorKind.Precondition });
+      await expect(
+        mutateChatQueue(database, chatId, {
+          type: "mutate-queue",
+          mutation: { type: "clear" },
+          expectedQueueRevision: 1,
+          mutationId: "clear-repair",
+        }),
+      ).resolves.toMatchObject({
+        queue: [{ intentId: "repair-turn", removable: false }],
+      });
+    } finally {
+      release();
+    }
+  });
+
+  it("removes a leftover repair turn once Dyad stops waiting for it", async () => {
+    const release = awaitWorkspaceRepairIntent("repair-turn");
+    persistQueuedIntent(
+      database,
+      intent("repair-turn", "Resolve the conflicts", {
+        kind: "workspace-integration",
+        workspaceId: 3,
+      }),
+    );
+    expect(loadChatQueue(database, chatId).queue).toMatchObject([
+      { intentId: "repair-turn", removable: false },
+    ]);
+
+    // The repair was released (resolved another way) while still queued.
+    release();
+    const { queueRevision, queue } = loadChatQueue(database, chatId);
+    expect(queue).toMatchObject([{ intentId: "repair-turn", removable: true }]);
+    await expect(
+      mutateChatQueue(database, chatId, {
+        type: "mutate-queue",
+        mutation: { type: "remove", itemId: "repair-turn" },
+        expectedQueueRevision: queueRevision,
+        mutationId: "remove-repair",
+      }),
+    ).resolves.toMatchObject({ queue: [] });
   });
 
   it("clears removable entries while retaining a live plan handoff", async () => {

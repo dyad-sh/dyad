@@ -70,6 +70,24 @@ describe("QueryInvalidationBus", () => {
     bus.publish([{ family: "branches", appId: 1 }]);
     bus.publish([{ family: "problems", appId: 1 }]);
     bus.publish([{ family: "uncommitted-files", appId: 1 }]);
+    bus.publish([{ family: "workspaces", appId: 1 }]);
+    bus.publish([{ family: "workspaces", appId: 2 }]);
+    bus.publish([
+      { family: "test-specs", appId: 1 },
+      { family: "test-specs", appId: 2 },
+    ]);
+
+    // Scopes are a set keyed by `queryInvalidationScopeKey`: order is not
+    // part of the contract.
+    const scopes = bus.synchronize(bus.currentEpoch() - 1).invalidations[0]
+      .scopes;
+    expect(scopes).toHaveLength(2);
+    expect(scopes).toEqual(
+      expect.arrayContaining([
+        { family: "test-specs", appId: 1 },
+        { family: "test-specs", appId: 2 },
+      ]),
+    );
 
     expect(bus.synchronize(0).recoveryScopes).toEqual([
       { family: "apps" },
@@ -78,6 +96,8 @@ describe("QueryInvalidationBus", () => {
       { family: "branches" },
       { family: "problems" },
       { family: "uncommitted-files" },
+      { family: "workspaces" },
+      { family: "test-specs" },
     ]);
   });
 });

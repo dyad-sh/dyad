@@ -16,7 +16,7 @@ interface FakeWorker {
   name: string;
   tag: string;
   routeEnabled: boolean;
-  /** Runtime secrets by name. Their values are never read back. */
+  /** Runtime secrets by name. The real API never returns their values. */
   secrets: Record<string, string>;
 }
 
@@ -172,6 +172,19 @@ export function registerFakeCloudflare(app: Express): void {
     const { name, text } = req.body ?? {};
     worker.secrets[String(name)] = String(text);
     ok(res, { name, type: "secret_text" });
+  });
+
+  app.delete(`${account}/workers/scripts/:name/secrets/:secret`, (req, res) => {
+    if (!authed(req, res)) return;
+    const worker = state.workers.find((w) => w.name === req.params.name);
+    if (!worker) return fail(res, 404, 10007, "Worker not found");
+    if (
+      !Object.prototype.hasOwnProperty.call(worker.secrets, req.params.secret)
+    ) {
+      return fail(res, 404, 10056, "Secret not found");
+    }
+    delete worker.secrets[req.params.secret];
+    ok(res, null);
   });
 
   // No fake Worker has custom domains.

@@ -61,8 +61,20 @@ beforeEach(() => {
   updateHandlers.length = 0;
 });
 
+// Lets the handler's awaited cancel and cache write finish.
+function flush(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+const resentPlan: PlanUpdatePayload = {
+  chatId: 7,
+  title: legacyPlan.title,
+  summary: "Email login",
+  plan: legacyPlan.content,
+};
+
 describe("usePlanEvents", () => {
-  it("replaces a cached legacy plan file when write_plan resends the plan", () => {
+  it("replaces a cached legacy plan file when write_plan resends the plan", async () => {
     const { store, client, Wrapper } = makeHarness();
     const planKey = queryKeys.plans.forChat({ appId: 3, chatId: 7 });
     const otherKey = queryKeys.plans.forChat({ appId: 3, chatId: 8 });
@@ -71,14 +83,10 @@ describe("usePlanEvents", () => {
     client.setQueryData(otherKey, otherPlan);
     renderHook(() => usePlanEvents(), { wrapper: Wrapper });
 
-    act(() =>
-      updateHandlers[0]!({
-        chatId: 7,
-        title: legacyPlan.title,
-        summary: "Email login",
-        plan: legacyPlan.content,
-      }),
-    );
+    await act(async () => {
+      updateHandlers[0]!(resentPlan);
+      await flush();
+    });
 
     const savedPlan = client.getQueryData<Plan>(planKey);
     expect(savedPlan).toMatchObject({ id: "chat-7-plan", status: "draft" });
@@ -91,4 +99,53 @@ describe("usePlanEvents", () => {
     ).toBe("chat-7-plan.md");
     expect(client.getQueryData(otherKey)).toBe(otherPlan);
   });
+
+  it.each([
+    { name: "no cached plan", cached: undefined },
+    { name: "a cached legacy plan", cached: legacyPlan },
+  ])(
+    "an in-flight plan read with $name does not overwrite the update",
+    async ({ cached }) => {
+      const { store, client, Wrapper } = makeHarness();
+      const planKey = queryKeys.plans.forChat({ appId: 3, chatId: 7 });
+      if (cached) client.setQueryData(planKey, cached);
+      let finishRead: (plan: Plan) => void = () => {};
+      // The read started before main saved the draft, so it returns the
+      // old accepted plan with the same title, summary and content.
+      const read = client
+        .fetchQuery({
+          queryKey: planKey,
+          queryFn: () =>
+            new Promise<Plan>((resolve) => {
+              finishRead = resolve;
+            }),
+        })
+        .catch(() => undefined);
+      renderHook(() => usePlanEvents(), { wrapper: Wrapper });
+
+      await act(async () => {
+        updateHandlers[0]!(resentPlan);
+        await flush();
+        finishRead(legacyPlan);
+        await read;
+        await flush();
+      });
+
+      const savedPlan = client.getQueryData<Plan>(planKey);
+      expect(savedPlan?.status).not.toBe("accepted");
+      if (cached) {
+        expect(savedPlan).toMatchObject({ id: "chat-7-plan", status: "draft" });
+      } else {
+        expect(savedPlan).toBeUndefined();
+      }
+      expect(client.getQueryState(planKey)?.fetchStatus).toBe("idle");
+      expect(
+        planFileName(
+          7,
+          savedPlan ?? null,
+          store.get(planStateAtom).plansByChatId.get(7),
+        ),
+      ).toBe("chat-7-plan.md");
+    },
+  );
 });

@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import type { PropsWithChildren } from "react";
@@ -59,6 +63,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  onlineManager.setOnline(true);
 });
 
 describe("usePlan", () => {
@@ -78,6 +83,25 @@ describe("usePlan", () => {
     expect(getPlanForChatMock).toHaveBeenCalledWith({ appId: 3, chatId: 7 });
     expect(result.current.savedPlan).toEqual(legacyPlan);
     expect(client.getQueryData(planKey)).toEqual(legacyPlan);
+  });
+
+  it("loads a saved legacy plan on a fresh mount while offline", async () => {
+    onlineManager.setOnline(false);
+    getPlanForChatMock.mockResolvedValue(legacyPlan);
+    const { store, Wrapper } = makeHarness();
+
+    const { result } = renderHook(() => usePlan(), { wrapper: Wrapper });
+
+    await waitFor(() => expect(result.current.savedPlan).toEqual(legacyPlan));
+    expect(getPlanForChatMock).toHaveBeenCalledWith({ appId: 3, chatId: 7 });
+    expect(store.get(planStateAtom).plansByChatId.has(7)).toBe(true);
+    expect(
+      planFileName(
+        7,
+        result.current.savedPlan ?? null,
+        store.get(planStateAtom).plansByChatId.get(7),
+      ),
+    ).toBe("chat-7-20260101.md");
   });
 
   it("keeps a legacy plan's file name after no component reads the plan for longer than the default gcTime", async () => {

@@ -36,6 +36,8 @@ export function usePlan({ enabled = true }: { enabled?: boolean } = {}) {
     },
     enabled: !!appId && !!chatId && !hasPlanInMemory && enabled,
     staleTime: 1000 * 60 * 5, // 5 minutes
+    // Local IPC read: do not pause it when Chromium reports offline.
+    networkMode: "always",
     // The query is disabled while the plan is in memory, so it does not
     // refetch. Keep the loaded plan for the session: the plan file name
     // tooltips read its slug (for example a legacy `chat-N-<date>` file) from

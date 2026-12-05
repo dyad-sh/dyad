@@ -9,6 +9,7 @@ import {
 import { appendNitroRules, restoreAiRules } from "@/ipc/utils/ai_rules_patcher";
 import {
   addNitroToViteConfig,
+  prepareNitroViteConfig,
   restoreViteConfig,
   ViteConfigBackup,
 } from "@/ipc/utils/vite_config_patcher";
@@ -191,12 +192,15 @@ export async function ensureNitroOnViteApp(
       "utf8",
     );
 
-    viteConfigBackup = await addNitroToViteConfig(appPath);
-
+    // Checked before the install, because once `nitro` is in package.json
+    // later calls treat the app as converted; written after it, because a
+    // running preview reloads on the change and must find `nitro/vite`.
+    await prepareNitroViteConfig(appPath);
     const result = await installPackages({
       packages: NITRO_DEPENDENCIES,
       appPath,
     });
+    viteConfigBackup = await addNitroToViteConfig(appPath);
     // After the install, because the backup taken here is what a rollback
     // restores: taken earlier it would also revert the dependencies the
     // install just wrote, leaving package.json without nitro while

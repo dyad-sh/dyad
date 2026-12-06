@@ -320,6 +320,29 @@ describe("collectProcessCensusNow", () => {
     }
   });
 
+  it("leaves out a server first reported while its snapshot runs", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(0);
+      sample([100], 0, async () => entriesFor([100]));
+      await flush();
+      vi.setSystemTime(100_000);
+      const result = await collectProcessCensusNow({
+        roots: { devServers: [{ appId: 1, pid: 100 }], mcpServers: [] },
+        electronPids: [MAIN],
+        mainPid: MAIN,
+        snapshot: async () => {
+          // A heartbeat reports a new dev server mid-snapshot.
+          sample([100, 200], 100_000, deferredSnapshot().snapshot);
+          return entriesFor([100, 200]);
+        },
+      });
+      expect(result?.census.leftovers).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("falls back to the periodic census only for the same servers", async () => {
     sample([100], 0, async () => entriesFor([100]));
     await flush();

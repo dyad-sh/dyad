@@ -422,7 +422,7 @@ export async function collectProcessCensusNow(
   // Fixed before the snapshot runs, so a periodic one finishing meanwhile
   // cannot shorten the interval to a few seconds.
   const baseline = previousSnapshot;
-  const baselineTracked = tracked;
+  const baselineTracked = new Map(tracked);
   try {
     const entries = await snapshot();
     const { census, otherPrograms } = buildProcessCensus({

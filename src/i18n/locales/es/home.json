@@ -202,7 +202,7 @@
     "otherProgramsNeedSession": "Se envían con la sesión de chat.",
     "otherProgramsByCpu": "Más activos por CPU",
     "otherProgramsByMemory": "Más grandes por memoria",
-    "otherProgramsNone": "No se midió ningún otro programa.",
+    "otherProgramsNone": "Ningún otro programa estaba lo bastante activo como para mostrarlo.",
     "settingsLabel": "Ajustes",
     "notAvailable": "No disponible",
     "screenshot": "Captura de pantalla",

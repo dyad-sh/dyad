@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import log from "electron-log";
+import { buildWindowsCommandInvocation } from "../ipc/utils/windows_command";
 import {
   summarizeDevServerMemory,
   type DevServerMemorySample,
@@ -38,8 +39,9 @@ const MIN_EXPORT_INTERVAL_MS = 30_000;
 // PowerShell start-up), so it is taken every few minutes rather than on
 // every 30s heartbeat. The cadence does not change under load: the extra
 // work would land exactly when the machine can least afford it. The one
-// exception is a single extra snapshot when the machine's CPU first turns
-// high, so the busy period is measured on its own.
+// exception is a busy period: an extra snapshot when the machine's CPU
+// turns high, and another once it drops, so the busy period lies between
+// two snapshots and is measured on its own.
 export const PROCESS_SAMPLE_INTERVAL_MS = 5 * 60_000;
 export const HIGH_SYSTEM_CPU_PERCENT = 80;
 const HIGH_CPU_MIN_GAP_MS = 60_000;
@@ -64,12 +66,18 @@ function execCapture(
   file: string,
   args: string[],
   timeoutMs: number,
+  verbatimArguments?: boolean,
 ): Promise<{ stdout: string; pid: number | undefined }> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       file,
       args,
-      { timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true },
+      {
+        timeout: timeoutMs,
+        maxBuffer: MAX_OUTPUT_BYTES,
+        windowsHide: true,
+        windowsVerbatimArguments: verbatimArguments,
+      },
       (error, stdout) => {
         if (error) {
           reject(error);
@@ -99,15 +107,17 @@ export async function snapshotProcessTable({
     // because Name and CommandLine can contain spaces. Output is UTF-8 so
     // names outside the console code page survive. The start time is in
     // milliseconds, 0 when Windows does not give one.
+    const invocation = buildWindowsCommandInvocation(powershell, [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,PrivatePageCount,KernelModeTime,UserModeTime,CreationDate,Name,CommandLine | ForEach-Object { $_.ProcessId, $_.ParentProcessId, $_.PrivatePageCount, $_.KernelModeTime, $_.UserModeTime, [long]($_.CreationDate.Ticks / 10000), $_.Name, $_.CommandLine -join [char]9 }",
+    ]);
     const { stdout, pid } = await execCapture(
-      powershell,
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,PrivatePageCount,KernelModeTime,UserModeTime,CreationDate,Name,CommandLine | ForEach-Object { $_.ProcessId, $_.ParentProcessId, $_.PrivatePageCount, $_.KernelModeTime, $_.UserModeTime, [long]($_.CreationDate.Ticks / 10000), $_.Name, $_.CommandLine -join [char]9 }",
-      ],
+      invocation.command,
+      invocation.args,
       powershellTimeoutMs,
+      invocation.useVerbatimArguments,
     );
     return withoutProcessTree(parseWindowsCensusTable(stdout), pid);
   }
@@ -223,8 +233,11 @@ let requestedDevServersKey: string | null = null;
 let attemptedRootsKey: string | null = null;
 let sampleInFlight = false;
 let lastSampleStartedAt = 0;
-// Set when the extra high-CPU snapshot was taken; cleared once CPU drops.
+// Whether CPU was high when the last snapshot started. While it is, the
+// next heartbeat with normal CPU takes a snapshot to close the busy period.
 let highCpuSampled = false;
+// The roots of the census in latestCensus.
+let latestCensusRootsKey: string | null = null;
 
 function pidSetKey(pids: number[]): string {
   return [...pids].sort((a, b) => a - b).join(",");
@@ -268,8 +281,8 @@ export interface ProcessSample {
  * shell-out runs asynchronously and lands in a later heartbeat.
  *
  * A snapshot is due on the first call, when the set of dev-server or
- * MCP-server roots changes, every PROCESS_SAMPLE_INTERVAL_MS, and once
- * when the machine's CPU first turns high.
+ * MCP-server roots changes, every PROCESS_SAMPLE_INTERVAL_MS, when the
+ * machine's CPU turns high, and when it drops again.
  */
 export function getProcessSample(input: ProcessSampleInput): ProcessSample {
   const { roots, now, systemCpuPercent } = input;
@@ -291,16 +304,15 @@ export function getProcessSample(input: ProcessSampleInput): ProcessSample {
 
   const highCpu =
     systemCpuPercent !== null && systemCpuPercent >= HIGH_SYSTEM_CPU_PERCENT;
-  if (!highCpu) highCpuSampled = false;
   const key = rootsKey(roots);
+  // CPU turned high, or dropped after a snapshot taken while it was high.
+  const busyPeriodEdge = highCpu !== highCpuSampled;
   const due =
     key !== attemptedRootsKey ||
     now - lastSampleStartedAt >= PROCESS_SAMPLE_INTERVAL_MS ||
-    (highCpu &&
-      !highCpuSampled &&
-      now - lastSampleStartedAt >= HIGH_CPU_MIN_GAP_MS);
+    (busyPeriodEdge && now - lastSampleStartedAt >= HIGH_CPU_MIN_GAP_MS);
   if (!sampleInFlight && due) {
-    if (highCpu) highCpuSampled = true;
+    highCpuSampled = highCpu;
     startSample(input, devServersKey, key);
   }
 
@@ -333,6 +345,7 @@ function startSample(
       });
       previousSnapshot = { entries, sampledAt };
       latestCensus = result.census;
+      latestCensusRootsKey = key;
       latestOtherPrograms = result.otherPrograms;
       // A root this snapshot did not find has exited and is forgotten,
       // unless it was first reported after the snapshot started.
@@ -394,7 +407,11 @@ export async function collectProcessCensusNow(
     previousSnapshot &&
     Date.now() - previousSnapshot.sampledAt < MIN_EXPORT_INTERVAL_MS &&
     latestCensus &&
-    latestOtherPrograms
+    latestOtherPrograms &&
+    // Only while its dev servers and MCP servers are still the current
+    // ones, and no snapshot for newer ones is running.
+    latestCensusRootsKey === rootsKey(input.roots) &&
+    !sampleInFlight
   ) {
     return { census: latestCensus, otherPrograms: latestOtherPrograms };
   }
@@ -433,4 +450,5 @@ export function resetProcessSamplerForTesting(): void {
   sampleInFlight = false;
   lastSampleStartedAt = 0;
   highCpuSampled = false;
+  latestCensusRootsKey = null;
 }

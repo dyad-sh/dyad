@@ -199,7 +199,7 @@
     "otherProgramsNeedSession": "随聊天会话一起发送。",
     "otherProgramsByCpu": "CPU 占用最高",
     "otherProgramsByMemory": "内存占用最高",
-    "otherProgramsNone": "未测量到其他程序。",
+    "otherProgramsNone": "没有其他程序繁忙到需要列出。",
     "settingsLabel": "设置",
     "notAvailable": "不可用",
     "screenshot": "屏幕截图",

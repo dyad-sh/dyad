@@ -130,7 +130,7 @@ describe("getProcessSample", () => {
     expect(snapshot).toHaveBeenCalledTimes(2);
   });
 
-  it("takes one extra snapshot when the machine's CPU turns high", async () => {
+  it("takes a snapshot when CPU turns high and another when it drops", async () => {
     const snapshot = vi.fn(async () => entriesFor([]));
     sample([], 0, snapshot);
     await flush();
@@ -141,12 +141,48 @@ describe("getProcessSample", () => {
     expect(snapshot).toHaveBeenCalledTimes(2);
     await flush();
     // Still high: no more until the interval.
-    sample([], 150_000, snapshot, 95);
+    sample([], 90_000, snapshot, 95);
     expect(snapshot).toHaveBeenCalledTimes(2);
-    // CPU drops, then rises again: one more.
-    sample([], 180_000, snapshot, 20);
-    sample([], 240_000, snapshot, 90);
+    // CPU drops, but too soon after the last snapshot: the next heartbeat
+    // with normal CPU closes the busy period.
+    sample([], 100_000, snapshot, 20);
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    sample([], 120_000, snapshot, 20);
     expect(snapshot).toHaveBeenCalledTimes(3);
+    await flush();
+    // Normal CPU: nothing more until the interval.
+    sample([], 180_000, snapshot, 20);
+    expect(snapshot).toHaveBeenCalledTimes(3);
+    // High again: a new busy period.
+    sample([], 240_000, snapshot, 90);
+    expect(snapshot).toHaveBeenCalledTimes(4);
+  });
+
+  it("reuses a recent census for an export only for the same servers", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(0);
+      sample([100], 0, async () => entriesFor([100], 0));
+      await flush();
+      vi.setSystemTime(5_000);
+      const snapshot = vi.fn(async () => entriesFor([100, 200], 1));
+      // A second dev server started since the last snapshot.
+      await collectProcessCensusNow({
+        roots: {
+          devServers: [
+            { appId: 1, pid: 100 },
+            { appId: 2, pid: 200 },
+          ],
+          mcpServers: [],
+        },
+        electronPids: [MAIN],
+        mainPid: MAIN,
+        snapshot,
+      });
+      expect(snapshot).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("forgets a root that exited before any snapshot found it", async () => {

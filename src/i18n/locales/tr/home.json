@@ -202,7 +202,7 @@
     "otherProgramsNeedSession": "Sohbet oturumuyla birlikte gönderilir.",
     "otherProgramsByCpu": "CPU'ya göre en yoğun",
     "otherProgramsByMemory": "Belleğe göre en büyük",
-    "otherProgramsNone": "Başka program ölçülmedi.",
+    "otherProgramsNone": "Listelenecek kadar yoğun başka bir program yoktu.",
     "settingsLabel": "Ayarlar",
     "notAvailable": "Kullanılamıyor",
     "screenshot": "Ekran görüntüsü",

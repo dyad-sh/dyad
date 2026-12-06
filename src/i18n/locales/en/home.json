@@ -204,7 +204,7 @@
     "otherProgramsNeedSession": "Sent with the chat session.",
     "otherProgramsByCpu": "Busiest by CPU",
     "otherProgramsByMemory": "Largest by Memory",
-    "otherProgramsNone": "No other programs were measured.",
+    "otherProgramsNone": "No other programs were busy enough to list.",
     "settingsLabel": "Settings",
     "notAvailable": "Not available",
     "screenshot": "Screenshot",

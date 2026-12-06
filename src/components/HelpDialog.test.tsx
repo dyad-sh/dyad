@@ -795,7 +795,7 @@ describe("HelpDialog disclosures", () => {
     expect(sent.codebase).toBe("codebase");
   });
 
-  it("says no other programs were measured when the list is empty", async () => {
+  it("says no other programs were busy when the list is empty", async () => {
     // Before two snapshots exist there is nothing to rank by CPU.
     mocks.getSessionDebugBundle.mockResolvedValue({
       ...otherProgramsBundle,
@@ -810,7 +810,7 @@ describe("HelpDialog disclosures", () => {
     }
 
     expect(
-      await screen.findByText("No other programs were measured."),
+      await screen.findByText("No other programs were busy enough to list."),
     ).toBeTruthy();
     expect(screen.queryByText("Busiest by CPU")).toBeNull();
   });

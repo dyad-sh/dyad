@@ -203,6 +203,7 @@
     "otherProgramsByCpu": "Más activos por CPU",
     "otherProgramsByMemory": "Más grandes por memoria",
     "otherProgramsNone": "Ningún otro programa estaba lo bastante activo como para mostrarlo.",
+    "otherProgramsUnmeasured": "No se pudieron medir los otros programas.",
     "settingsLabel": "Ajustes",
     "notAvailable": "No disponible",
     "screenshot": "Captura de pantalla",

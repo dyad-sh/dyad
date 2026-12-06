@@ -205,6 +205,7 @@
     "otherProgramsByCpu": "Busiest by CPU",
     "otherProgramsByMemory": "Largest by Memory",
     "otherProgramsNone": "No other programs were busy enough to list.",
+    "otherProgramsUnmeasured": "Other programs couldn't be measured.",
     "settingsLabel": "Settings",
     "notAvailable": "Not available",
     "screenshot": "Screenshot",

@@ -203,6 +203,7 @@
     "otherProgramsByCpu": "CPU'ya göre en yoğun",
     "otherProgramsByMemory": "Belleğe göre en büyük",
     "otherProgramsNone": "Listelenecek kadar yoğun başka bir program yoktu.",
+    "otherProgramsUnmeasured": "Diğer programlar ölçülemedi.",
     "settingsLabel": "Ayarlar",
     "notAvailable": "Kullanılamıyor",
     "screenshot": "Ekran görüntüsü",

@@ -796,7 +796,7 @@ describe("HelpDialog disclosures", () => {
   });
 
   it("says no other programs were busy when the list is empty", async () => {
-    // Before two snapshots exist there is nothing to rank by CPU.
+    // Measured, but nothing reached 5% of a core, as on an idle machine.
     mocks.getSessionDebugBundle.mockResolvedValue({
       ...otherProgramsBundle,
       otherPrograms: { ...otherProgramsBundle.otherPrograms, topByCpu: [] },
@@ -813,6 +813,32 @@ describe("HelpDialog disclosures", () => {
       await screen.findByText("No other programs were busy enough to list."),
     ).toBeTruthy();
     expect(screen.queryByText("Busiest by CPU")).toBeNull();
+  });
+
+  it("says other programs could not be measured without CPU data", async () => {
+    // Before two snapshots exist, or when the snapshot failed.
+    mocks.getSessionDebugBundle.mockResolvedValue({
+      ...otherProgramsBundle,
+      otherPrograms: {
+        ...otherProgramsBundle.otherPrograms,
+        intervalSeconds: null,
+        topByCpu: [],
+      },
+      memoryDiagnostics: {
+        topProcesses: { captured: false, reason: "no memory pressure" },
+      },
+    });
+    await openForm();
+    for (const summary of screen.getAllByText("Show what will be sent")) {
+      fireEvent.click(summary);
+    }
+
+    expect(
+      await screen.findByText("Other programs couldn't be measured."),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText("No other programs were busy enough to list."),
+    ).toBeNull();
   });
 
   it("offers no session when there is no chat open", async () => {

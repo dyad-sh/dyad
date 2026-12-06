@@ -199,6 +199,7 @@
     "otherProgramsByCpu": "CPU 사용량 상위",
     "otherProgramsByMemory": "메모리 사용량 상위",
     "otherProgramsNone": "목록에 표시할 만큼 바쁜 다른 프로그램이 없었습니다.",
+    "otherProgramsUnmeasured": "다른 프로그램을 측정할 수 없었습니다.",
     "settingsLabel": "설정",
     "notAvailable": "사용할 수 없음",
     "screenshot": "스크린샷",

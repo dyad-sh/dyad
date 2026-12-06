@@ -394,7 +394,10 @@ export function ReportDisclosures({
             </div>
           ) : (
             <p className="text-xs text-muted-foreground">
-              {t("home:report.otherProgramsNone")}
+              {/* CPU needs two snapshots; without them nothing was ranked. */}
+              {bundle.otherPrograms?.intervalSeconds != null
+                ? t("home:report.otherProgramsNone")
+                : t("home:report.otherProgramsUnmeasured")}
             </p>
           ))}
         {!bundle && !bundleLoading && (

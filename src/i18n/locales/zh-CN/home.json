@@ -200,6 +200,7 @@
     "otherProgramsByCpu": "CPU 占用最高",
     "otherProgramsByMemory": "内存占用最高",
     "otherProgramsNone": "没有其他程序繁忙到需要列出。",
+    "otherProgramsUnmeasured": "无法测量其他程序。",
     "settingsLabel": "设置",
     "notAvailable": "不可用",
     "screenshot": "屏幕截图",

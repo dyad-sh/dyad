@@ -192,6 +192,7 @@
     "otherProgramsByCpu": "Les plus actifs (processeur)",
     "otherProgramsByMemory": "Les plus gourmands (mémoire)",
     "otherProgramsNone": "Aucun autre programme n'était assez actif pour être listé.",
+    "otherProgramsUnmeasured": "Les autres programmes n'ont pas pu être mesurés.",
     "settingsLabel": "Paramètres",
     "notAvailable": "Non disponible",
     "screenshot": "Capture d'écran",

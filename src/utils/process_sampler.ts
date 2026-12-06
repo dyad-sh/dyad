@@ -403,37 +403,43 @@ export async function collectProcessCensusNow(
         powershellTimeoutMs: EXPORT_POWERSHELL_TIMEOUT_MS,
       }),
   } = input;
+  // The periodic census, if it is for the current dev servers and MCP
+  // servers.
+  const periodic = () =>
+    latestCensus &&
+    latestOtherPrograms &&
+    latestCensusRootsKey === rootsKey(input.roots)
+      ? { census: latestCensus, otherPrograms: latestOtherPrograms }
+      : null;
   if (
     previousSnapshot &&
     Date.now() - previousSnapshot.sampledAt < MIN_EXPORT_INTERVAL_MS &&
-    latestCensus &&
-    latestOtherPrograms &&
-    // Only while its dev servers and MCP servers are still the current
-    // ones, and no snapshot for newer ones is running.
-    latestCensusRootsKey === rootsKey(input.roots) &&
     !sampleInFlight
   ) {
-    return { census: latestCensus, otherPrograms: latestOtherPrograms };
+    const recent = periodic();
+    if (recent) return recent;
   }
+  // Fixed before the snapshot runs, so a periodic one finishing meanwhile
+  // cannot shorten the interval to a few seconds.
+  const baseline = previousSnapshot;
+  const baselineTracked = tracked;
   try {
     const entries = await snapshot();
     const { census, otherPrograms } = buildProcessCensus({
       current: entries,
       sampledAt: Date.now(),
-      previous: previousSnapshot,
+      previous: baseline,
       mainPid: input.mainPid,
       electronPids: input.electronPids,
       roots: input.roots,
-      tracked,
+      tracked: baselineTracked,
     });
     return { census, otherPrograms };
   } catch (error) {
     logger.warn("Failed to take a process census:", error);
-    if (latestCensus && latestOtherPrograms) {
-      // The periodic one is older but better than nothing.
-      return { census: latestCensus, otherPrograms: latestOtherPrograms };
-    }
-    return null;
+    // The periodic one is older but better than nothing; grouped under
+    // other servers, it would mislead.
+    return periodic();
   }
 }
 

@@ -291,6 +291,63 @@ describe("collectProcessCensusNow", () => {
     }
   });
 
+  it("keeps its baseline when a periodic snapshot finishes meanwhile", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(0);
+      sample([100], 0, async () => entriesFor([100], 0));
+      await flush();
+      // A periodic snapshot is running when the export starts.
+      vi.setSystemTime(PROCESS_SAMPLE_INTERVAL_MS);
+      const periodic = deferredSnapshot();
+      sample([100], PROCESS_SAMPLE_INTERVAL_MS, periodic.snapshot);
+      const result = await collectProcessCensusNow({
+        roots: { devServers: [{ appId: 1, pid: 100 }], mcpServers: [] },
+        electronPids: [MAIN],
+        mainPid: MAIN,
+        snapshot: async () => {
+          // The periodic one lands first, seconds before the export's.
+          periodic.resolve(entriesFor([100], 150));
+          await flush();
+          vi.setSystemTime(PROCESS_SAMPLE_INTERVAL_MS + 5_000);
+          return entriesFor([100], 155);
+        },
+      });
+      // Measured over the 305 s since the first snapshot, not the last 5 s.
+      expect(result?.census.intervalSeconds).toBe(305);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back to the periodic census only for the same servers", async () => {
+    sample([100], 0, async () => entriesFor([100]));
+    await flush();
+    const failing = async () => {
+      throw new Error("powershell timed out");
+    };
+    const input = { electronPids: [MAIN], mainPid: MAIN, snapshot: failing };
+    await expect(
+      collectProcessCensusNow({
+        ...input,
+        roots: { devServers: [{ appId: 1, pid: 100 }], mcpServers: [] },
+      }),
+    ).resolves.not.toBeNull();
+    // Another dev server started since: the old grouping would mislead.
+    await expect(
+      collectProcessCensusNow({
+        ...input,
+        roots: {
+          devServers: [
+            { appId: 1, pid: 100 },
+            { appId: 2, pid: 200 },
+          ],
+          mcpServers: [],
+        },
+      }),
+    ).resolves.toBeNull();
+  });
+
   it("is null when the snapshot fails and none was taken before", async () => {
     await expect(
       collectProcessCensusNow({

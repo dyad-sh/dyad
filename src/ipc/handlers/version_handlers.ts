@@ -2,6 +2,7 @@ import { db } from "../../db";
 import { supportsSupabaseFunctionDeploys } from "@/supabase_admin/supabase_function_sync_skip";
 import { getActiveWorkspaceForChat } from "@/ipc/services/chat_workspace_store";
 import { chatWorkspaceService } from "@/ipc/services/chat_workspace_service";
+import { workspaceIntegrationQueue } from "@/ipc/services/workspace_integration_queue";
 import { assertCanUndoChatTurn } from "@/ipc/utils/workspace_repair_history";
 import {
   getTurnPrompt,
@@ -1084,6 +1085,38 @@ function isolatedRestoreSummary(plan: IsolatedRestorePlan): string {
   return plan.laterCommitCount + plan.droppedTurnCount > 0
     ? ` Changes that landed on ${plan.branch} after it were rolled back; they stay in Version History.`
     : "";
+}
+
+export const RESTORE_PAUSED_MERGE_REASON =
+  "The app was restored to before an earlier response from this chat, so Dyad stopped merging this chat's newer work. Retry the merge to add it on top of the restored version.";
+
+/**
+ * An isolated restore rolls the branch back to before a chat's response, but
+ * that chat's newer responses may still be merging: the attempt would merge
+ * the restore and land them on top, bringing back work the user just rolled
+ * back. Pause those attempts; Retry merge lands them on purpose. `chatIds`
+ * are the chat restored in and, for a fork, the chat whose worktree made the
+ * squash. Call under the restore's repository claim, so no fast-forward lands
+ * in between. Returns how many merges were paused.
+ */
+function pauseMergesSupersededByRestore(
+  plan: IsolatedRestorePlan,
+  chatIds: number[],
+): number {
+  let paused = 0;
+  for (const chatId of new Set(chatIds)) {
+    const workspace = getActiveWorkspaceForChat(chatId);
+    if (workspace?.targetBranch !== plan.branch) continue;
+    if (
+      workspaceIntegrationQueue.pauseSupersededAttempt(
+        workspace.id,
+        RESTORE_PAUSED_MERGE_REASON,
+      )
+    ) {
+      paused++;
+    }
+  }
+  return paused;
 }
 
 type ChatRow = typeof chats.$inferSelect;
@@ -2467,6 +2500,16 @@ export function registerVersionHandlers() {
               }
             }
             restoreCompletion = result.restoreCompletion;
+            if (
+              latestIsolated &&
+              restoreCompletion &&
+              pauseMergesSupersededByRestore(latestIsolated, [
+                chatId,
+                latestIsolated.sourceChatId,
+              ]) > 0
+            ) {
+              successMessage = `${successMessage} Newer responses from this chat that were still merging were paused; retry the merge in that chat to add them.`;
+            }
           }
 
           // Anchor the forked chat to the version it actually starts from. When we

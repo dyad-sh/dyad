@@ -20,7 +20,7 @@ import {
   readIntegrationState,
   type ChatWorkspaceRow,
 } from "@/ipc/services/chat_workspace_store";
-import { listUncommittedPaths } from "@/ipc/utils/git_worktree_utils";
+import { hasOnlyInstallWrittenChanges } from "@/ipc/services/workspace_integration_queue";
 import {
   getUnavailableWorkspaceUndoReason,
   getWorkspaceTurnsToUndo,
@@ -31,11 +31,14 @@ import { workspaceRuntimeId } from "../../../shared/workspace_runtime_id";
 import { workspaceContracts } from "../types/workspace";
 import { createTypedHandler } from "./base";
 
-/** Errs toward "yes", so the delete dialog warns when Git can't tell. */
+/**
+ * Errs toward "yes", so the delete dialogs warn when Git can't tell. A
+ * lockfile a preview install rewrote is not the chat's work.
+ */
 async function hasUnmergedWork(workspace: ChatWorkspaceRow): Promise<boolean> {
   try {
     if (!(await isWorkspaceIntegrated(workspace))) return true;
-    return (await listUncommittedPaths(workspace.path)).length > 0;
+    return !(await hasOnlyInstallWrittenChanges(workspace.path));
   } catch {
     return true;
   }

@@ -67,6 +67,7 @@ import {
   ensureNitroIfVite,
   type EnsureNitroResult,
 } from "../utils/nitro_setup";
+import { commitDyadSetupWhenFree } from "../services/app_folder_setup_commit";
 import { getDyadAppPath, getUserDataPath } from "@/paths/paths";
 import path from "node:path";
 import { gitCurrentBranch } from "../utils/git_utils";
@@ -183,6 +184,25 @@ function withAppsLocked<T>(appIds: number[], fn: () => Promise<T>): Promise<T> {
     },
     () => withAppsLocked(rest, fn),
   );
+}
+
+/**
+ * The Nitro server layer is written into the app's folder. When chats work in
+ * worktrees nothing commits it there, so they would never get it (their
+ * agent is still told the app has one) and every merge touching
+ * package.json or the Vite config would wait on it: commit it once this
+ * handler's claims are released. Not on failure: the setup was rolled back.
+ */
+function commitNitroSetupForChats(
+  appId: number,
+  nitroSetup: EnsureNitroResult | null,
+): void {
+  if (!nitroSetup?.files.length) return;
+  void commitDyadSetupWhenFree({
+    appId,
+    paths: nitroSetup.files,
+    message: "Set up the Nitro server layer for Neon",
+  });
 }
 
 async function restoreEnvFileSnapshot({
@@ -416,6 +436,7 @@ export function registerNeonHandlers() {
         logger.info(
           `Successfully created Neon project: ${project.id} with main branch: ${mainBranch.id} and development branch: ${developmentBranch.id} for app ${appId}`,
         );
+        commitNitroSetupForChats(appId, nitroSetup);
         return {
           id: project.id,
           name: project.name,
@@ -808,6 +829,7 @@ export function registerNeonHandlers() {
       logger.info(
         `Successfully linked Neon project ${projectId} to app ${appId}`,
       );
+      commitNitroSetupForChats(appId, nitroSetup);
       return {
         success: true,
         warning: combineWarnings(...nitroSetup.warningMessages, warning),

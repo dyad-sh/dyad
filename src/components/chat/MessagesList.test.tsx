@@ -1,13 +1,32 @@
 import { Provider, createStore } from "jotai";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { selectedAppIdAtom } from "@/atoms/appAtoms";
-import { selectedChatIdAtom } from "@/atoms/chatAtoms";
+import { chatMessagesByIdAtom, selectedChatIdAtom } from "@/atoms/chatAtoms";
 import { OptimisticChatMessages } from "@/chat_stream/optimistic_messages";
 import { MessagesList } from "./MessagesList";
 
+const ipcMocks = vi.hoisted(() => ({
+  undoTurns: vi.fn(),
+  getChat: vi.fn(),
+}));
+vi.mock("@/ipc/types", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/ipc/types")>();
+  return {
+    ...actual,
+    ipc: {
+      ...actual.ipc,
+      workspace: { ...actual.ipc.workspace, undoTurns: ipcMocks.undoTurns },
+      chat: { ...actual.ipc.chat, getChat: ipcMocks.getChat },
+    },
+  };
+});
+
 const state = vi.hoisted(() => ({
-  manager: {} as { optimisticMessages: OptimisticChatMessages },
+  manager: {} as {
+    optimisticMessages: OptimisticChatMessages;
+    getIsStreaming?: (chatId: number) => boolean;
+  },
   isStreaming: true,
   canRestore: false,
   undoBlockReason: undefined as string | null | undefined,
@@ -199,6 +218,51 @@ it("disables the modified-files actions and explains when a merged turn is behin
   expect(undo.disabled).toBe(true);
   expect(retry.disabled).toBe(true);
   expect(screen.getByText(state.undoBlockReason)).toBeTruthy();
+  view.unmount();
+  optimisticMessages.dispose();
+});
+
+it("shows the chat without the undone turn as soon as an isolated Undo finishes", async () => {
+  const store = createStore();
+  store.set(selectedAppIdAtom, 1);
+  const optimisticMessages = new OptimisticChatMessages();
+  state.manager = { optimisticMessages, getIsStreaming: () => false };
+  state.isStreaming = false;
+  state.canRestore = true;
+  state.workspaceStatus = { chatId: 1, kind: "isolated" };
+  state.undoBlockReason = null;
+  const remaining = [
+    { id: 8, role: "user" as const, content: "Make it red" },
+    { id: 9, role: "assistant" as const, content: "Red" },
+  ];
+  ipcMocks.undoTurns.mockResolvedValueOnce({ undoCommit: "undo" });
+  ipcMocks.getChat.mockResolvedValueOnce({ id: 1, messages: remaining });
+  const view = render(
+    <Provider store={store}>
+      <MessagesList
+        chatId={1}
+        messages={[
+          ...remaining,
+          { id: 10, role: "user", content: "Make it blue" },
+          {
+            id: 11,
+            role: "assistant",
+            content: "Done",
+            commitHash: "worktree-commit",
+          },
+        ]}
+      />
+    </Provider>,
+  );
+  fireEvent.click(screen.getByTestId("modified-files-undo"));
+  await waitFor(() =>
+    expect(store.get(chatMessagesByIdAtom).get(1)).toEqual(remaining),
+  );
+  expect(ipcMocks.undoTurns).toHaveBeenCalledWith({
+    chatId: 1,
+    fromUserMessageId: 10,
+    requestIntegration: undefined,
+  });
   view.unmount();
   optimisticMessages.dispose();
 });

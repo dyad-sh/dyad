@@ -25,6 +25,7 @@ const events: IntegrationEvent[] = [
   { type: "NOTHING_TO_INTEGRATE" },
   { type: "MERGE_CONFLICTED", conflictedFiles: ["src/App.tsx"] },
   { type: "PAUSE_PENDING_WORK", reason: "Unfinished work" },
+  { type: "ATTEMPT_SUPERSEDED", reason: "Restored to an earlier response" },
   { type: "REPAIR_SETTLED", outcome: "resolved" },
   { type: "REPAIR_SETTLED", outcome: "unresolved" },
   { type: "REPAIR_SETTLED", outcome: "interrupted" },
@@ -281,6 +282,39 @@ describe("workspace integration transitions", () => {
           state: { phase: "paused", detail: "Unfinished work" },
           commands: [],
         });
+      } else {
+        expect(result).toMatchObject({
+          kind: "ignored",
+          reason: "invalid-in-current-state",
+        });
+      }
+    }
+  });
+
+  it("stops a queued or running attempt when a restore supersedes it, and nothing else", () => {
+    for (const phase of INTEGRATION_PHASES) {
+      const result = transitionIntegration(stateIn(phase), {
+        type: "ATTEMPT_SUPERSEDED",
+        reason: "Restored",
+      });
+      if (
+        phase === "queued" ||
+        phase === "merging" ||
+        phase === "validating" ||
+        phase === "integrating"
+      ) {
+        expect(result).toMatchObject({
+          kind: "applied",
+          state: { phase: "paused", detail: "Restored", targetCommit: null },
+          commands: [],
+        });
+        // Retry starts a new attempt from the paused state.
+        expect(
+          transitionIntegration(result.state, {
+            type: "REQUESTED",
+            userInitiated: true,
+          }),
+        ).toMatchObject({ kind: "applied", state: { phase: "queued" } });
       } else {
         expect(result).toMatchObject({
           kind: "ignored",

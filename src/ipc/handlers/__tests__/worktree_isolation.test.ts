@@ -75,6 +75,7 @@ import {
   type ChatWorkspaceRow,
 } from "@/ipc/services/chat_workspace_store";
 import { workspaceIntegrationQueue } from "@/ipc/services/workspace_integration_queue";
+import { commitDyadSetupWhenFree } from "@/ipc/services/app_folder_setup_commit";
 import { waitForChatActorIdle } from "@/ipc/services/chat_actor_service";
 import { generateImageTool } from "@/pro/main/ipc/handlers/local_agent/tools/generate_image";
 import {
@@ -93,6 +94,7 @@ import {
 import { createFakeIpcEvent } from "@/testing/electron_mock";
 import {
   registerVersionHandlers,
+  RESTORE_PAUSED_MERGE_REASON,
   versionPreviewHandlerService,
 } from "@/ipc/handlers/version_handlers";
 import { registerChatHandlers } from "@/ipc/handlers/chat_handlers";
@@ -1149,7 +1151,7 @@ describe("worktree isolation (integration)", () => {
       "Depend on A",
     );
     const targetTip = git(["rev-parse", targetBranch]);
-    const blocked = `Newer changes have landed on ${targetBranch} since this response was merged.`;
+    const blocked = `Newer changes have landed on ${targetBranch} since this response was merged, and Undo only reverts the latest change there. To roll this response back anyway, use "Restore to this point" on its prompt.`;
     expect(await reason()).toBe(blocked);
     await expect(undoIsolatedChatTurns(input)).rejects.toThrow(blocked);
 
@@ -1213,13 +1215,45 @@ describe("worktree isolation (integration)", () => {
       "Depend on F",
     );
     const targetTip = git(["rev-parse", targetBranch]);
-    const blocked = `Newer changes have landed on ${targetBranch} since this response was merged.`;
+    const blocked = `Newer changes have landed on ${targetBranch} since this response was merged, and Undo only reverts the latest change there. To roll this response back anyway, use "Restore to this point" on its prompt.`;
     expect(await reason()).toBe(blocked);
     await expect(undoIsolatedChatTurns(input)).rejects.toThrow(blocked);
     expect(git(["rev-parse", targetBranch])).toBe(targetTip);
     expect((await lastAssistant(forkId)).content).toBe(original.content);
     await discardWorkspace(forkId);
     await discardWorkspace(sourceChatId);
+  }, 60_000);
+
+  it("says the chat's own merged Undo is what blocks undoing the response before it", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    const [first] = await landPromptedTurns(chatId, [
+      { prompt: "Add one", files: { "undo-again-one.txt": "1\n" } },
+    ]);
+    const [second] = await landPromptedTurns(chatId, [
+      { prompt: "Add two", files: { "undo-again-two.txt": "2\n" } },
+    ]);
+    const beforeUndo = git(["rev-parse", targetBranch]);
+    await undoIsolatedChatTurns({ chatId, fromUserMessageId: second.userId });
+    await vi.waitFor(
+      () => {
+        expect(git(["rev-parse", targetBranch])).not.toBe(beforeUndo);
+        expect(getWorkspaceForChat(chatId)?.integrationStatus).toBe("merged");
+      },
+      { timeout: 30_000, interval: 50 },
+    );
+    expect(harness.appFileExists("undo-again-two.txt")).toBe(false);
+
+    const handler = h.ipcHandlers.get("workspace:get-undo-block-reason");
+    const reply = await handler(createFakeIpcEvent([]), {
+      chatId,
+      fromUserMessageId: first.userId,
+    });
+    expect(reply.ok).toBe(true);
+    expect(reply.value).toBe(
+      `A newer change from this chat (such as its last Undo) has landed on ${targetBranch} since this response was merged, and Undo only reverts the latest change there. To roll this response back anyway, use "Restore to this point" on its prompt.`,
+    );
+    await discardWorkspace(chatId);
   }, 60_000);
 
   it("keeps merged worktrees until the user deletes one", async () => {
@@ -1362,6 +1396,93 @@ describe("worktree isolation (integration)", () => {
     });
     expect(getWorkspaceForChat(chatId)?.integrationDetail).toMatch(/restarted/);
   }, 60_000);
+  it("commits Dyad's own setup in the app's folder, and only it, then brings idle worktrees onto it", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landPromptedTurns(chatId, [
+      { prompt: "Add a page", files: { "src/setup-page.ts": "export {};\n" } },
+    ]);
+    const workspacePath = getWorkspaceAppPath(getWorkspaceForChat(chatId)!);
+    // A provider setup wrote its files in the app's folder (as Neon's Nitro
+    // setup does), next to an edit of the user's own.
+    fs.writeFileSync(
+      path.join(harness.appDir, "dyad-setup.config.ts"),
+      "export default {};\n",
+    );
+    const userEdit = path.join(harness.appDir, "user-notes.txt");
+    fs.writeFileSync(userEdit, "mine\n");
+    // Found by message: another chat's merge may land meanwhile.
+    const setupCommits = () =>
+      git([
+        "rev-list",
+        "--fixed-strings",
+        "--grep=Set up something",
+        targetBranch,
+      ])
+        .split("\n")
+        .filter(Boolean);
+    try {
+      const before = git(["rev-parse", targetBranch]);
+      await commitDyadSetupWhenFree({
+        appId: harness.appId,
+        paths: ["dyad-setup.config.ts", "not-written.ts"],
+        message: "Set up something",
+      });
+      const [setupCommit, ...older] = setupCommits();
+      expect(older).toEqual([]);
+      expect(isAncestor(before, setupCommit)).toBe(true);
+      const committed = git(["show", "--name-only", "--format=", setupCommit]);
+      expect(committed).toContain("dyad-setup.config.ts");
+      expect(committed).not.toContain("user-notes.txt");
+      expect(git(["status", "--porcelain"])).toContain("user-notes.txt");
+      // The chat's idle, merged worktree has the setup now.
+      expect(
+        fs.existsSync(path.join(workspacePath, "dyad-setup.config.ts")),
+      ).toBe(true);
+      expect(getWorkspaceForChat(chatId)?.integrationStatus).toBe("merged");
+
+      // Nothing new to commit: no empty commit.
+      await commitDyadSetupWhenFree({
+        appId: harness.appId,
+        paths: ["dyad-setup.config.ts"],
+        message: "Set up something",
+      });
+      expect(setupCommits()).toEqual([setupCommit]);
+    } finally {
+      fs.rmSync(userEdit, { force: true });
+    }
+    await discardWorkspace(chatId);
+  }, 60_000);
+
+  it("keeps a merged chat merged across a restart when only a preview install rewrote its lockfile", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landPromptedTurns(chatId, [
+      { prompt: "Add dayjs", files: { "dayjs-note.txt": "dayjs\n" } },
+    ]);
+    const workspacePath = getWorkspaceAppPath(getWorkspaceForChat(chatId)!);
+    // The worktree preview's install rewrote the lockfile after the merge.
+    fs.writeFileSync(
+      path.join(workspacePath, "package-lock.json"),
+      '{"lockfileVersion":3,"packages":{"node_modules/dayjs":{}}}\n',
+    );
+    await chatWorkspaceService.recover();
+    expect(getWorkspaceForChat(chatId)).toMatchObject({
+      integrationStatus: "merged",
+    });
+
+    // Any other uncommitted edit is still work to review.
+    fs.writeFileSync(path.join(workspacePath, "hand-edit.txt"), "mine\n");
+    await chatWorkspaceService.recover();
+    expect(getWorkspaceForChat(chatId)).toMatchObject({
+      integrationStatus: "paused",
+      integrationDetail:
+        "This workspace has uncommitted changes. Review them in this chat before merging.",
+    });
+    fs.rmSync(path.join(workspacePath, "hand-edit.txt"));
+    await discardWorkspace(chatId);
+  }, 60_000);
+
   it("recovers a squash that landed on the target before a restart", async () => {
     await waitForQuietApp();
     const workspace = getWorkspaceForChat(featureChatId)!;
@@ -3822,6 +3943,82 @@ describe("worktree isolation (integration)", () => {
         releaseCheck();
       }
       await discardWorkspace(otherChatId);
+      await discardWorkspace(chatId);
+    }, 60_000);
+
+    it("pauses the restored chat's own newer response that was still merging instead of landing it on the restore", async () => {
+      await waitForQuietApp();
+      const chatId = await createChat();
+      await landPromptedTurns(chatId, [
+        {
+          prompt: "Create one.txt",
+          files: { "restore-merging-one.txt": "1\n" },
+        },
+      ]);
+      const [two] = await landPromptedTurns(chatId, [
+        {
+          prompt: "Create two.txt",
+          files: { "restore-merging-two.txt": "2\n" },
+        },
+      ]);
+      const validate = vi.mocked(validateWorkspace);
+      let releaseCheck!: () => void;
+      const checkGate = new Promise<void>((resolve) => {
+        releaseCheck = resolve;
+      });
+      let checking = false;
+      validate.mockImplementationOnce(async () => {
+        checking = true;
+        await checkGate;
+        return {
+          passed: true,
+          checks: [{ name: "build", outcome: "passed", summary: "Built." }],
+        };
+      });
+      try {
+        // The third response finished and is being validated.
+        await landPromptedTurns(
+          chatId,
+          [
+            {
+              prompt: "Create three.txt",
+              files: { "restore-merging-three.txt": "3\n" },
+            },
+          ],
+          { waitMerged: false },
+        );
+        await vi.waitFor(() => expect(checking).toBe(true), {
+          timeout: 30_000,
+          interval: 25,
+        });
+        const { result } = await restoreCode(chatId, two.userId);
+        expect(result.repositoryOutcome).toBe("target-applied");
+        expect(result.notification?.message).toContain(
+          "Newer responses from this chat that were still merging were paused",
+        );
+        const restored = git(["rev-parse", targetBranch]);
+        expect(getWorkspaceForChat(chatId)).toMatchObject({
+          integrationStatus: "paused",
+          integrationDetail: RESTORE_PAUSED_MERGE_REASON,
+        });
+        releaseCheck();
+        await waitForQuietApp();
+        // Nothing landed on top of the restore.
+        expect(git(["rev-parse", targetBranch])).toBe(restored);
+        expect(getWorkspaceForChat(chatId)?.integrationStatus).toBe("paused");
+        expect(harness.appFileExists("restore-merging-one.txt")).toBe(true);
+        expect(harness.appFileExists("restore-merging-two.txt")).toBe(false);
+        expect(harness.appFileExists("restore-merging-three.txt")).toBe(false);
+
+        // Retry merge lands it on purpose, on top of the restore.
+        await chatWorkspaceService.retryIntegration(chatId);
+        await waitForMerged(chatId);
+        expect(git(["rev-parse", `${targetBranch}^`])).toBe(restored);
+        expect(harness.appFileExists("restore-merging-three.txt")).toBe(true);
+        expect(harness.appFileExists("restore-merging-two.txt")).toBe(false);
+      } finally {
+        releaseCheck();
+      }
       await discardWorkspace(chatId);
     }, 60_000);
 

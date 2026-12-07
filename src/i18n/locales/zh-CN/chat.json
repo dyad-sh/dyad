@@ -87,6 +87,7 @@
   "failedDeleteChat": "删除聊天失败：{{error}}",
   "deleteChatConfirmation": "确定要删除「{{title}}」吗？此操作无法撤销，聊天中的所有消息将永久丢失。",
   "deleteChatNote": "注意：已接受的代码更改将被保留。",
+  "deleteChatUnmergedNote": "此聊天中有尚未合并到 {{target}} 的工作。删除聊天会停止合并：其提交只保留在分支 {{branch}} 上，未提交的更改会被删除。",
   "scrollToBottom": "滚动到底部",
   "terminal": {
     "toggleAriaLabel": "切换终端",

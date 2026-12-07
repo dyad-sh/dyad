@@ -66,6 +66,12 @@ export type IntegrationEvent =
   | { type: "REQUESTED"; userInitiated: boolean }
   /** Work found outside a finished turn requires attention before integration. */
   | { type: "PAUSE_PENDING_WORK"; reason: string }
+  /**
+   * The user rolled the target back past this chat's later work (Restore),
+   * so a queued or running attempt must not land it on top: stop and wait
+   * for Retry. A repair turn is not stopped here; cancelling it pauses it.
+   */
+  | { type: "ATTEMPT_SUPERSEDED"; reason: string }
   /** The queue acquired the workspace and is starting an attempt. */
   | { type: "STARTED"; targetCommit: string }
   /** Something the user can fix blocks the attempt; retry later. */

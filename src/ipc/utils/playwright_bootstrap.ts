@@ -304,6 +304,22 @@ export const SHIM_TSCONFIG_RELATIVE_PATH = `${PREVIEW_SHIM_DIR}/tsconfig.json`;
 /** Maps `@playwright/test` to the shim for specs in the test directory. */
 export const E2E_TSCONFIG_RELATIVE_PATH = `${E2E_TEST_DIR}/tsconfig.json`;
 
+/**
+ * Everything `ensurePlaywrightBootstrap` writes in the app's folder besides
+ * lockfiles: the dev dependency and `test` script, Dyad's config, the
+ * `.gitignore` entries, and the shim directory. A run that bootstraps the
+ * app's folder while chats use worktrees commits these there
+ * (`commitDyadSetupWhenFree`).
+ */
+export const PLAYWRIGHT_BOOTSTRAP_FILES: readonly string[] = [
+  "package.json",
+  DYAD_CONFIG_FILENAME,
+  ".gitignore",
+  E2E_TSCONFIG_RELATIVE_PATH,
+  PREVIEW_SHIM_DIR,
+  LEGACY_PREVIEW_SHIM_RELATIVE_PATH,
+];
+
 /** The shim's location, relative to `E2E_TSCONFIG_RELATIVE_PATH`. */
 const SHIM_PATH_FROM_E2E_TSCONFIG = `./${PREVIEW_SHIM_RELATIVE_PATH.slice(
   `${E2E_TEST_DIR}/`.length,

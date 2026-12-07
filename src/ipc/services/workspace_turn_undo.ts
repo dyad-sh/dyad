@@ -44,6 +44,25 @@ function turnKey(chatId: number, turnId: number): string {
   return `${chatId}:${turnId}`;
 }
 
+/**
+ * Why a merged response can no longer be undone: Undo reverts only the
+ * target's latest change. After an Undo merges, that change is the Undo itself
+ * (its squash names this chat), so say so rather than suggest another chat.
+ */
+async function describeNewerChanges(
+  workspace: ChatWorkspaceRow,
+  targetTip: string,
+): Promise<string> {
+  const branch = workspace.targetBranch;
+  const hint =
+    'To roll this response back anyway, use "Restore to this point" on its prompt.';
+  const tipOrigin = await readCommitOrigin(workspace.path, targetTip);
+  if (tipOrigin?.chatId === workspace.chatId && tipOrigin.workspaceBranch) {
+    return `A newer change from this chat (such as its last Undo) has landed on ${branch} since this response was merged, and Undo only reverts the latest change there. ${hint}`;
+  }
+  return `Newer changes have landed on ${branch} since this response was merged, and Undo only reverts the latest change there. ${hint}`;
+}
+
 /** Checks every turn the action would revert against the same target tip. */
 export async function getWorkspaceTurnsToUndo(
   workspace: ChatWorkspaceRow,
@@ -118,7 +137,7 @@ export async function getWorkspaceTurnsToUndo(
       if (oid !== targetTip) {
         return {
           turns,
-          blockedReason: `Newer changes have landed on ${workspace.targetBranch} since this response was merged.`,
+          blockedReason: await describeNewerChanges(workspace, targetTip),
         };
       }
       // The tip itself includes this turn, even if an older copy of the

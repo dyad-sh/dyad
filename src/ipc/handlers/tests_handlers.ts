@@ -77,6 +77,7 @@ import {
   configSetsTimeout,
   ensurePlaywrightBootstrap,
   DYAD_CONFIG_FILENAME,
+  PLAYWRIGHT_BOOTSTRAP_FILES,
   PREVIEW_CDP_ENDPOINT_ENV,
   PREVIEW_CDP_TOKEN_ENV,
   SLOW_MO_DELAY_MS,
@@ -84,6 +85,7 @@ import {
   TEST_BASE_URL_ENV,
   TEST_SLOW_MO_ENV,
 } from "../utils/playwright_bootstrap";
+import { commitDyadSetupWhenFree } from "../services/app_folder_setup_commit";
 import {
   aggregateTestResults,
   parsePlaywrightReport,
@@ -1036,6 +1038,21 @@ async function runPreviewTestBatch({
 }
 
 /**
+ * The test runner's setup (its dev dependency, `test` script, config, and
+ * fixture shim) was written into the app's folder. When chats work in
+ * worktrees nothing commits it there, and a chat that adds a package then
+ * waits to merge on the uncommitted package.json: commit it once the run's
+ * claims are released.
+ */
+function commitPlaywrightSetupForChats(appId: number): void {
+  void commitDyadSetupWhenFree({
+    appId,
+    paths: PLAYWRIGHT_BOOTSTRAP_FILES,
+    message: "Set up Playwright tests",
+  });
+}
+
+/**
  * Bootstrap Playwright when requested, run against an explicit sandbox server
  * (or the legacy preview URL for direct callers), and parse the JSON report.
  */
@@ -1202,6 +1219,10 @@ async function runAppTestsCoreUnredacted({
       );
       installed = result.installed;
       fixtureRouted = result.previewRouted;
+      if (explicitAppPath === undefined) {
+        // This bootstrapped the app's own folder.
+        commitPlaywrightSetupForChats(appId);
+      }
       if (previewEndpoint && !result.previewRouted) {
         // The specs import the real @playwright/test and will launch their own
         // browser. Keeping the endpoint would suppress `--headed` and leave the
@@ -2784,6 +2805,8 @@ async function executeAppTestsWithIsolation(
                 ),
               }),
           );
+          // A chat worktree's run leaves the setup to that chat's turn.
+          if (!sourceWorkspace) commitPlaywrightSetupForChats(appId);
           // Read BEFORE the capture, not after. A disconnect that lands *during*
           // the copy leaves the snapshot holding the old credentials while a
           // post-copy read would record the new association — and the run

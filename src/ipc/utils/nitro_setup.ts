@@ -20,6 +20,25 @@ const logger = log.scope("nitro_setup");
 
 const NITRO_DEPENDENCIES = ["nitro", "jiti"];
 
+/**
+ * Every file the setup can write in the app's folder (besides lockfiles), so
+ * a caller working in the app's folder while chats use worktrees can commit
+ * it there (`commitDyadSetupWhenFree`). The Vite config is whichever of these
+ * the app has.
+ */
+export const NITRO_SETUP_FILES: readonly string[] = [
+  "nitro.config.ts",
+  "server/routes/api/.gitkeep",
+  "vite.config.ts",
+  "vite.config.mts",
+  "vite.config.cts",
+  "vite.config.js",
+  "vite.config.mjs",
+  "vite.config.cjs",
+  "package.json",
+  "AI_RULES.md",
+];
+
 const NITRO_CONFIG_CONTENTS = `import { defineConfig } from "nitro";
 
 export default defineConfig({
@@ -106,6 +125,11 @@ async function addStartScriptIfMissing(
 export interface EnsureNitroResult {
   /** Non-fatal warnings produced during package install. */
   warningMessages: string[];
+  /**
+   * The files the setup manages in the app's folder (`NITRO_SETUP_FILES`),
+   * or none when it did nothing (not a Vite app).
+   */
+  files: readonly string[];
   /**
    * Best-effort rollback of everything this call materialized (AI_RULES patch,
    * nitro.config.ts, server/, vite.config.ts changes, the added `start`
@@ -205,6 +229,7 @@ export async function ensureNitroOnViteApp(
 
     return {
       warningMessages: result.warningMessages,
+      files: NITRO_SETUP_FILES,
       rollback,
     };
   } catch (error) {
@@ -228,7 +253,7 @@ export async function ensureNitroIfVite(
   resolvedAppPath: string,
 ): Promise<EnsureNitroResult> {
   if (detectFrameworkType(resolvedAppPath) !== "vite") {
-    return { warningMessages: [], rollback: async () => {} };
+    return { warningMessages: [], files: [], rollback: async () => {} };
   }
   try {
     return await ensureNitroOnViteApp(resolvedAppPath);

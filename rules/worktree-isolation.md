@@ -139,6 +139,12 @@ worktree use the app's original folder.
   `isSupabaseFunctionSyncSkipped` (recording deferral or unsupported
   project) as quiet, never as a failure toast. The shared-functions prompt
   rule is likewise only in prompts whose functions deploy.
+- Every other deploy from the app's folder that prunes dangling functions
+  (Redeploy, version restore, a main-folder chat's deploy) keeps any
+  function a chat worktree's folder has (`listChatWorktreeFunctionNames`,
+  read from Git's worktree list on `dyad/chat-*` branches, after listing the
+  deployed functions). An unmerged or merge-blocked chat's function is
+  "dangling" to the app's folder but still deployed for its preview.
 
 ## Coordination
 
@@ -244,7 +250,9 @@ worktree use the app's original folder.
   the user can inspect the remaining files and retry deletion. Forced
   removal that gives up still disposes the workspace's preview.
 - `hasUnmergedWork` in the chat's workspace status (unintegrated HEAD or
-  uncommitted changes) picks the delete dialog's copy. Never infer it from
+  uncommitted changes other than install-written files) picks the copy of
+  both the Delete worktree dialog and the sidebar's Delete Chat dialog
+  (deleting a chat removes its worktree, stopping a pending merge). Never infer it from
   the phase: "merged" stays after a stopped turn leaves edits. It is
   conservatively `true` while a writable turn runs (the status skips Git in
   the folder the turn writes to) and when Git cannot tell.
@@ -448,6 +456,9 @@ worktree use the app's original folder.
   settlement leaves the merge state as it was instead of pausing it.
 - Startup and writable turn preparation check idle/merged workspaces for clean
   commits ahead of the integration checkpoint and request normal validation.
+  Uncommitted install-written files alone (a preview install rewrote the
+  lockfile) do not pause them (`hasOnlyInstallWrittenChanges`); the next
+  attempt's `commitInstallChanges` commits them.
   Interrupted work and intentionally deferred Undo commits stay paused.
   Repair dispatch observes the specific chat intent until it settles, including
   cancellation before workspace acquisition.
@@ -478,7 +489,11 @@ worktree use the app's original folder.
   and the Undo/Retry handler both check this, including after a workspace sync.
   A fork's copied responses are matched by their checkpoint's
   `Dyad-Chat`/`Dyad-Turn` (the source chat's turn), as Restore does, never by
-  the fork's own message ids.
+  the fork's own message ids. So after an Undo lands, the response before
+  it is blocked (the Undo's squash is now the tip); the reason says so when
+  the tip names this chat and points to Restore. The renderer reloads the
+  chat's messages after an isolated Undo: they live in an atom that only
+  loads when the chat opens.
   An unavailable worktree blocks both, with its recovery reason
   (`getUnavailableWorkspaceUndoReason`), in the footer as in the handler.
   A version restore that names a chat message (`currentChatMessageId`) of a
@@ -535,8 +550,13 @@ worktree use the app's original folder.
   handler compares it in phase 1 and again under the repository claim and
   refuses a change. The renderer refetches on confirm and keeps the dialog
   open with the new impact. Integration's fast-forward rechecks the tip
-  under its claim, so a merge validated on the old tip re-merges against
-  the revert.
+  under its claim, so another chat's merge validated on the old tip
+  re-merges against the revert and lands. The restored chat's own (and, for
+  a fork, the source chat's) queued or running attempt is paused instead
+  (`pauseSupersededAttempt`, event `ATTEMPT_SUPERSEDED`, under the
+  restore's claim): its newer responses would land on top of the restore.
+  `fastForwardTarget` rechecks the phase under its claim, so a paused
+  attempt never lands even when the restore left the tip unchanged.
 - Uncommitted files in the app's folder refuse the restore and are never
   checkpointed: cancelling a writer in a worktree says nothing about who
   wrote them.
@@ -564,6 +584,15 @@ worktree use the app's original folder.
   app claims are released, to bring the chat's idle, fully merged worktree
   onto the new template. It returns the `runtimeAppId` to restart: the
   worktree's runtime, which is what the chat previews.
+- Any other setup Dyad writes into the app's folder (Neon's Nitro layer,
+  the Tests panel's Playwright bootstrap) goes through
+  `commitDyadSetupWhenFree`: with chat worktrees, nothing else commits it
+  there, so chats never get it and every merge touching the same files
+  (package.json) waits. It queues its own `repository` operation behind the
+  caller's claims, commits only the named files plus lockfiles (never the
+  user's other edits, and never on a detached HEAD), then synchronizes idle
+  worktrees. A new setup that writes into the app's folder must list its
+  files the same way (`NITRO_SETUP_FILES`, `PLAYWRIGHT_BOOTSTRAP_FILES`).
 
 - Operations that move an app's folder (rename, change location, template
   path swap) call `chatWorkspaceService.reconnectAfterAppMove(appId)` while

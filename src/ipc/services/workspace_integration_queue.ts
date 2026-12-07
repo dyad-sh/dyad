@@ -279,6 +279,20 @@ export function isInstallWrittenFile(file: string): boolean {
 }
 
 /**
+ * Whether the worktree's uncommitted changes, if any, are all install output
+ * (a preview install rewrote a lockfile). Such changes are not the chat's
+ * work: `commitInstallChanges` commits them when an attempt next runs, so
+ * they must not pause a merged chat or count as unmerged work. Run at the
+ * worktree root (`workspace.path`), which `git status` reports paths from.
+ */
+export async function hasOnlyInstallWrittenChanges(
+  worktreePath: string,
+): Promise<boolean> {
+  const dirty = await listUncommittedPaths(worktreePath);
+  return dirty.every(isInstallWrittenFile);
+}
+
+/**
  * The app folder's own preview installs rewrite lockfiles there, and nothing
  * commits them while chats work in worktrees. When the squash changes such a
  * file, the fast-forward would refuse and ask the user about a file they
@@ -604,15 +618,46 @@ export class WorkspaceIntegrationQueue {
     this.stopAttempt(appId, workspaceId);
   }
 
-  private stopAttempt(appId: number, workspaceId: number): void {
+  /**
+   * Pauses a queued or running attempt with `reason` and stops it, so work
+   * it was about to land waits for Retry. Restore calls this for the chat
+   * it rolls back: that chat's later responses, still merging, would
+   * otherwise land on top of the restore. Persisted before the attempt is
+   * aborted, so a restart does not resume it; a fast-forward that was
+   * waiting for the restore's claim sees the phase and stands down. Returns
+   * whether an attempt was paused.
+   */
+  pauseSupersededAttempt(workspaceId: number, reason: string): boolean {
+    const workspace = getWorkspaceById(workspaceId);
+    if (!workspace) return false;
+    const before = workspace.integrationStatus;
+    const after = this.dispatch(workspaceId, {
+      type: "ATTEMPT_SUPERSEDED",
+      reason,
+    });
+    if (after?.phase !== "paused" || before === "paused") return false;
+    this.stopAttempt(
+      workspace.appId,
+      workspaceId,
+      new DyadError(reason, DyadErrorKind.UserCancelled),
+    );
+    return true;
+  }
+
+  private stopAttempt(
+    appId: number,
+    workspaceId: number,
+    abortReason: unknown = new DyadError(
+      "Workspace removed",
+      DyadErrorKind.UserCancelled,
+    ),
+  ): void {
     this.scheduled.get(appId)?.delete(workspaceId);
     this.waits.delete(workspaceId);
     const timer = this.timers.get(workspaceId);
     if (timer) clearTimeout(timer);
     this.timers.delete(workspaceId);
-    this.attemptControllers
-      .get(workspaceId)
-      ?.abort(new DyadError("Workspace removed", DyadErrorKind.UserCancelled));
+    this.attemptControllers.get(workspaceId)?.abort(abortReason);
     this.passedTrees.delete(workspaceId);
     this.failedTrees.delete(workspaceId);
     this.squashes.delete(workspaceId);
@@ -1247,6 +1292,12 @@ export class WorkspaceIntegrationQueue {
   private async fastForwardTarget(
     workspace: ChatWorkspaceRow,
   ): Promise<StepResult> {
+    // A restore can pause this attempt while it waits for the claim (and
+    // leave the target where it was, when the restored files already
+    // matched): nothing it validated may land after that.
+    if (getWorkspaceById(workspace.id)?.integrationStatus !== "integrating") {
+      return null;
+    }
     const preconditions = await this.targetPreconditions(workspace);
     if (preconditions.kind === "failed") {
       return { event: { type: "FAILED", reason: preconditions.reason } };

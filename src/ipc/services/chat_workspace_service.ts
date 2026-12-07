@@ -78,6 +78,7 @@ import {
 import { publishWorkspaceChanged } from "./workspace_events";
 import { sendTelemetryEvent } from "@/ipc/utils/telemetry";
 import {
+  hasOnlyInstallWrittenChanges,
   recordIntegratedSquash,
   workspaceIntegrationQueue,
 } from "./workspace_integration_queue";
@@ -1415,12 +1416,23 @@ class ChatWorkspaceService {
       return;
     }
     if (phase !== "idle" && phase !== "merged") return;
+    // A preview install that rewrote a lockfile is not work to review: the
+    // next attempt commits it (`commitInstallChanges`), as the queue does.
+    const hasOwnUncommittedChanges =
+      !health.isClean &&
+      !(await hasOnlyInstallWrittenChanges(workspace.path).catch((error) => {
+        logger.warn(
+          `Could not list workspace ${workspace.id}'s uncommitted files`,
+          error,
+        );
+        return false;
+      }));
     const reason =
       health.branch !== workspace.branch
         ? `Switch this worktree back to ${workspace.branch} before retrying.`
         : health.operationInProgress
           ? `An unfinished Git ${health.operationInProgress} needs attention in this workspace.`
-          : !health.isClean
+          : hasOwnUncommittedChanges
             ? "This workspace has uncommitted changes. Review them in this chat before merging."
             : null;
     if (reason) {

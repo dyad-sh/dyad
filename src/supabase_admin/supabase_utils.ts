@@ -28,6 +28,7 @@ import {
   supportsSupabaseFunctionDeploys,
 } from "./supabase_function_sync_skip";
 import { isSupabaseSelfHostedProject } from "./supabase_self_hosted_store";
+import { listChatWorktreeFunctionNames } from "./chat_worktree_functions";
 export type { SupabaseFunctionImpact } from "../../shared/supabase_dependency_analysis_types";
 
 const logger = log.scope("supabase_utils");
@@ -633,10 +634,25 @@ async function deploySupabaseFunctionsUnscoped({
           signal,
         });
 
+        // Read after listing: a worktree writes a function before deploying
+        // it, so every listed function a worktree has is found here.
+        const worktreeFunctionNames =
+          await listChatWorktreeFunctionNames(appPath);
         const localFunctionNames = new Set(allValidFunctions);
-        const danglingFunctions = deployedFunctions.filter(
-          (fn) => !localFunctionNames.has(fn.slug),
-        );
+        const keptForWorktrees: string[] = [];
+        const danglingFunctions = deployedFunctions.filter((fn) => {
+          if (localFunctionNames.has(fn.slug)) return false;
+          if (worktreeFunctionNames.has(fn.slug)) {
+            keptForWorktrees.push(fn.slug);
+            return false;
+          }
+          return true;
+        });
+        if (keptForWorktrees.length > 0) {
+          logger.info(
+            `Keeping edge functions that only chat worktrees have (not merged yet): ${keptForWorktrees.join(", ")}`,
+          );
+        }
 
         if (danglingFunctions.length > 0) {
           logger.info(

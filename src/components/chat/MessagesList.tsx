@@ -23,11 +23,13 @@ import { OpenRouterSetupBanner, SetupBanner } from "../SetupBanner";
 import { useStreamChat } from "@/hooks/useStreamChat";
 import { useDisplayedChatMessages } from "@/hooks/useChatStream";
 import { useUserInputRequests } from "@/user_input/hooks";
-import { useAtomValue } from "jotai";
+import { useAtomValue, useSetAtom } from "jotai";
 import { CheckCircle2, Loader2, RefreshCw, Undo } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useVersions } from "@/hooks/useVersions";
 import { selectedAppIdAtom } from "@/atoms/appAtoms";
+import { chatMessagesByIdAtom } from "@/atoms/chatAtoms";
+import { useChatStreamManager } from "@/chat_stream/ChatStreamProvider";
 import { showError, showWarning } from "@/lib/toast";
 import { ipc } from "@/ipc/types";
 import { useLanguageModelProviders } from "@/hooks/useLanguageModelProviders";
@@ -112,6 +114,8 @@ type PendingRevert =
 // Footer component for Virtuoso - receives context via props
 function FooterComponent({ context }: { context?: FooterContext }) {
   const userInputRequests = useUserInputRequests();
+  const chatStreamManager = useChatStreamManager();
+  const setMessagesById = useSetAtom(chatMessagesByIdAtom);
   const [pendingRevert, setPendingRevert] = useState<PendingRevert | null>(
     null,
   );
@@ -315,6 +319,21 @@ function FooterComponent({ context }: { context?: FooterContext }) {
     });
   };
 
+  // The undo deleted the turn's messages in the database, but the chat's
+  // messages live in an atom that only loads when the chat opens (the
+  // app-folder Undo refreshes it through the version preview's result).
+  const reloadChatMessages = async (chatId: number) => {
+    // A stream owns the messages while it runs (see ChatPanel).
+    if (chatStreamManager.getIsStreaming(chatId)) return;
+    const chat = await ipc.chat.getChat(chatId);
+    if (chatStreamManager.getIsStreaming(chatId)) return;
+    setMessagesById((previous) => {
+      const next = new Map(previous);
+      next.set(chatId, chat.messages);
+      return next;
+    });
+  };
+
   // Reverts the whole last generation: targets the version just before the last
   // assistant message's commit (falling back to its source commit) and drops the
   // messages produced by that turn. Shared by the modified-files card and the
@@ -336,6 +355,11 @@ function FooterComponent({ context }: { context?: FooterContext }) {
         await undoInWorkspace({
           chatId: selectedChatId,
           fromUserMessageId: userMessage.id,
+        });
+        await reloadChatMessages(selectedChatId).catch(() => {
+          showWarning(
+            "The response was undone, but the chat could not be refreshed. Reopen the chat to see the change.",
+          );
         });
       } catch (error) {
         console.error("Error during undo operation:", error);

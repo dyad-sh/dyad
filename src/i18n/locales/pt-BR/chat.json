@@ -87,6 +87,7 @@
   "failedDeleteChat": "Falha ao excluir o chat: {{error}}",
   "deleteChatConfirmation": "Tem certeza de que deseja excluir \"{{title}}\"? Esta ação não pode ser desfeita e todas as mensagens deste chat serão perdidas permanentemente.",
   "deleteChatNote": "Nota: Quaisquer alterações de código já aceitas serão mantidas.",
+  "deleteChatUnmergedNote": "Este chat tem trabalho que ainda não foi mesclado em {{target}}. Excluir o chat interrompe a mesclagem: seus commits ficam apenas no branch {{branch}}, e suas alterações não confirmadas são excluídas.",
   "scrollToBottom": "Rolar para o final",
   "terminal": {
     "toggleAriaLabel": "Alternar terminal",

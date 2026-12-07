@@ -48,6 +48,7 @@
   "failedDeleteChat": "Échec de la suppression du chat\u00a0: {{error}}",
   "deleteChatConfirmation": "Voulez-vous vraiment supprimer «\u00a0{{title}}\u00a0»\u00a0? Cette action est irréversible et tous les messages de ce chat seront définitivement perdus.",
   "deleteChatNote": "Remarque\u00a0: les modifications de code déjà acceptées seront conservées.",
+  "deleteChatUnmergedNote": "Ce chat contient du travail qui n'est pas encore fusionné dans {{target}}. Supprimer le chat arrête sa fusion. Ses commits restent uniquement sur la branche {{branch}}, et ses modifications non validées sont supprimées.",
   "scrollToBottom": "Aller en bas",
   "terminal": {
     "toggleAriaLabel": "Afficher ou masquer le terminal",

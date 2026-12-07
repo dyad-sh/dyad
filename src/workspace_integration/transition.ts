@@ -63,6 +63,27 @@ export function transitionIntegration(
       )
         return ignore(state, "invalid-in-current-state");
       return change({ ...state, phase: "paused", detail: event.reason });
+    case "ATTEMPT_SUPERSEDED":
+      switch (state.phase) {
+        case "queued":
+        case "merging":
+        case "validating":
+        case "integrating":
+          return change({
+            ...state,
+            phase: "paused",
+            detail: event.reason,
+            targetCommit: null,
+          });
+        case "idle":
+        case "merged":
+        case "resolving-conflicts":
+        case "paused":
+        case "failed":
+          return ignore(state, "invalid-in-current-state");
+        default:
+          return assertNever(state.phase);
+      }
     case "STARTED": {
       if (state.phase !== "queued") {
         return ignore(state, "invalid-in-current-state");

@@ -441,9 +441,13 @@ worktree use the app's original folder.
   use app-relative file paths above that subfolder, within its linked worktree
   (`TurnWorkspace.repairRepositoryPath`, resolved by `resolveRepairScopedPath`
   for Local Agent tools and Build-mode `processFullResponseActions` alike).
-  Above the app folder, Build-mode edits are canonicalized (no link out of the
-  worktree or into `.git`), and deletes and renames take files only: a
-  directory there may contain the app.
+  A repair turn's Build-mode edits are canonicalized wherever they land, in
+  the app's folder too (a root-level app's folder is the worktree root): no
+  link out of the worktree or into `.git`. Above the app folder, deletes and
+  renames take files only: a directory there may contain the app.
+  `processFullResponseActions` resolves every delete, rename, write, and
+  search-replace target before applying any, so a refused path applies
+  nothing from the response.
   Keep project-specific tool side effects scoped to the app. Repair prompts
   are for conflicts only (stored validation results belong to an earlier
   attempt), and other chats' intents come only from this app's chats.

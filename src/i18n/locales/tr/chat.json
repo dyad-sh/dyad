@@ -88,7 +88,7 @@
   "deleteChatConfirmation": "\"{{title}}\" sohbetini silmek istediğinizden emin misiniz? Bu işlem geri alınamaz ve bu sohbetteki tüm mesajlar kalıcı olarak kaybolur.",
   "deleteChatNote": "Not: Zaten kabul edilmiş kod değişiklikleri korunur.",
   "deleteChatUnmergedNote": "Bu sohbette henüz {{target}} dalına birleştirilmemiş çalışma var. Sohbeti silmek birleştirmeyi durdurur: commit'leri yalnızca {{branch}} dalında kalır ve commit edilmemiş değişiklikleri silinir.",
-  "deleteChatUnknownWorkNote": "Dyad bu sohbetin worktree'sini kontrol edemedi. Henüz birleştirilmemiş çalışma varsa, sohbeti silmek birleştirmeyi durdurur ve commit edilmemiş değişiklikleri silinir.",
+  "deleteChatUnknownWorkNote": "Dyad bu sohbetin worktree'sini kontrol edemedi. Henüz birleştirilmemiş çalışma varsa, sohbeti silmek birleştirmeyi durdurur ve commit edilmemiş değişiklikler silinir.",
   "scrollToBottom": "En alta kaydır",
   "terminal": {
     "toggleAriaLabel": "Terminali aç/kapat",

@@ -129,6 +129,68 @@ describe("processFullResponseActions in a conflict repair", () => {
     expect(fs.existsSync(appPath)).toBe(true);
   });
 
+  it("applies nothing from a response when a later edit is refused", async () => {
+    const result = await apply(
+      [
+        '<dyad-rename from="../../old.lock" to="../../new.lock"></dyad-rename>',
+        '<dyad-write path="src/app.ts">export {};</dyad-write>',
+        '<dyad-write path="../../.git">gitdir: /tmp/evil</dyad-write>',
+      ].join("\n"),
+      worktree,
+    );
+
+    expect(result.error).toContain(
+      "No actions from this response were applied",
+    );
+    expect(fs.existsSync(path.join(worktree, "old.lock"))).toBe(true);
+    expect(fs.existsSync(path.join(worktree, "new.lock"))).toBe(false);
+    expect(fs.existsSync(path.join(appPath, "src", "app.ts"))).toBe(false);
+    expect(fs.readFileSync(path.join(worktree, ".git"), "utf8")).toBe(
+      "gitdir: elsewhere\n",
+    );
+  });
+
+  // A root-level app's folder is the worktree root, so every edit is "in
+  // the app" and must still be canonicalized.
+  const applyAtRoot = (response: string) =>
+    processFullResponseActions(response, 1, {
+      chatSummary: undefined,
+      messageId: 7,
+      workspaceAppPath: worktree,
+      repairRepositoryPath: worktree,
+    });
+
+  it("refuses a root-level app's Git metadata", async () => {
+    for (const response of [
+      '<dyad-write path=".git">gitdir: /tmp/evil</dyad-write>',
+      '<dyad-rename from="old.lock" to=".git"></dyad-rename>',
+      '<dyad-delete path=".git"></dyad-delete>',
+    ]) {
+      const result = await applyAtRoot(response);
+      expect(result.error).toBeDefined();
+    }
+    expect(fs.readFileSync(path.join(worktree, ".git"), "utf8")).toBe(
+      "gitdir: elsewhere\n",
+    );
+    expect(fs.existsSync(path.join(worktree, "old.lock"))).toBe(true);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "refuses a root-level app's edit through a link out of the worktree",
+    async () => {
+      const outside = path.join(root, "outside");
+      fs.mkdirSync(outside);
+      fs.symlinkSync(outside, path.join(worktree, "linked"), "dir");
+
+      const result = await applyAtRoot(
+        '<dyad-write path="linked/escape.txt">x</dyad-write>',
+      );
+
+      expect(result.error).toBeDefined();
+      expect(fs.existsSync(path.join(outside, "escape.txt"))).toBe(false);
+    },
+  );
+
   it("keeps an ordinary turn inside the app folder", async () => {
     const result = await apply(
       '<dyad-write path="../../package-lock.json">{}</dyad-write>',

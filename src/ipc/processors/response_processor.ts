@@ -224,7 +224,7 @@ export async function processFullResponseActions(
   // anything else in the app's folder, as always.
   const resolveRoot = (filePath: string) =>
     resolveRepairScopedPath(appPath, repairRepositoryPath, filePath);
-  const refuseOutsideAppGitMetadata = (relativePath: string) => {
+  const refuseRepairGitMetadata = (relativePath: string) => {
     if (isGitMetadataPath(relativePath)) {
       throw new DyadError(
         `Cannot edit Git metadata: ${relativePath}`,
@@ -238,17 +238,18 @@ export async function processFullResponseActions(
     followFinalSymlink = true,
   ) => {
     const { root, relativePath } = resolveRoot(filePath);
-    if (root === appPath) {
+    if (!repairRepositoryPath) {
       return { root, relativePath, fullPath: safeJoin(appPath, filePath) };
     }
-    // Symlinks resolved, so nothing above the app reaches past the worktree
-    // root or into its `.git` through a link.
+    // Symlinks resolved, so no repair edit reaches past the worktree root or
+    // into its `.git` through a link: not above a nested app, and not inside
+    // a root-level app, whose folder is the worktree root.
     const canonical = await assertMutationPathAllowed({
       appPath: root,
       relativePath,
       followFinalSymlink,
     });
-    refuseOutsideAppGitMetadata(canonical);
+    refuseRepairGitMetadata(canonical);
     return {
       root,
       relativePath: canonical,
@@ -256,6 +257,9 @@ export async function processFullResponseActions(
     };
   };
   const dyadDeletePaths = getDyadDeleteTags(fullResponse);
+  const dyadRenameTags = getDyadRenameTags(fullResponse);
+  const dyadSearchReplaceTags = getDyadSearchReplaceTags(fullResponse);
+  const dyadWriteTags = getDyadWriteTags(fullResponse);
   let preparedDeletePaths: (PreparedDeletePath & { root: string })[];
   try {
     const deleteTargets = dyadDeletePaths.map(resolveRoot);
@@ -267,21 +271,35 @@ export async function processFullResponseActions(
     preparedDeletePaths = await Promise.all(
       deleteTargets.map(async ({ root, relativePath }) => {
         const prepared = await prepareDeletePath(root, relativePath);
-        if (root !== appPath) {
-          refuseOutsideAppGitMetadata(prepared.relativePath);
-          // Conflicts are files; a directory above the app may contain it.
-          if (lstatIfExists(prepared.fullPath)?.isDirectory()) {
-            throw new DyadError(
-              `Only files can be deleted outside the app's folder: ${relativePath}`,
-              DyadErrorKind.Validation,
-            );
-          }
+        if (repairRepositoryPath) {
+          refuseRepairGitMetadata(prepared.relativePath);
+        }
+        // Conflicts are files; a directory above the app may contain it.
+        if (
+          root !== appPath &&
+          lstatIfExists(prepared.fullPath)?.isDirectory()
+        ) {
+          throw new DyadError(
+            `Only files can be deleted outside the app's folder: ${relativePath}`,
+            DyadErrorKind.Validation,
+          );
         }
         return { ...prepared, root };
       }),
     );
+    // Refuse an unsafe edit target before anything applies, as for deletes;
+    // each edit resolves its target again when it runs.
+    await Promise.all([
+      ...dyadRenameTags.flatMap((tag) => [
+        resolveEditPath(tag.from, false),
+        resolveEditPath(tag.to, false),
+      ]),
+      ...[...dyadSearchReplaceTags, ...dyadWriteTags].map((tag) =>
+        resolveEditPath(tag.path),
+      ),
+    ]);
   } catch (error) {
-    logger.error("Refusing unsafe delete response:", error);
+    logger.error("Refusing unsafe response:", error);
     reportFsFailure("apply_edits", error, { appPath });
     const message = error instanceof Error ? error.message : String(error);
     const skippedActions = formatSkippedActionSummary(fullResponse);
@@ -348,8 +366,6 @@ export async function processFullResponseActions(
 
   try {
     // Extract all tags
-    const dyadWriteTags = getDyadWriteTags(fullResponse);
-    const dyadRenameTags = getDyadRenameTags(fullResponse);
     const dyadAddDependencyPackages = getDyadAddDependencyTags(fullResponse);
     let installedOrUpdatedDependencyPackages: string[] = [];
     const hasDbProvider =
@@ -528,6 +544,8 @@ export async function processFullResponseActions(
               error,
             );
           }
+        } else {
+          logger.warn(`File to delete does not exist: ${fullFilePath}`);
         }
         continue;
       }
@@ -681,7 +699,6 @@ export async function processFullResponseActions(
     }
 
     // Process all search-replace edits
-    const dyadSearchReplaceTags = getDyadSearchReplaceTags(fullResponse);
     for (const tag of dyadSearchReplaceTags) {
       const filePath = tag.path;
       const { fullPath: fullFilePath } = await resolveEditPath(filePath);

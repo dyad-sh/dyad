@@ -46,7 +46,9 @@ function git(cwd: string, ...args: string[]): string {
     .trim();
 }
 
-describe("workspace validation isolation", () => {
+// Every test spawns real Git (worktrees, submodules): several times slower
+// on Windows runners, where the submodule test alone took over 5 seconds.
+describe("workspace validation isolation", { timeout: 30_000 }, () => {
   let root: string;
   let repo: string;
   let workspace: string;

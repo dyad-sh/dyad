@@ -2203,15 +2203,18 @@ describe("worktree isolation (integration)", () => {
     };
     expect(result.ok).toBe(true);
     // The worktree is removed in the background, after the delete returns.
+    // Its row cascades with the chat's and its folder goes before its branch,
+    // so wait for the branch too: on Windows each Git call is slow enough
+    // to observe the folder gone and the branch not yet deleted.
     await vi.waitFor(
       () => {
         expect(getWorkspaceForChat(chatId)).toBeUndefined();
         expect(fs.existsSync(workspace.path)).toBe(false);
+        // Nothing of its own was unmerged, so its branch goes too.
+        expect(git(["branch", "--list", workspace.branch])).toBe("");
       },
       { timeout: 30_000, interval: 50 },
     );
-    // Nothing of its own was unmerged, so its branch goes too.
-    expect(git(["branch", "--list", workspace.branch])).toBe("");
   }, 60_000);
 
   it("merges a turn that stopped at its step limit", async () => {

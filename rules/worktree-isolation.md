@@ -222,6 +222,11 @@ worktree use the app's original folder.
   workspace is created by a turn, so they cannot have one. Forced removal never deletes without the removal claim: if
   something still holds the workspace, the folder is left for the startup
   orphan sweep.
+- A test of that background removal must poll every effect in one
+  `vi.waitFor`: the row vanishes with the chat's, and the folder goes before
+  the merged branch, so asserting the branch after "row and folder gone"
+  fails on Windows with `expected 'dyad/chat-N' to be ''`. Reproduce such an
+  ordering race on macOS by temporarily sleeping between the two steps.
 - Startup does not wait for recovery (it runs Git in every worktree);
   instead every operation that changes a workspace (`prepareTurnWorkspace`,
   undo, delete, retry, idle synchronization) awaits `waitForRecovery()`.

@@ -140,8 +140,10 @@ A Vitest test that hits its timeout keeps running, so its late side effects
 (telemetry mock calls, logs) land in the next test, whose failure is a cascade,
 not a second bug. Match the log's project/app IDs to tell which test emitted them.
 When every test in a suite spawns many git processes (e.g.
-`neon_revert.integration.test.tsx`), set `describe(name, { timeout }, fn)`:
-the 5s default is too tight on loaded Windows runners.
+`neon_revert.integration.test.tsx`, or the plain unit test
+`workspace_validation.test.ts`), set `describe(name, { timeout }, fn)`:
+the 5s default is too tight on loaded Windows runners, where Git work runs
+4-10x slower (a submodule test took 0.55s on macOS and 5.3s on Windows).
 
 If the unsandboxed rerun reaches the harness but fails loading
 `better-sqlite3` with a `NODE_MODULE_VERSION` mismatch, follow the

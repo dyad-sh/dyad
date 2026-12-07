@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import log from "electron-log";
+
 import { withLock } from "../lock_utils";
 import type {
   AttachmentManifestEntry,
@@ -26,6 +28,8 @@ import { ZipFormatError } from "./zip_reader";
  * existing `attachments:` resolution used by read_file, copy_file and the
  * sandbox host functions reaches it without any further plumbing.
  */
+
+const logger = log.scope("zip_attachment");
 
 export const ZIP_ATTACHMENT_MIME_TYPE = "application/zip";
 
@@ -177,9 +181,11 @@ async function clearPartialCopy(dir: string): Promise<void> {
 /**
  * Puts the finished staging directory `stagingDir` at `destinationDir`, in
  * place of whatever is there. The old directory is moved aside first and
- * put back if the new one cannot be installed, so readers are never left
- * with nothing; once the new one is in place the old one is removed (best
- * effort: media cleanup sweeps a leftover `.old-*`). Moves retry while
+ * put back if the new one cannot be installed. Putting it back is best
+ * effort: if that move fails too, the old copy stays at `.old-*` (logged)
+ * and `destinationDir` is missing until the next extraction. Once the new
+ * one is in place the old one is removed (best effort: media cleanup sweeps
+ * a leftover `.old-*`). Moves retry while
  * Windows briefly holds a file inside (antivirus, the indexer), and the
  * staged files are copied into place when the move stays blocked. The
  * caller removes `stagingDir` if this throws.
@@ -205,7 +211,14 @@ export async function replaceWithStagedDirectory({
     await installStagedDirectory(stagingDir, destinationDir, signal);
   } catch (error) {
     if (retired) {
-      await renameWithRetry(retiredDir, destinationDir).catch(() => undefined);
+      await renameWithRetry(retiredDir, destinationDir).catch(
+        (restoreError) => {
+          logger.warn(
+            `Could not restore ${destinationDir} from ${retiredDir}; the previous extraction stays there:`,
+            restoreError,
+          );
+        },
+      );
     }
     throw error;
   }

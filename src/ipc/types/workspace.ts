@@ -100,6 +100,27 @@ export const workspaceContracts = {
     output: AppWorkspaceOverviewSchema,
   }),
 
+  /**
+   * Files of the folder the chat's preview serves (its worktree's app
+   * folder, or the app's own folder), relative to it: the preview's route
+   * suggestions follow the code it shows.
+   */
+  listChatPreviewFiles: defineContract({
+    channel: "workspace:list-preview-files",
+    input: z.object({ chatId: z.number().int().positive() }),
+    output: z.array(z.string()),
+  }),
+
+  /** Reads one file of that folder (route discovery reads router files). */
+  readChatPreviewFile: defineContract({
+    channel: "workspace:read-preview-file",
+    input: z.object({
+      chatId: z.number().int().positive(),
+      filePath: z.string(),
+    }),
+    output: z.string(),
+  }),
+
   retryIntegration: defineContract({
     channel: "workspace:retry-integration",
     input: z.object({ chatId: z.number().int().positive() }),

@@ -3291,6 +3291,7 @@ This conversation includes one or more image attachments. When the user uploads 
             let issues = await dryRunSearchReplace({
               fullResponse,
               appPath: turnAppPath,
+              repairRepositoryPath: turnWorkspace.repairRepositoryPath,
             });
             sendTelemetryEvent("search_replace:fix", {
               attemptNumber: 0,
@@ -3372,6 +3373,7 @@ This conversation includes one or more image attachments. When the user uploads 
               issues = await dryRunSearchReplace({
                 fullResponse: result.incrementalResponse,
                 appPath: turnAppPath,
+                repairRepositoryPath: turnWorkspace.repairRepositoryPath,
               });
 
               sendTelemetryEvent("search_replace:fix", {
@@ -3510,8 +3512,15 @@ This conversation includes one or more image attachments. When the user uploads 
         // Settled: index this turn's messages for chat search
         scheduleChatSearchIndexing();
         const latestSettings = readSettings();
+        // A conflict repair applies its resolution even with auto-approve
+        // off: its proposal could never be approved while the merge is in
+        // progress (`refuseWhileMerging`), so the merge would stay paused.
+        // Integration still validates the result before it lands.
+        const isRepairTurn =
+          observer?.intent.owner?.kind === "workspace-integration";
         const shouldAutoApply =
-          latestSettings.autoApproveChanges && selectedChatMode !== "ask";
+          (latestSettings.autoApproveChanges || isRepairTurn) &&
+          selectedChatMode !== "ask";
         const hasDestructiveSql =
           shouldAutoApply &&
           getDyadExecuteSqlTags(fullResponse).some((query) =>
@@ -3531,6 +3540,8 @@ This conversation includes one or more image attachments. When the user uploads 
                   ? turnWorkspace.appPath
                   : undefined,
               workspaceCoordinationKey: turnWorkspace.coordinationKey,
+              // A conflict above a nested app folder is still the repair's.
+              repairRepositoryPath: turnWorkspace.repairRepositoryPath,
             }, // Use placeholder ID
           );
 

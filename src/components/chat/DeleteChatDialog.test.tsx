@@ -85,5 +85,8 @@ it("warns when the lookup fails and says nothing about the code while it loads",
       appId={3}
     />,
   );
-  expect(screen.getByTestId("delete-chat-unmerged-warning")).toBeTruthy();
+  // It names no branch it does not know (never a guessed `main`).
+  expect(screen.getByTestId("delete-chat-unmerged-warning").textContent).toBe(
+    "deleteChatUnknownWorkNote",
+  );
 });

@@ -91,6 +91,9 @@ worktree use the app's original folder.
 - Agent runtime tools (`read_logs`, lifecycle, `run_build`, `run_shell`) use
   `ctx.runtimeAppId`. The renderer's preview, console, and `useRunApp` default
   follow `usePreviewRuntime()`; app-level features stay keyed by the app.
+  The address bar's route suggestions read the previewed worktree's files
+  (`useParseRouter(appId, chatId)`, `workspace:list-preview-files`), so they
+  match the code the iframe serves.
 - Workspace runtimes use their own port bands (30100..32099, below the app
   band) and always `localhost`. Never put a fixed dev-server band in the
   Windows/macOS dynamic range (49152+): preview start force-kills the port's
@@ -210,7 +213,10 @@ worktree use the app's original folder.
   state leak. It captures the workspace (its row cascades with the chat's)
   and returns the removal, which runs only once the delete has committed and
   outside any app claim (removal takes its own): a delete that fails keeps
-  the worktree, uncommitted edits included. Only rollbacks of a chat created
+  the worktree, uncommitted edits included. The `delete-chat` IPC handler
+  starts the removal without awaiting it (it can wait up to
+  `FORCED_REMOVAL_WAIT_MS` and then deletes the worktree's install); the
+  removal logs its own failures and publishes the workspace change. Only rollbacks of a chat created
   moments earlier that never ran a turn (an abandoned first prompt, a
   security-fix chat whose setup failed) delete the row directly: a
   workspace is created by a turn, so they cannot have one. Forced removal never deletes without the removal claim: if
@@ -348,7 +354,9 @@ worktree use the app's original folder.
   one side. The agent changes or deletes it, or stages it to keep it. A
   submodule (gitlink) conflict has nothing to hash or diff (its commits are
   not in the repository), so it stays unresolved until staged or deleted.
-  Approving a proposal is refused until then.
+  Approving a proposal is refused until then, so a Build-mode repair turn
+  applies its response even with auto-approve off (an unapprovable proposal
+  would leave the merge paused); integration still validates it.
   While the integration queue waits for the repair turn, it cannot be
   removed from the chat's queue (`awaitWorkspaceRepairIntent`); once the
   repair is released, a leftover entry is removable like any other.
@@ -360,6 +368,10 @@ worktree use the app's original folder.
   with plumbing `diff-files`. Bundled Git 2.47's porcelain `git diff`
   rewrites the index even with that flag, and on Windows the other reader
   then fails with "Permission denied".
+- `git status --porcelain` and `git diff --name-only` report paths relative to
+  the repository root even when run from the app's subfolder, but
+  `git ls-files` prints them relative to the current directory: strip
+  `git rev-parse --show-prefix` before comparing (`listChangedPaths`).
 - Git reports paths relative to the repository root (`workspace.path`), not
   the app's folder. Resolve them against `workspace.path` for file checks and
   show the agent `toAppRelativePath(workspace, file)`; run per-file Git
@@ -380,7 +392,9 @@ worktree use the app's original folder.
   Before installing dependencies in either snapshot, `syncEnvironmentFiles`
   copies the source workspace's ignored environment files into the snapshot's
   app folder. Both snapshots take their source code from their respective
-  commits. Cached verdicts apply to the same combined tree and target commit.
+  commits. Cached verdicts apply to the same combined tree and target commit;
+  copied environment files are not part of that key, so a changed `.env*`
+  file needs Retry (`forgetValidation`) to re-run checks.
 - The squash is named after the newest own commit that is not the
   install-files commit (`INSTALL_COMMIT_SUBJECT`).
 - Uncommitted changes in the app's folder do not block the fast-forward:
@@ -424,7 +438,12 @@ worktree use the app's original folder.
   interrupted merge's attempt targets `MERGE_HEAD`, not the moved target.
 - Conflict resolution stages from the worktree root, since a conflict can be
   outside the app's subfolder. Only the integration queue's repair turn can
-  use app-relative file paths above that subfolder, within its linked worktree.
+  use app-relative file paths above that subfolder, within its linked worktree
+  (`TurnWorkspace.repairRepositoryPath`, resolved by `resolveRepairScopedPath`
+  for Local Agent tools and Build-mode `processFullResponseActions` alike).
+  Above the app folder, Build-mode edits are canonicalized (no link out of the
+  worktree or into `.git`), and deletes and renames take files only: a
+  directory there may contain the app.
   Keep project-specific tool side effects scoped to the app. Repair prompts
   are for conflicts only (stored validation results belong to an earlier
   attempt), and other chats' intents come only from this app's chats.
@@ -590,9 +609,14 @@ worktree use the app's original folder.
   there, so chats never get it and every merge touching the same files
   (package.json) waits. It queues its own `repository` operation behind the
   caller's claims, commits only the named files plus lockfiles (never the
-  user's other edits, and never on a detached HEAD), then synchronizes idle
-  worktrees. A new setup that writes into the app's folder must list its
-  files the same way (`NITRO_SETUP_FILES`, `PLAYWRIGHT_BOOTSTRAP_FILES`).
+  user's other edits, and never on a detached HEAD or mid merge, with no
+  later retry), then synchronizes idle worktrees. Call
+  `readDyadSetupBaseline` before the setup writes and pass its result: a
+  named file that already differed from HEAD holds the user's own edits,
+  so it is left out of the commit, the setup's change to it included.
+  Tracked files the setup deleted are committed as deletions. A new setup
+  that writes into the app's folder must list its files the same way
+  (`NITRO_SETUP_FILES`, `PLAYWRIGHT_BOOTSTRAP_FILES`).
 
 - Operations that move an app's folder (rename, change location, template
   path swap) call `chatWorkspaceService.reconnectAfterAppMove(appId)` while

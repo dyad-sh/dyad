@@ -369,6 +369,8 @@ const INTERRUPTED_GENERATION_WARNING =
   "An in-progress generation was cancelled during this restore attempt. Re-submit its prompt to continue.";
 const INTERRUPTED_CHECKPOINT_NOTICE =
   "Partial changes from the interrupted generation were saved as an [Interrupted] version in Version History.";
+const PAUSED_SUPERSEDED_MERGES_NOTICE =
+  "Newer responses from this chat that were still merging were paused; retry the merge in that chat to add them.";
 
 function versionRuntimeAction(
   app: typeof apps.$inferSelect,
@@ -2508,7 +2510,15 @@ export function registerVersionHandlers() {
                 latestIsolated.sourceChatId,
               ]) > 0
             ) {
-              successMessage = `${successMessage} Newer responses from this chat that were still merging were paused; retry the merge in that chat to add them.`;
+              successMessage = `${successMessage} ${PAUSED_SUPERSEDED_MERGES_NOTICE}`;
+              // A warning replaces the success message, so it carries the
+              // notice too: the paused work needs the user's Retry.
+              if (warningMessage) {
+                warningMessage = appendWarning(
+                  warningMessage,
+                  PAUSED_SUPERSEDED_MERGES_NOTICE,
+                );
+              }
             }
           }
 

@@ -55,7 +55,7 @@ Before categorizing review comments, read `rules/product-principles.md`. Use the
 
 2. **Fetch all unresolved PR review threads:**
 
-   Use the GitHub GraphQL API to get all review threads and their resolution status. Bot-reviewed PRs often have more than 100 threads, so paginate: a single `first: 100` page silently hides unresolved threads (see "Always paginate `reviewThreads`" in `rules/git-workflow.md`). Write the query to a file (an inline `-f query='...'` with `$` variables is blocked by the sandbox hook), name the cursor variable `$endCursor` (any other name makes `--paginate` re-fetch page 1 forever), and request `pageInfo`:
+   Use the GitHub GraphQL API to get all review threads and their resolution status. Bot-reviewed PRs often have more than 100 threads, so paginate: a single `first: 100` page silently hides unresolved threads (see "Always paginate `reviewThreads`" in `rules/git-workflow.md`). Write the query to a file so the multi-line GraphQL needs no shell quoting (Claude Code's own command check has also refused inline queries with `$` variables; see the sandbox notes in `AGENTS.md`), name the cursor variable `$endCursor` (any other name makes `--paginate` re-fetch page 1 forever), and request `pageInfo`:
 
    ```
    # .claude/tmp/threads.graphql
@@ -93,7 +93,7 @@ Before categorizing review comments, read `rules/product-principles.md`. Use the
      --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)'
    ```
 
-   `--paginate` prints one result per page, so the `--jq` filter runs per page. Delete the query file when done.
+   `--paginate` runs the `--jq` filter separately on each page, so each page prints its own unresolved threads. Delete the query file when done.
 
    Filter to only:
    - Unresolved threads (`isResolved: false`)

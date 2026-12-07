@@ -75,7 +75,10 @@ import {
   type ChatWorkspaceRow,
 } from "@/ipc/services/chat_workspace_store";
 import { workspaceIntegrationQueue } from "@/ipc/services/workspace_integration_queue";
-import { commitDyadSetupWhenFree } from "@/ipc/services/app_folder_setup_commit";
+import {
+  commitDyadSetupWhenFree,
+  readDyadSetupBaseline,
+} from "@/ipc/services/app_folder_setup_commit";
 import { waitForChatActorIdle } from "@/ipc/services/chat_actor_service";
 import { generateImageTool } from "@/pro/main/ipc/handlers/local_agent/tools/generate_image";
 import {
@@ -1399,18 +1402,8 @@ describe("worktree isolation (integration)", () => {
   it("commits Dyad's own setup in the app's folder, and only it, then brings idle worktrees onto it", async () => {
     await waitForQuietApp();
     const chatId = await createChat();
-    await landPromptedTurns(chatId, [
-      { prompt: "Add a page", files: { "src/setup-page.ts": "export {};\n" } },
-    ]);
-    const workspacePath = getWorkspaceAppPath(getWorkspaceForChat(chatId)!);
-    // A provider setup wrote its files in the app's folder (as Neon's Nitro
-    // setup does), next to an edit of the user's own.
-    fs.writeFileSync(
-      path.join(harness.appDir, "dyad-setup.config.ts"),
-      "export default {};\n",
-    );
+    const setupFile = path.join(harness.appDir, "dyad-setup.config.ts");
     const userEdit = path.join(harness.appDir, "user-notes.txt");
-    fs.writeFileSync(userEdit, "mine\n");
     // Found by message: another chat's merge may land meanwhile.
     const setupCommits = () =>
       git([
@@ -1422,11 +1415,29 @@ describe("worktree isolation (integration)", () => {
         .split("\n")
         .filter(Boolean);
     try {
+      await landPromptedTurns(chatId, [
+        {
+          prompt: "Add a page",
+          files: { "src/setup-page.ts": "export {};\n" },
+        },
+      ]);
+      const workspacePath = getWorkspaceAppPath(getWorkspaceForChat(chatId)!);
+      // A provider setup wrote its files in the app's folder (as Neon's Nitro
+      // setup does), next to an edit of the user's own.
+      const paths = ["dyad-setup.config.ts", "not-written.ts"];
+      const baseline = await readDyadSetupBaseline({
+        appId: harness.appId,
+        appPath: harness.appDir,
+        paths,
+      });
+      fs.writeFileSync(setupFile, "export default {};\n");
+      fs.writeFileSync(userEdit, "mine\n");
       const before = git(["rev-parse", targetBranch]);
       await commitDyadSetupWhenFree({
         appId: harness.appId,
-        paths: ["dyad-setup.config.ts", "not-written.ts"],
+        paths,
         message: "Set up something",
+        baseline,
       });
       const [setupCommit, ...older] = setupCommits();
       expect(older).toEqual([]);
@@ -1446,41 +1457,53 @@ describe("worktree isolation (integration)", () => {
         appId: harness.appId,
         paths: ["dyad-setup.config.ts"],
         message: "Set up something",
+        baseline: await readDyadSetupBaseline({
+          appId: harness.appId,
+          appPath: harness.appDir,
+          paths: ["dyad-setup.config.ts"],
+        }),
       });
       expect(setupCommits()).toEqual([setupCommit]);
     } finally {
       fs.rmSync(userEdit, { force: true });
+      // Left uncommitted only when the test failed before the commit.
+      if (!git(["ls-files", "dyad-setup.config.ts"])) {
+        fs.rmSync(setupFile, { force: true });
+      }
+      await discardWorkspace(chatId);
     }
-    await discardWorkspace(chatId);
   }, 60_000);
 
   it("keeps a merged chat merged across a restart when only a preview install rewrote its lockfile", async () => {
     await waitForQuietApp();
     const chatId = await createChat();
-    await landPromptedTurns(chatId, [
-      { prompt: "Add dayjs", files: { "dayjs-note.txt": "dayjs\n" } },
-    ]);
-    const workspacePath = getWorkspaceAppPath(getWorkspaceForChat(chatId)!);
-    // The worktree preview's install rewrote the lockfile after the merge.
-    fs.writeFileSync(
-      path.join(workspacePath, "package-lock.json"),
-      '{"lockfileVersion":3,"packages":{"node_modules/dayjs":{}}}\n',
-    );
-    await chatWorkspaceService.recover();
-    expect(getWorkspaceForChat(chatId)).toMatchObject({
-      integrationStatus: "merged",
-    });
+    // Every file this test writes is in the worktree, which goes with it.
+    try {
+      await landPromptedTurns(chatId, [
+        { prompt: "Add dayjs", files: { "dayjs-note.txt": "dayjs\n" } },
+      ]);
+      const workspacePath = getWorkspaceAppPath(getWorkspaceForChat(chatId)!);
+      // The worktree preview's install rewrote the lockfile after the merge.
+      fs.writeFileSync(
+        path.join(workspacePath, "package-lock.json"),
+        '{"lockfileVersion":3,"packages":{"node_modules/dayjs":{}}}\n',
+      );
+      await chatWorkspaceService.recover();
+      expect(getWorkspaceForChat(chatId)).toMatchObject({
+        integrationStatus: "merged",
+      });
 
-    // Any other uncommitted edit is still work to review.
-    fs.writeFileSync(path.join(workspacePath, "hand-edit.txt"), "mine\n");
-    await chatWorkspaceService.recover();
-    expect(getWorkspaceForChat(chatId)).toMatchObject({
-      integrationStatus: "paused",
-      integrationDetail:
-        "This workspace has uncommitted changes. Review them in this chat before merging.",
-    });
-    fs.rmSync(path.join(workspacePath, "hand-edit.txt"));
-    await discardWorkspace(chatId);
+      // Any other uncommitted edit is still work to review.
+      fs.writeFileSync(path.join(workspacePath, "hand-edit.txt"), "mine\n");
+      await chatWorkspaceService.recover();
+      expect(getWorkspaceForChat(chatId)).toMatchObject({
+        integrationStatus: "paused",
+        integrationDetail:
+          "This workspace has uncommitted changes. Review them in this chat before merging.",
+      });
+    } finally {
+      await discardWorkspace(chatId);
+    }
   }, 60_000);
 
   it("recovers a squash that landed on the target before a restart", async () => {
@@ -2179,8 +2202,14 @@ describe("worktree isolation (integration)", () => {
       ok: boolean;
     };
     expect(result.ok).toBe(true);
-    expect(getWorkspaceForChat(chatId)).toBeUndefined();
-    expect(fs.existsSync(workspace.path)).toBe(false);
+    // The worktree is removed in the background, after the delete returns.
+    await vi.waitFor(
+      () => {
+        expect(getWorkspaceForChat(chatId)).toBeUndefined();
+        expect(fs.existsSync(workspace.path)).toBe(false);
+      },
+      { timeout: 30_000, interval: 50 },
+    );
     // Nothing of its own was unmerged, so its branch goes too.
     expect(git(["branch", "--list", workspace.branch])).toBe("");
   }, 60_000);

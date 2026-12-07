@@ -238,3 +238,42 @@ export async function prepareDeletePath(
     fullPath: path.join(realBasePath, ...canonicalRelativePath.split("/")),
   };
 }
+
+/**
+ * Where a file path named relative to the app's folder lands during a
+ * workspace conflict repair. A repair may name a conflict above a nested app
+ * folder (`../package-lock.json`): with `repairRepositoryPath` (the repair
+ * turn's linked worktree root), such a path resolves against that root and
+ * must stay inside it (lexically; callers that mutate canonicalize it and
+ * refuse Git metadata, `isGitMetadataPath`). Any other path, or any path
+ * outside a repair, resolves against the app's folder as usual.
+ */
+export function resolveRepairScopedPath(
+  appPath: string,
+  repairRepositoryPath: string | undefined,
+  filePath: string,
+): { root: string; relativePath: string } {
+  if (repairRepositoryPath) {
+    const fullPath = safeJoin(
+      repairRepositoryPath,
+      path.relative(repairRepositoryPath, appPath),
+      filePath,
+    );
+    const fromApp = path.relative(appPath, fullPath);
+    if (fromApp === ".." || fromApp.startsWith(`..${path.sep}`)) {
+      return {
+        root: repairRepositoryPath,
+        relativePath: path.relative(repairRepositoryPath, fullPath),
+      };
+    }
+  }
+  return { root: appPath, relativePath: filePath };
+}
+
+/** Whether a relative path names Git metadata (any `.git` segment). */
+export function isGitMetadataPath(relativePath: string): boolean {
+  return relativePath
+    .replace(/\\/g, "/")
+    .split("/")
+    .some((part) => part.toLowerCase() === ".git");
+}

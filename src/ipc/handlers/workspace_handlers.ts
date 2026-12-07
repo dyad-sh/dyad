@@ -2,9 +2,13 @@ import fs from "node:fs";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { chats } from "@/db/schema";
-import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
+import { DyadError, DyadErrorKind, isDyadError } from "@/errors/dyad_error";
 import { getDyadAppPath } from "@/paths/paths";
 import { gitCurrentBranch } from "@/ipc/utils/git_utils";
+import { getFilesRecursively } from "@/ipc/utils/file_utils";
+import { readAppFileForEditor } from "@/ipc/utils/bounded_text_file";
+import { safeJoin } from "@/ipc/utils/path_utils";
+import { normalizePath } from "../../../shared/normalizePath";
 import { chatWorkspaceRegistry } from "@/ipc/services/chat_workspace_registry";
 import {
   chatWorkspaceService,
@@ -42,6 +46,15 @@ async function hasUnmergedWork(workspace: ChatWorkspaceRow): Promise<boolean> {
   } catch {
     return true;
   }
+}
+
+/** The folder a chat's preview serves: its worktree, or the app's own. */
+async function resolvePreviewFolder(chatId: number): Promise<string> {
+  const appPath = await chatWorkspaceService.resolveChatAppPath(chatId);
+  if (!appPath) {
+    throw new DyadError("Chat not found", DyadErrorKind.NotFound);
+  }
+  return appPath;
 }
 
 export function registerWorkspaceHandlers() {
@@ -130,6 +143,36 @@ export function registerWorkspaceHandlers() {
           phase: workspace.integrationStatus,
         })),
     }),
+  );
+
+  createTypedHandler(
+    workspaceContracts.listChatPreviewFiles,
+    async (_, { chatId }) => {
+      const appPath = await resolvePreviewFolder(chatId);
+      // Forward slashes, as `get-app` lists them for the same parsers.
+      return getFilesRecursively(appPath, appPath).map((file) =>
+        normalizePath(file),
+      );
+    },
+  );
+
+  createTypedHandler(
+    workspaceContracts.readChatPreviewFile,
+    async (_, { chatId, filePath }) => {
+      const appPath = await resolvePreviewFolder(chatId);
+      try {
+        return await readAppFileForEditor({
+          rootPath: appPath,
+          filePath: safeJoin(appPath, filePath),
+          displayPath: filePath,
+        });
+      } catch (error) {
+        if (isDyadError(error)) throw error;
+        throw new DyadError("Failed to read file", DyadErrorKind.External, {
+          cause: error,
+        });
+      }
+    },
   );
 
   createTypedHandler(workspaceContracts.retryIntegration, async (_, input) => {

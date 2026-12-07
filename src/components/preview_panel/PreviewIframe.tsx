@@ -149,7 +149,11 @@ export const PreviewIframe = ({
     routes: availableRoutes,
     loading: routesLoading,
     error: routesError,
-  } = useParseRouter(selectedAppId);
+    // Routes of the code the iframe shows: the chat's worktree when isolated.
+  } = useParseRouter(
+    selectedAppId,
+    isWorkspacePreview ? (selectedChatId ?? null) : null,
+  );
   const { restartApp, refreshAppIframe } = useRunApp(previewRuntimeAppId);
   const { settings, updateSettings } = useSettings();
   const { userBudget } = useUserBudgetInfo();

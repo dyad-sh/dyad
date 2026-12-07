@@ -37,6 +37,15 @@ vi.mock("electron-log", () => ({
 vi.mock("@/ipc/utils/path_utils", () => ({
   safeJoin: (base: string, path: string) => `${base}/${path}`,
   assertMutationPathAllowed: vi.fn().mockResolvedValue("test.ts"),
+  // Outside a conflict repair, paths stay in the app's folder.
+  resolveRepairScopedPath: (
+    appPath: string,
+    _repair: unknown,
+    path: string,
+  ) => ({
+    root: appPath,
+    relativePath: path,
+  }),
 }));
 
 describe("searchReplaceTool", () => {

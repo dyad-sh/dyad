@@ -1,7 +1,7 @@
-import path from "node:path";
 import {
   assertMutationPathAllowed,
   prepareDeletePath,
+  resolveRepairScopedPath,
   safeJoin,
 } from "@/ipc/utils/path_utils";
 import { assertDyadInternalAccessAllowed } from "./resolve_app_context";
@@ -12,15 +12,11 @@ export function resolveAgentFilePath(
   ctx: Pick<AgentContext, "appPath" | "repairRepositoryPath">,
   filePath: string,
 ) {
-  const root = ctx.repairRepositoryPath;
-  if (root) {
-    const fullPath = safeJoin(root, path.relative(root, ctx.appPath), filePath);
-    const fromApp = path.relative(ctx.appPath, fullPath);
-    if (fromApp === ".." || fromApp.startsWith(`..${path.sep}`)) {
-      return { root, relativePath: path.relative(root, fullPath) };
-    }
-  }
-  return { root: ctx.appPath, relativePath: filePath };
+  return resolveRepairScopedPath(
+    ctx.appPath,
+    ctx.repairRepositoryPath,
+    filePath,
+  );
 }
 
 export async function prepareAgentFileMutation(

@@ -21,10 +21,11 @@ const logger = log.scope("nitro_setup");
 const NITRO_DEPENDENCIES = ["nitro", "jiti"];
 
 /**
- * Every file the setup can write in the app's folder (besides lockfiles), so
- * a caller working in the app's folder while chats use worktrees can commit
- * it there (`commitDyadSetupWhenFree`). The Vite config is whichever of these
- * the app has.
+ * Every file the setup itself writes in the app's folder, so a caller
+ * working in the app's folder while chats use worktrees can commit it there
+ * (`commitDyadSetupWhenFree`). Files the package install writes (lockfiles,
+ * `pnpm-workspace.yaml`) are not listed: the commit adds those itself. The
+ * Vite config is whichever of these the app has.
  */
 export const NITRO_SETUP_FILES: readonly string[] = [
   "nitro.config.ts",

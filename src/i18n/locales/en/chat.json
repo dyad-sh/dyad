@@ -88,6 +88,7 @@
   "deleteChatConfirmation": "Are you sure you want to delete \"{{title}}\"? This action cannot be undone and all messages in this chat will be permanently lost.",
   "deleteChatNote": "Note: Any code changes that have already been accepted will be kept.",
   "deleteChatUnmergedNote": "This chat has work that isn't merged into {{target}} yet. Deleting the chat stops merging it: its commits stay only on branch {{branch}}, and its uncommitted changes are deleted.",
+  "deleteChatUnknownWorkNote": "Dyad couldn't check this chat's worktree. If it has work that isn't merged yet, deleting the chat stops merging it, and its uncommitted changes are deleted.",
   "scrollToBottom": "Scroll to bottom",
   "terminal": {
     "toggleAriaLabel": "Toggle terminal",

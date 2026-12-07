@@ -5,10 +5,13 @@ import fs from "node:fs";
 import { getDyadAppPath } from "../../paths/paths";
 import path from "node:path";
 import {
+  assertMutationPathAllowed,
   assertNotProjectRootPath,
+  isGitMetadataPath,
   lstatIfExists,
   prepareDeletePath,
   PreparedDeletePath,
+  resolveRepairScopedPath,
   safeJoin,
 } from "../utils/path_utils";
 
@@ -109,15 +112,23 @@ function formatSkippedActionSummary(fullResponse: string): string {
 export async function dryRunSearchReplace({
   fullResponse,
   appPath,
+  repairRepositoryPath,
 }: {
   fullResponse: string;
   appPath: string;
+  /** See `processFullResponseActions`. */
+  repairRepositoryPath?: string;
 }) {
   const issues: { filePath: string; error: string }[] = [];
   const dyadSearchReplaceTags = getDyadSearchReplaceTags(fullResponse);
   for (const tag of dyadSearchReplaceTags) {
     const filePath = tag.path;
-    const fullFilePath = safeJoin(appPath, filePath);
+    const { root, relativePath } = resolveRepairScopedPath(
+      appPath,
+      repairRepositoryPath,
+      filePath,
+    );
+    const fullFilePath = safeJoin(root, relativePath);
     try {
       if (!fs.existsSync(fullFilePath)) {
         issues.push({
@@ -159,6 +170,7 @@ export async function processFullResponseActions(
     signal,
     workspaceAppPath,
     workspaceCoordinationKey,
+    repairRepositoryPath,
   }: {
     chatSummary: string | undefined;
     messageId: number;
@@ -170,6 +182,13 @@ export async function processFullResponseActions(
     workspaceAppPath?: string;
     /** Coordination key of that workspace (for file copies into it). */
     workspaceCoordinationKey?: number;
+    /**
+     * The worktree root during the integration queue's conflict repair. A
+     * conflict can lie above a nested app folder (`../package-lock.json`):
+     * edits, renames, and file deletes may then reach that root, never past
+     * it and never its Git metadata (`resolveRepairScopedPath`).
+     */
+    repairRepositoryPath?: string;
   },
 ): Promise<{
   updatedFiles?: boolean;
@@ -201,16 +220,65 @@ export async function processFullResponseActions(
     workspaceAppPath
       ? `${subject}\n\nDyad-Chat: ${chatId}\nDyad-Turn: ${messageId}`
       : subject;
+  // A repair's path above the app's folder lands in its worktree root;
+  // anything else in the app's folder, as always.
+  const resolveRoot = (filePath: string) =>
+    resolveRepairScopedPath(appPath, repairRepositoryPath, filePath);
+  const refuseOutsideAppGitMetadata = (relativePath: string) => {
+    if (isGitMetadataPath(relativePath)) {
+      throw new DyadError(
+        `Cannot edit Git metadata: ${relativePath}`,
+        DyadErrorKind.Validation,
+      );
+    }
+  };
+  /** The canonical target of an edit, write, or rename. */
+  const resolveEditPath = async (
+    filePath: string,
+    followFinalSymlink = true,
+  ) => {
+    const { root, relativePath } = resolveRoot(filePath);
+    if (root === appPath) {
+      return { root, relativePath, fullPath: safeJoin(appPath, filePath) };
+    }
+    // Symlinks resolved, so nothing above the app reaches past the worktree
+    // root or into its `.git` through a link.
+    const canonical = await assertMutationPathAllowed({
+      appPath: root,
+      relativePath,
+      followFinalSymlink,
+    });
+    refuseOutsideAppGitMetadata(canonical);
+    return {
+      root,
+      relativePath: canonical,
+      fullPath: safeJoin(root, canonical),
+    };
+  };
   const dyadDeletePaths = getDyadDeleteTags(fullResponse);
-  let preparedDeletePaths: PreparedDeletePath[];
+  let preparedDeletePaths: (PreparedDeletePath & { root: string })[];
   try {
+    const deleteTargets = dyadDeletePaths.map(resolveRoot);
     // Perform the lexical pass across the entire batch first so a later root
     // alias cannot cause even read-only filesystem work for an earlier path.
-    for (const filePath of dyadDeletePaths) {
-      assertNotProjectRootPath(appPath, filePath);
+    for (const { root, relativePath } of deleteTargets) {
+      assertNotProjectRootPath(root, relativePath);
     }
     preparedDeletePaths = await Promise.all(
-      dyadDeletePaths.map((filePath) => prepareDeletePath(appPath, filePath)),
+      deleteTargets.map(async ({ root, relativePath }) => {
+        const prepared = await prepareDeletePath(root, relativePath);
+        if (root !== appPath) {
+          refuseOutsideAppGitMetadata(prepared.relativePath);
+          // Conflicts are files; a directory above the app may contain it.
+          if (lstatIfExists(prepared.fullPath)?.isDirectory()) {
+            throw new DyadError(
+              `Only files can be deleted outside the app's folder: ${relativePath}`,
+              DyadErrorKind.Validation,
+            );
+          }
+        }
+        return { ...prepared, root };
+      }),
     );
   } catch (error) {
     logger.error("Refusing unsafe delete response:", error);
@@ -441,10 +509,28 @@ export async function processFullResponseActions(
 
     // Process all file deletions
     for (const preparedDeletePath of preparedDeletePaths) {
+      const deleteRoot = preparedDeletePath.root;
+      const inApp = deleteRoot === appPath;
       // Revalidate as a best-effort check after the batch preflight. A narrow
       // TOCTOU window remains before the userspace unlink/rmdir call.
       const { relativePath: filePath, fullPath: fullFilePath } =
-        await prepareDeletePath(appPath, preparedDeletePath.relativePath);
+        await prepareDeletePath(deleteRoot, preparedDeletePath.relativePath);
+      if (!inApp) {
+        // A repair's file above the app: Git only, no app side effects.
+        if (lstatIfExists(fullFilePath)) {
+          fs.unlinkSync(fullFilePath);
+          deletedFiles.push(filePath);
+          try {
+            await gitRemove({ path: deleteRoot, filepath: filePath });
+          } catch (error) {
+            logger.warn(
+              `Failed to git remove deleted file ${filePath}:`,
+              error,
+            );
+          }
+        }
+        continue;
+      }
       processedDeletePaths.push(filePath);
 
       // Track if this is a shared module
@@ -497,8 +583,21 @@ export async function processFullResponseActions(
 
     // Process all file renames
     for (const tag of dyadRenameTags) {
-      const fromPath = safeJoin(appPath, tag.from);
-      const toPath = safeJoin(appPath, tag.to);
+      const from = await resolveEditPath(tag.from, false);
+      const to = await resolveEditPath(tag.to, false);
+      const fromPath = from.fullPath;
+      const toPath = to.fullPath;
+      if (
+        (from.root !== appPath || to.root !== appPath) &&
+        lstatIfExists(fromPath)?.isDirectory()
+      ) {
+        // Conflicts are files; a directory above the app may contain it.
+        errors.push({
+          message: `Only files can be renamed outside the app's folder: ${tag.from}`,
+          error: `${tag.from} is a directory`,
+        });
+        continue;
+      }
 
       // Track if this involves shared modules
       if (isSharedServerModule(tag.from) || isSharedServerModule(tag.to)) {
@@ -522,9 +621,9 @@ export async function processFullResponseActions(
         renamedFiles.push(tag.to);
 
         // Add the new file and remove the old one from git
-        await gitAdd({ path: appPath, filepath: tag.to });
+        await gitAdd({ path: to.root, filepath: to.relativePath });
         try {
-          await gitRemove({ path: appPath, filepath: tag.from });
+          await gitRemove({ path: from.root, filepath: from.relativePath });
         } catch (error) {
           logger.warn(`Failed to git remove old file ${tag.from}:`, error);
           // Continue even if remove fails as the file was still renamed
@@ -585,7 +684,7 @@ export async function processFullResponseActions(
     const dyadSearchReplaceTags = getDyadSearchReplaceTags(fullResponse);
     for (const tag of dyadSearchReplaceTags) {
       const filePath = tag.path;
-      const fullFilePath = safeJoin(appPath, filePath);
+      const { fullPath: fullFilePath } = await resolveEditPath(filePath);
 
       // Track if this is a shared module
       if (isSharedServerModule(filePath)) {
@@ -697,7 +796,7 @@ export async function processFullResponseActions(
     for (const tag of dyadWriteTags) {
       const filePath = tag.path;
       const content = tag.content;
-      const fullFilePath = safeJoin(appPath, filePath);
+      const { fullPath: fullFilePath } = await resolveEditPath(filePath);
 
       // Track if this is a shared module
       if (isSharedServerModule(filePath)) {
@@ -796,7 +895,8 @@ export async function processFullResponseActions(
     if (hasChanges) {
       // Stage all written files
       for (const file of writtenFiles) {
-        await gitAdd({ path: appPath, filepath: file });
+        const { root, relativePath } = resolveRoot(file);
+        await gitAdd({ path: root, filepath: relativePath });
       }
       if (fs.existsSync(safeJoin(appPath, "pnpm-workspace.yaml"))) {
         await gitAdd({ path: appPath, filepath: "pnpm-workspace.yaml" });

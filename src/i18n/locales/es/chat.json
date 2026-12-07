@@ -88,6 +88,7 @@
   "deleteChatConfirmation": "¿Estás seguro de que quieres eliminar \"{{title}}\"? Esta acción no se puede deshacer y todos los mensajes en este chat se perderán permanentemente.",
   "deleteChatNote": "Nota: Cualquier cambio de código que ya haya sido aceptado se mantendrá.",
   "deleteChatUnmergedNote": "Este chat tiene trabajo que aún no está fusionado en {{target}}. Eliminar el chat detiene su fusión: sus commits quedan solo en la rama {{branch}} y sus cambios sin confirmar se eliminan.",
+  "deleteChatUnknownWorkNote": "Dyad no pudo comprobar el worktree de este chat. Si tiene trabajo que aún no está fusionado, eliminar el chat detiene su fusión y sus cambios sin confirmar se eliminan.",
   "scrollToBottom": "Desplazarse hacia abajo",
   "terminal": {
     "toggleAriaLabel": "Alternar terminal",

@@ -39,7 +39,9 @@ export function DeleteChatDialog({
   // Deleting a chat removes its worktree: a pending merge stops, and edits
   // that were never committed are deleted. Warn when Git can't tell, too.
   const hasUnmergedWork = status?.hasUnmergedWork || workspace.isError;
-  const target = status?.targetBranch ?? "main";
+  // Name branches only when the lookup returned them; never guess `main`.
+  const target = status?.targetBranch;
+  const branch = status?.branch;
 
   return (
     <AlertDialog open={isOpen} onOpenChange={onOpenChange}>
@@ -54,10 +56,9 @@ export function DeleteChatDialog({
                 <br />
                 <br />
                 <strong data-testid="delete-chat-unmerged-warning">
-                  {t("deleteChatUnmergedNote", {
-                    target,
-                    branch: status?.branch ?? target,
-                  })}
+                  {target && branch
+                    ? t("deleteChatUnmergedNote", { target, branch })
+                    : t("deleteChatUnknownWorkNote")}
                 </strong>
               </>
             ) : status || chatId == null ? (

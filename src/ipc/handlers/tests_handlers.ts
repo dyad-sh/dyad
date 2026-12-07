@@ -85,7 +85,11 @@ import {
   TEST_BASE_URL_ENV,
   TEST_SLOW_MO_ENV,
 } from "../utils/playwright_bootstrap";
-import { commitDyadSetupWhenFree } from "../services/app_folder_setup_commit";
+import {
+  commitDyadSetupWhenFree,
+  readDyadSetupBaseline,
+  type DyadSetupBaseline,
+} from "../services/app_folder_setup_commit";
 import {
   aggregateTestResults,
   parsePlaywrightReport,
@@ -1044,11 +1048,30 @@ async function runPreviewTestBatch({
  * waits to merge on the uncommitted package.json: commit it once the run's
  * claims are released.
  */
-function commitPlaywrightSetupForChats(appId: number): void {
+function commitPlaywrightSetupForChats(
+  appId: number,
+  baseline: DyadSetupBaseline | null,
+): void {
   void commitDyadSetupWhenFree({
     appId,
     paths: PLAYWRIGHT_BOOTSTRAP_FILES,
     message: "Set up Playwright tests",
+    baseline,
+  });
+}
+
+/**
+ * Read before the bootstrap writes, so its commit leaves out files that
+ * already held the user's own edits.
+ */
+function readPlaywrightSetupBaseline(
+  appId: number,
+  appPath: string,
+): Promise<DyadSetupBaseline | null> {
+  return readDyadSetupBaseline({
+    appId,
+    appPath,
+    paths: PLAYWRIGHT_BOOTSTRAP_FILES,
   });
 }
 
@@ -1204,6 +1227,11 @@ async function runAppTestsCoreUnredacted({
     }
   } else {
     try {
+      // Only a run in the app's own folder commits the setup.
+      const setupBaseline =
+        explicitAppPath === undefined
+          ? await readPlaywrightSetupBaseline(appId, appPath)
+          : null;
       const result = await measureTestRunStep(
         timing,
         "playwright_bootstrap",
@@ -1221,7 +1249,7 @@ async function runAppTestsCoreUnredacted({
       fixtureRouted = result.previewRouted;
       if (explicitAppPath === undefined) {
         // This bootstrapped the app's own folder.
-        commitPlaywrightSetupForChats(appId);
+        commitPlaywrightSetupForChats(appId, setupBaseline);
       }
       if (previewEndpoint && !result.previewRouted) {
         // The specs import the real @playwright/test and will launch their own
@@ -2790,6 +2818,9 @@ async function executeAppTestsWithIsolation(
           // Written into the source checkout before capture, so the snapshot
           // carries it: a sandboxed preview run executes from the workspace,
           // and the shim has to already be in what was copied.
+          const setupBaseline = sourceWorkspace
+            ? null
+            : await readPlaywrightSetupBaseline(appId, sourceAppPath);
           const { installed, previewRouted } = await measureTestRunStep(
             timing,
             "playwright_bootstrap",
@@ -2806,7 +2837,9 @@ async function executeAppTestsWithIsolation(
               }),
           );
           // A chat worktree's run leaves the setup to that chat's turn.
-          if (!sourceWorkspace) commitPlaywrightSetupForChats(appId);
+          if (!sourceWorkspace) {
+            commitPlaywrightSetupForChats(appId, setupBaseline);
+          }
           // Read BEFORE the capture, not after. A disconnect that lands *during*
           // the copy leaves the snapshot holding the old credentials while a
           // post-copy read would record the new association — and the run

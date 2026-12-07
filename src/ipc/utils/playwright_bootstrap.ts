@@ -307,8 +307,9 @@ export const E2E_TSCONFIG_RELATIVE_PATH = `${E2E_TEST_DIR}/tsconfig.json`;
 /**
  * Everything `ensurePlaywrightBootstrap` writes in the app's folder besides
  * lockfiles: the dev dependency and `test` script, Dyad's config, the
- * `.gitignore` entries, and the shim directory. A run that bootstraps the
- * app's folder while chats use worktrees commits these there
+ * `.gitignore` entries, the shim directory, and the older shim it deletes
+ * (a tracked deletion is committed too). A run that bootstraps the app's
+ * folder while chats use worktrees commits these there
  * (`commitDyadSetupWhenFree`).
  */
 export const PLAYWRIGHT_BOOTSTRAP_FILES: readonly string[] = [

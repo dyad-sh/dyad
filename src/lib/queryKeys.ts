@@ -182,6 +182,25 @@ export const queryKeys = {
       appId: number | null;
       chatId: number | null;
     }) => ["workspaces", appId, "chat", chatId] as const,
+    // Under the chat's workspace family: a writable turn starting or ending
+    // publishes a workspace change, which refetches them.
+    previewFiles: ({
+      appId,
+      chatId,
+    }: {
+      appId: number | null;
+      chatId: number | null;
+    }) => ["workspaces", appId, "chat", chatId, "preview-files"] as const,
+    previewFile: ({
+      appId,
+      chatId,
+      filePath,
+    }: {
+      appId: number | null;
+      chatId: number | null;
+      filePath: string;
+    }) =>
+      ["workspaces", appId, "chat", chatId, "preview-file", filePath] as const,
   },
 
   uncommittedFiles: {

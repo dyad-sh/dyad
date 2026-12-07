@@ -75,6 +75,8 @@ export function useDeleteChatWorkspace(appId: number | null) {
   return useMutation({
     mutationFn: (chatId: number) =>
       ipc.workspace.deleteChatWorkspace({ chatId }),
+    // Local IPC: offline must not pause the delete and replay it later.
+    networkMode: "always",
     onSettled: () =>
       queryClient.invalidateQueries({
         queryKey: queryKeys.workspaces.byApp({ appId }),
@@ -86,6 +88,7 @@ export function useRetryWorkspaceIntegration(appId: number | null) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (chatId: number) => ipc.workspace.retryIntegration({ chatId }),
+    networkMode: "always",
     onSettled: () =>
       queryClient.invalidateQueries({
         queryKey: queryKeys.workspaces.byApp({ appId }),

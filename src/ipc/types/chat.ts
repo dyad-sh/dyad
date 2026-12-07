@@ -435,6 +435,35 @@ export const chatContracts = {
       detail: z.string(),
     }),
   }),
+  /** Slash commands a native Claude Code turn offers (built-ins plus the
+   * user's own commands, skills and plugins), for chat input suggestions. */
+  claudeCodeCommands: defineContract({
+    channel: "claude-code:commands",
+    input: z.void(),
+    output: z.array(
+      z.object({
+        name: z.string(),
+        description: z.string(),
+        argumentHint: z.string(),
+      }),
+    ),
+  }),
+  /** Deliver a message to a running native Claude Code turn ("Send now").
+   * `delivered: false` means no native turn can take it any more. */
+  claudeCodeSteer: defineContract({
+    channel: "claude-code:steer",
+    input: z.object({
+      chatId: z.number(),
+      text: z.string().min(1).max(MAX_CHAT_PROMPT_CHARS),
+    }),
+    output: z.object({ delivered: z.boolean() }),
+  }),
+  /** Whether a running native Claude Code turn can take a message now. */
+  claudeCodeCanSteer: defineContract({
+    channel: "claude-code:can-steer",
+    input: z.object({ chatId: z.number() }),
+    output: z.object({ steerable: z.boolean() }),
+  }),
   createChat: defineContract({
     channel: "create-chat",
     input: z.union([

@@ -535,5 +535,21 @@
     "deleteWorktreeCancel": "İptal",
     "deleteWorktreeDone": "Worktree silindi",
     "deleteWorktreeFailed": "Worktree silinemedi"
+  },
+  "claudeNativeTool": {
+    "runningCommand": "{{command}} çalıştırılıyor",
+    "ranCommand": "{{command}} çalıştırıldı",
+    "searching": "{{pattern}} aranıyor",
+    "searched": "{{pattern}} arandı",
+    "searchingWeb": "Web'de {{query}} aranıyor",
+    "searchedWeb": "Web'de {{query}} arandı",
+    "runningSubagent": "Alt ajan {{task}} üzerinde çalışıyor",
+    "ranSubagent": "Alt ajan {{task}} görevini bitirdi",
+    "usingTool": "{{tool}} kullanılıyor",
+    "usedTool": "{{tool}} kullanıldı",
+    "stopped": "Durduruldu: {{what}}",
+    "steps": "Adımlar",
+    "compacted": "Claude Code konuşmayı sıkıştırdı",
+    "steered": "Claude çalışırken gönderdiğiniz mesaj"
   }
 }

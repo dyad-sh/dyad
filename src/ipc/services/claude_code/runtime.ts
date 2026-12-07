@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { homedir, tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, stat, unlink } from "node:fs/promises";
 import { constants } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
@@ -13,6 +13,7 @@ import {
   setClaudeUsageAccount,
 } from "./usage_limits";
 import treeKill from "tree-kill";
+import { shellEnvironment } from "@/pro/main/ipc/handlers/local_agent/tools/shell_process";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import { safeGithubOpsErrorMessage } from "@/ipc/services/github_ops_safe_error";
 import { killProcessTreeSync } from "@/ipc/utils/kill_process_tree_sync";
@@ -21,6 +22,7 @@ import {
   type ClaudeCodeModel,
 } from "@/shared/claude_code_models";
 import { isClaudeVersionAtLeast } from "@/shared/claude_code_cli";
+import { findCheckoutRootSync, resolveGitDirSync } from "@/ipc/utils/git_dir";
 
 const execFileAsync = promisify(execFile);
 const running = new Set<ChildProcess>();
@@ -55,6 +57,19 @@ export function safeClaudeDiagnostic(raw: string): string | undefined {
     : `${restored.slice(0, maxLength - 14)}… [truncated]`;
 }
 
+/** The user's own Claude Code preferences that may be set in their shell:
+ * opt-outs, a second config directory and the Git Bash location on Windows.
+ * Dropping them would silently re-enable telemetry or auto-update, or make
+ * the CLI miss its config, inside Dyad. */
+const CLAUDE_USER_PREFERENCE_VARS = [
+  "DISABLE_TELEMETRY",
+  "DISABLE_ERROR_REPORTING",
+  "DISABLE_AUTOUPDATER",
+  "DO_NOT_TRACK",
+  "CLAUDE_CONFIG_DIR",
+  "CLAUDE_CODE_GIT_BASH_PATH",
+];
+
 // No provider keys, proxy overrides, credential helpers or inherited Claude
 // switches. Authentication stays inside the official CLI and OS keychain.
 export function claudeEnvironment(
@@ -76,8 +91,62 @@ export function claudeEnvironment(
       "LC_ALL",
       "USER",
       "LOGNAME",
-    ].flatMap((key) => (source[key] === undefined ? [] : [[key, source[key]]])),
+      ...CLAUDE_USER_PREFERENCE_VARS,
+    ]
+      .flatMap(
+        (key): Array<[string, string | undefined]> =>
+          source[key] === undefined ? [] : [[key, source[key]]],
+      )
+      .concat(
+        Object.entries(source).filter(([key]) =>
+          key.toUpperCase().startsWith("CLAUDE_CODE_DISABLE_"),
+        ),
+      ),
   );
+}
+
+/** Repository-local Git config that can launch a process on a read-only
+ * command (`git status` runs `core.fsmonitor`). Applied as `GIT_CONFIG_*`
+ * entries, which override every config file, so every Git call Claude makes
+ * from Bash is covered, not just the ones a hook can recognize. */
+const NATIVE_GIT_CONFIG_OVERRIDES: ReadonlyArray<[string, string]> = [
+  ["core.fsmonitor", "false"],
+];
+
+/**
+ * Environment for a native turn's CLI, which Bash commands inherit. It
+ * follows `run_shell`'s policy: the user's shell configuration stays
+ * (proxies, CA certificates, SSH agent, toolchain managers, Windows shell
+ * variables), while Dyad secrets, provider keys and startup injection are
+ * removed. Claude credentials and the parent's Claude Code session markers
+ * are removed too, so the CLI always uses its own signed-in account.
+ */
+export function nativeClaudeEnvironment(
+  source: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const keepClaude = new Set(CLAUDE_USER_PREFERENCE_VARS);
+  const env = Object.fromEntries(
+    Object.entries(shellEnvironment(source)).filter(([key]) => {
+      const normalized = key.toUpperCase();
+      if (normalized.startsWith("ANTHROPIC_")) return false;
+      if (keepClaude.has(normalized)) return true;
+      if (normalized.startsWith("CLAUDE_CODE_DISABLE_")) return true;
+      return normalized !== "CLAUDECODE" && !normalized.startsWith("CLAUDE_");
+    }),
+  );
+  const existing = Number.parseInt(env.GIT_CONFIG_COUNT ?? "0", 10);
+  let count = Number.isFinite(existing) && existing > 0 ? existing : 0;
+  for (const [key, value] of NATIVE_GIT_CONFIG_OVERRIDES) {
+    env[`GIT_CONFIG_KEY_${count}`] = key;
+    env[`GIT_CONFIG_VALUE_${count}`] = value;
+    count++;
+  }
+  env.GIT_CONFIG_COUNT = String(count);
+  // A native turn ends when Claude's reply does, and Dyad then stops the CLI.
+  // Background subagents and Bash tasks would be killed before reporting
+  // back, so Claude Code runs them in the foreground instead.
+  env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = "1";
+  return env;
 }
 
 export async function findClaudeExecutable(): Promise<string> {
@@ -101,6 +170,103 @@ export async function findClaudeExecutable(): Promise<string> {
     "Install the official Claude Code native CLI, then run claude auth login in your terminal.",
     DyadErrorKind.Precondition,
   );
+}
+
+/** Oldest CLI verified with native tools and session continuity
+ * (`--permission-prompt-tool stdio` with SDK hooks, `--system-prompt-snapshot`).
+ * Agent turns on an older CLI fall back to Dyad's tools with a warning. */
+/** Built-in tools a native turn cannot work without. A rule on Edit covers
+ * every file-editing tool and a rule on Read every file-reading one. */
+const NATIVE_REQUIRED_RULE_TOOLS = new Set(["Read", "Write", "Edit", "Bash"]);
+
+/** Claude Code settings files that apply to every project: the user's own
+ * and the machine's managed settings. A native turn never loads an app's
+ * project settings. */
+function claudeUserSettingsFiles(
+  env: NodeJS.ProcessEnv,
+  platform = process.platform,
+): string[] {
+  const configDir = env.CLAUDE_CONFIG_DIR || path.join(homedir(), ".claude");
+  const managed =
+    platform === "darwin"
+      ? ["/Library/Application Support/ClaudeCode/managed-settings.json"]
+      : platform === "win32"
+        ? [
+            path.join(
+              env.ProgramFiles ?? "C:\\Program Files",
+              "ClaudeCode",
+              "managed-settings.json",
+            ),
+            path.join(
+              env.ProgramData ?? "C:\\ProgramData",
+              "ClaudeCode",
+              "managed-settings.json",
+            ),
+          ]
+        : ["/etc/claude-code/managed-settings.json"];
+  return [path.join(configDir, "settings.json"), ...managed];
+}
+
+/** The tool a whole-tool permission rule names (`Bash`, `Edit(*)`), or
+ * undefined for a narrower rule such as `Bash(rm:*)`. */
+export function wholeToolRule(rule: string): string | undefined {
+  const match = /^\s*([A-Za-z]+)\s*(?:\(\s*(\*{0,2})\s*\))?\s*$/.exec(rule);
+  return match?.[1];
+}
+
+/**
+ * Built-in tools a native turn needs that the user's own Claude Code settings
+ * deny outright. Claude Code then leaves them out of the turn, so Dyad runs
+ * it with its own tools instead of starting a turn that cannot work.
+ */
+export async function nativeToolsDeniedByClaudeSettings(
+  // The same environment the CLI gets, so CLAUDE_CONFIG_DIR matches.
+  env: NodeJS.ProcessEnv = nativeClaudeEnvironment(),
+  platform = process.platform,
+): Promise<string[]> {
+  const denied = new Set<string>();
+  for (const file of claudeUserSettingsFiles(env, platform)) {
+    let settings: unknown;
+    try {
+      settings = JSON.parse(await readFile(file, "utf8"));
+    } catch {
+      continue;
+    }
+    const rules = (settings as { permissions?: { deny?: unknown } })
+      ?.permissions?.deny;
+    if (!Array.isArray(rules)) continue;
+    for (const rule of rules) {
+      const tool = typeof rule === "string" ? wholeToolRule(rule) : undefined;
+      if (tool && NATIVE_REQUIRED_RULE_TOOLS.has(tool)) denied.add(tool);
+    }
+  }
+  return [...denied];
+}
+
+/** How long the CLI waits for a Dyad hook: a PostToolUse hook may deploy
+ * Supabase functions, which can take minutes. */
+export const NATIVE_HOOK_TIMEOUT_SECONDS = 600;
+
+export const NATIVE_HARNESS_MIN_VERSION = "2.1.325";
+
+function compareVersions(a: string, b: string): number | undefined {
+  const parse = (v: string) =>
+    /^(\d+)\.(\d+)\.(\d+)$/.exec(v)?.slice(1).map(Number);
+  const left = parse(a);
+  const right = parse(b);
+  if (!left || !right) return undefined;
+  for (let i = 0; i < 3; i++)
+    if (left[i] !== right[i]) return left[i] - right[i];
+  return 0;
+}
+
+export function isNativeHarnessVersionSupported(
+  version: string | null | undefined,
+): boolean {
+  const order = version
+    ? compareVersions(version, NATIVE_HARNESS_MIN_VERSION)
+    : undefined;
+  return order !== undefined && order >= 0;
 }
 
 export function isClaudeVersionSupported(version: string): boolean {
@@ -165,9 +331,13 @@ async function probeClaudeStatus() {
         orgId: z.string().nullable().optional(),
       })
       .parse(JSON.parse(stdout));
-    const connected = auth.loggedIn && auth.authMethod === "claude.ai";
+    // Any sign-in the official CLI supports is accepted; Dyad never restricts
+    // the CLI's own authentication methods. Only a Claude subscription has
+    // plan usage limits to show.
+    const connected = auth.loggedIn;
+    const subscription = connected && auth.authMethod === "claude.ai";
     setClaudeUsageAccount(
-      connected ? JSON.stringify([auth.email, auth.orgId]) : null,
+      subscription ? JSON.stringify([auth.email, auth.orgId]) : null,
     );
     return {
       installed: true,
@@ -176,9 +346,11 @@ async function probeClaudeStatus() {
       version,
       detail: !compatible
         ? "Claude Code 2.1.259 or later is required. Update the official CLI. Dyad validates the restricted tool inventory on every turn."
-        : connected
-          ? "Signed in through the official Claude Code CLI."
-          : "Run claude auth login in your terminal to use your subscription.",
+        : subscription
+          ? "Signed in with your Claude subscription through the official Claude Code CLI."
+          : connected
+            ? "Signed in through the official Claude Code CLI. Claude usage is billed to the account Claude Code is signed in with."
+            : "Run claude auth login in your terminal to sign in to Claude Code.",
     };
   } catch {
     setClaudeUsageAccount(null);
@@ -204,30 +376,111 @@ export function listClaudeModels(): Promise<ClaudeCodeModel[]> {
   return modelsFlight;
 }
 async function probeClaudeModels(): Promise<ClaudeCodeModel[]> {
+  return probeClaudeInitialize({
+    args: [
+      "-p",
+      "--restricted",
+      "--disable-slash-commands",
+      "--no-chrome",
+      "--strict-mcp-config",
+      "--mcp-config",
+      JSON.stringify({ mcpServers: {} }),
+      "--settings",
+      JSON.stringify({
+        disableAllHooks: true,
+        enabledPlugins: {},
+        autoMemoryEnabled: false,
+      }),
+      "--tools",
+      "",
+      "--no-session-persistence",
+    ],
+    env: claudeEnvironment(),
+    failure:
+      "Could not load Claude Code models. Refresh the connection and try again.",
+    // Parse explicitly: never return the rest of the initialization response.
+    parse: (response) => ClaudeCodeModelsSchema.parse(response?.models),
+  });
+}
+
+const ClaudeCommandsSchema = z
+  .array(
+    z.object({
+      name: z.string().min(1).max(200),
+      description: z.string().max(2_000).catch(""),
+      argumentHint: z.string().max(500).catch(""),
+    }),
+  )
+  .max(1_000);
+export type ClaudeCodeCommand = z.infer<typeof ClaudeCommandsSchema>[number];
+
+/** The slash commands a native turn offers: Claude Code's built-ins plus the
+ * user's own commands, skills and plugins (never the app folder's). Read
+ * from the initialization response, so no inference turn starts. */
+let commandsFlight: Promise<ClaudeCodeCommand[]> | undefined;
+let commandsCache: { at: number; commands: ClaudeCodeCommand[] } | undefined;
+const COMMANDS_CACHE_MS = 60_000;
+export function listClaudeCommands(): Promise<ClaudeCodeCommand[]> {
+  if (commandsCache && Date.now() - commandsCache.at < COMMANDS_CACHE_MS)
+    return Promise.resolve(commandsCache.commands);
+  commandsFlight ??= probeClaudeCommands()
+    .then((commands) => {
+      commandsCache = { at: Date.now(), commands };
+      return commands;
+    })
+    .finally(() => {
+      commandsFlight = undefined;
+    });
+  return commandsFlight;
+}
+async function probeClaudeCommands(): Promise<ClaudeCodeCommand[]> {
+  return probeClaudeInitialize({
+    args: [
+      "-p",
+      "--no-chrome",
+      "--strict-mcp-config",
+      "--mcp-config",
+      JSON.stringify({ mcpServers: {} }),
+      // The same sources as a native turn, so the same commands load. A
+      // probe never runs the user's hooks.
+      "--setting-sources",
+      "user",
+      "--settings",
+      JSON.stringify({ disableAllHooks: true, autoMemoryEnabled: false }),
+      "--tools",
+      "",
+      "--no-session-persistence",
+    ],
+    env: nativeClaudeEnvironment(),
+    failure: "Could not load Claude Code commands.",
+    parse: (response) => ClaudeCommandsSchema.parse(response?.commands),
+  });
+}
+
+/**
+ * Start a disposable CLI, send only `initialize`, and parse its response.
+ * No user message is sent, so no inference turn starts.
+ */
+async function probeClaudeInitialize<T>({
+  args,
+  env,
+  failure: failureMessage,
+  parse,
+}: {
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  failure: string;
+  parse: (response: Record<string, any> | undefined) => T;
+}): Promise<T> {
   const executable = await findClaudeExecutable();
-  const cwd = await mkdtemp(path.join(tmpdir(), "dyad-claude-models-"));
+  const cwd = await mkdtemp(path.join(tmpdir(), "dyad-claude-probe-"));
   try {
-    return await new Promise<ClaudeCodeModel[]>((resolve, reject) => {
+    return await new Promise<T>((resolve, reject) => {
       const requestId = randomUUID();
       const child = spawn(
         executable,
         [
-          "-p",
-          "--restricted",
-          "--disable-slash-commands",
-          "--no-chrome",
-          "--strict-mcp-config",
-          "--mcp-config",
-          JSON.stringify({ mcpServers: {} }),
-          "--settings",
-          JSON.stringify({
-            disableAllHooks: true,
-            enabledPlugins: {},
-            autoMemoryEnabled: false,
-          }),
-          "--tools",
-          "",
-          "--no-session-persistence",
+          ...args,
           "--input-format",
           "stream-json",
           "--output-format",
@@ -236,7 +489,7 @@ async function probeClaudeModels(): Promise<ClaudeCodeModel[]> {
         ],
         {
           cwd,
-          env: claudeEnvironment(),
+          env,
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
           detached: process.platform !== "win32",
@@ -246,19 +499,16 @@ async function probeClaudeModels(): Promise<ClaudeCodeModel[]> {
       const decoder = new StringDecoder("utf8");
       let buffer = "";
       let bytes = 0;
-      let models: ClaudeCodeModel[] | undefined;
+      let parsed: { value: T } | undefined;
       let failure: DyadError | undefined;
       let closed = false;
       const fail = () => {
-        failure ??= new DyadError(
-          "Could not load Claude Code models. Refresh the connection and try again.",
-          DyadErrorKind.External,
-        );
+        failure ??= new DyadError(failureMessage, DyadErrorKind.External);
         if (!closed) stopClaudeProcess(child);
       };
       const timeout = setTimeout(fail, 10_000);
       const consume = (line: string) => {
-        if (!line.trim() || models || failure) return;
+        if (!line.trim() || parsed || failure) return;
         try {
           const event = JSON.parse(line);
           if (
@@ -270,10 +520,7 @@ async function probeClaudeModels(): Promise<ClaudeCodeModel[]> {
             fail();
             return;
           }
-          // Parse explicitly: never return the rest of the initialization response.
-          models = ClaudeCodeModelsSchema.parse(
-            event.response.response?.models,
-          );
+          parsed = { value: parse(event.response.response) };
           // The disposable probe has no conversation or pending tools to finish.
           if (!closed) stopClaudeProcess(child);
         } catch {
@@ -281,7 +528,7 @@ async function probeClaudeModels(): Promise<ClaudeCodeModel[]> {
         }
       };
       child.stdout.on("data", (data: Buffer) => {
-        if (models || failure) return;
+        if (parsed || failure) return;
         bytes += data.length;
         if (bytes > 1024 * 1024) {
           fail();
@@ -297,7 +544,7 @@ async function probeClaudeModels(): Promise<ClaudeCodeModel[]> {
       // Do not expose CLI diagnostics or account information to logs/telemetry.
       child.stderr.resume();
       child.stdin.on("error", () => {
-        if (!models) fail();
+        if (!parsed) fail();
       });
       child.once("error", fail);
       child.once("close", () => {
@@ -305,7 +552,7 @@ async function probeClaudeModels(): Promise<ClaudeCodeModel[]> {
         clearTimeout(timeout);
         running.delete(child);
         consume(buffer + decoder.end());
-        if (models && !failure) resolve(models);
+        if (parsed && !failure) resolve(parsed.value);
         else {
           fail();
           reject(failure);
@@ -325,6 +572,35 @@ async function probeClaudeModels(): Promise<ClaudeCodeModel[]> {
 }
 
 export type CliEvent = Record<string, any>;
+
+/** A control request the CLI sends to the host (`can_use_tool`,
+ * `hook_callback`, …). The handler's return value becomes the success
+ * response; a thrown error becomes an error response. */
+export interface CliControlRequest {
+  subtype: string;
+  [key: string]: unknown;
+}
+
+/** Options that turn a Claude Code turn into a native-tools turn. */
+export interface NativeTurnOptions {
+  /** Claude Code's built-in tools offered in this turn (`--tools`). Names
+   * the installed CLI does not have are ignored by it. */
+  allowedTools: string[];
+  permissionMode: "auto" | "default";
+  /** Dyad context appended to Claude Code's own system prompt. */
+  appendSystemPromptPath: string;
+  /** Hook callback ids registered through `initialize`, by hook event. */
+  hooks: Record<string, string[]>;
+  /** Seconds the CLI waits for each Dyad hook answer. */
+  hookTimeoutSeconds?: number;
+  /** Extra readable folders (referenced apps). Dyad's PreToolUse guard still
+   * blocks file-tool edits inside other Dyad apps. */
+  addDirs?: string[];
+  /** Runs Windows stop cleanup while no Dyad Git operation is running in
+   * the turn's repository, so only a killed command's lock is removed. */
+  withRepositoryClaim?: <T>(run: () => Promise<T>) => Promise<T>;
+}
+
 export interface BackendTurn {
   cwd: string;
   prompt: string;
@@ -332,6 +608,9 @@ export interface BackendTurn {
   model: string;
   sessionId: string;
   resume: boolean;
+  /** Render the system prompt on every request instead of freezing it for
+   * the session, so one session can serve turns with different prompts. */
+  freshSystemPrompt?: boolean;
 
   signal: AbortSignal;
   mcpConfigPath: string;
@@ -339,12 +618,76 @@ export interface BackendTurn {
   dyadTools?: string[];
   systemPromptPath?: string;
   maxTurns?: number;
+  native?: NativeTurnOptions;
   onEvent(event: CliEvent): Promise<void | "interrupt">;
+  /** Answers control requests from the CLI. Runs concurrently with event
+   * handling, so a long human decision cannot stall the event stream. */
+  onControlRequest?(
+    request: CliControlRequest,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown>>;
+  /** Receives a sender for additional user messages while the turn runs
+   * (steering). It returns false once the turn can no longer accept input. */
+  onInputReady?(send: (text: string) => boolean): void;
+  /** Test seam: run a different executable (e.g. node + fake CLI script). */
+  command?: { executable: string; args: string[] };
 }
+
+/** How long a native turn's CLI may keep running after its `result` before
+ * Dyad stops its process group. Background Bash tasks keep the CLI alive. */
+export const NATIVE_RESULT_EXIT_GRACE_MS = 1_500;
 
 export function claudeArguments(
   turn: Omit<BackendTurn, "onEvent" | "signal">,
 ): string[] {
+  const session = [turn.resume ? "--resume" : "--session-id", turn.sessionId];
+  const stream = [
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+  ];
+  const snapshot = turn.freshSystemPrompt
+    ? ["--system-prompt-snapshot", "off"]
+    : [];
+  if (turn.native) {
+    // The user's own Claude Code setup loads (settings, skills, plugins, hooks
+    // and MCP servers), but never the app folder's project or local settings:
+    // an imported repo could otherwise add hooks that run commands, loosen
+    // permissions or redirect the CLI's API endpoint, with no trust prompt in
+    // -p mode. Auto-memory stays off, as in Dyad-tools turns, so nothing
+    // outlives Dyad's undo or leaks between chats. Dyad adds its MCP server
+    // and hooks.
+    return [
+      "-p",
+      "--no-chrome",
+      "--mcp-config",
+      turn.mcpConfigPath,
+      // Variadic: a flag must follow it.
+      "--tools",
+      turn.native.allowedTools.join(","),
+      "--permission-mode",
+      turn.native.permissionMode,
+      "--permission-prompt-tool",
+      "stdio",
+      "--setting-sources",
+      "user",
+      "--settings",
+      JSON.stringify({ autoMemoryEnabled: false }),
+      "--append-system-prompt-file",
+      turn.native.appendSystemPromptPath,
+      ...(turn.native.addDirs ?? []).flatMap((dir) => ["--add-dir", dir]),
+      ...snapshot,
+      ...(turn.maxTurns ? ["--max-turns", String(turn.maxTurns)] : []),
+      "--model",
+      turn.model,
+      ...session,
+      ...stream,
+      "--forward-subagent-text",
+    ];
+  }
   return [
     "-p",
     "--restricted",
@@ -369,17 +712,12 @@ export function claudeArguments(
     ...(turn.systemPromptPath
       ? ["--system-prompt-file", turn.systemPromptPath]
       : []),
+    ...snapshot,
     ...(turn.maxTurns ? ["--max-turns", String(turn.maxTurns)] : []),
     "--model",
     turn.model,
-    turn.resume ? "--resume" : "--session-id",
-    turn.sessionId,
-    "--input-format",
-    "stream-json",
-    "--output-format",
-    "stream-json",
-    "--verbose",
-    "--include-partial-messages",
+    ...session,
+    ...stream,
   ];
 }
 
@@ -398,12 +736,13 @@ export const CLAUDE_MCP_TOOL_TIMEOUT_MS = 2_147_483_647;
 export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
   turn.signal.throwIfAborted();
   const usageGeneration = claudeUsageGeneration();
-  const executable = await findClaudeExecutable();
+  const executable = turn.command?.executable ?? (await findClaudeExecutable());
+  const args = [...(turn.command?.args ?? []), ...claudeArguments(turn)];
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(executable, claudeArguments(turn), {
+    const child = spawn(executable, args, {
       cwd: turn.cwd,
       env: {
-        ...claudeEnvironment(),
+        ...(turn.native ? nativeClaudeEnvironment() : claudeEnvironment()),
         MCP_TOOL_TIMEOUT: String(CLAUDE_MCP_TOOL_TIMEOUT_MS),
       },
       stdio: ["pipe", "pipe", "pipe"],
@@ -418,8 +757,53 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let interruptTimer: ReturnType<typeof setTimeout> | undefined;
     let interruptedWithResult = false;
+    let resultReceived = false;
+    let resultStopTimer: ReturnType<typeof setTimeout> | undefined;
     let cliError: string | undefined;
     let stderr = "";
+    // Control requests run beside the ordered event chain: a permission
+    // prompt can wait on a human while the CLI keeps streaming other events.
+    const controlRequests = new Map<string, AbortController>();
+    const writeLine = (value: unknown): boolean => {
+      if (child.stdin.destroyed || child.stdin.writableEnded) return false;
+      child.stdin.write(JSON.stringify(value) + "\n");
+      return true;
+    };
+    const answerControlRequest = (event: CliEvent) => {
+      const requestId = String(event.request_id ?? "");
+      const request = event.request as CliControlRequest | undefined;
+      if (!requestId || !request || typeof request.subtype !== "string") return;
+      const controller = new AbortController();
+      controlRequests.set(requestId, controller);
+      const respond = (response: Record<string, unknown>) =>
+        writeLine({ type: "control_response", response });
+      const handler = turn.onControlRequest;
+      void (async () => {
+        try {
+          if (!handler)
+            throw new Error(`Unsupported control request: ${request.subtype}`);
+          const result = await handler(
+            request,
+            AbortSignal.any([controller.signal, turn.signal]),
+          );
+          if (controller.signal.aborted) return;
+          respond({
+            subtype: "success",
+            request_id: requestId,
+            response: result,
+          });
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          respond({
+            subtype: "error",
+            request_id: requestId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        } finally {
+          controlRequests.delete(requestId);
+        }
+      })();
+    };
     const signalProcess = (signal: NodeJS.Signals) => {
       try {
         if (process.platform !== "win32" && child.pid)
@@ -429,16 +813,42 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
         /* already exited */
       }
     };
+    // When Dyad first had to stop the CLI (Windows stops are hard kills).
+    let stopRequestedAt: number | undefined;
     const abort = () => {
+      stopRequestedAt ??= Date.now();
       signalProcess("SIGINT");
       killTimer ??= setTimeout(() => signalProcess("SIGKILL"), 5000);
     };
+    // Decided on the raw stream, before the ordered event handlers run: they
+    // await database writes and lag the CLI, so a message accepted in that
+    // window could arrive after Claude finished and be lost.
+    let steeringOpen = true;
     const consume = (line: string) => {
       if (!line.trim()) return;
+      if (steeringOpen) {
+        try {
+          if (closesSteering(JSON.parse(line))) steeringOpen = false;
+        } catch {
+          /* Malformed lines fail in the ordered handler below. */
+        }
+      }
       events = events
         .then(async () => {
           if (failure) return;
           const parsed: CliEvent = JSON.parse(line);
+          if (parsed.type === "control_request") {
+            answerControlRequest(parsed);
+            return;
+          }
+          if (parsed.type === "control_cancel_request") {
+            controlRequests
+              .get(String(parsed.request_id ?? ""))
+              ?.abort(new Error("Claude Code cancelled the request"));
+            return;
+          }
+          // Responses to Dyad's own control requests (initialize, interrupt).
+          if (parsed.type === "control_response") return;
           recordClaudeUsageLimits(parsed, usageGeneration);
           if (
             parsed.type === "assistant" &&
@@ -463,9 +873,18 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
             cliError = parsed.result.slice(0, MAX_CLI_DIAGNOSTIC_LENGTH);
           const action = await turn.onEvent(parsed);
           if (parsed.type === "result") {
+            resultReceived = true;
             interruptedWithResult = interruptTimer !== undefined;
             if (interruptTimer) clearTimeout(interruptTimer);
             child.stdin.end();
+            // A background Bash task keeps the CLI alive after its result.
+            // The turn is over: stop the whole process group, which also
+            // ends anything Claude started in the background.
+            if (turn.native)
+              resultStopTimer ??= setTimeout(
+                abort,
+                NATIVE_RESULT_EXIT_GRACE_MS,
+              );
           } else if (action === "interrupt" && !interruptTimer) {
             // Protocol interruption lets the CLI flush authoritative modelUsage.
             // Operational tool admission is already closed by the adapter.
@@ -524,10 +943,34 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
       turn.signal.removeEventListener("abort", abort);
       if (killTimer) clearTimeout(killTimer);
       if (interruptTimer) clearTimeout(interruptTimer);
+      if (resultStopTimer) clearTimeout(resultStopTimer);
+      for (const controller of controlRequests.values())
+        controller.abort(new Error("Claude Code exited"));
       consume(buffer + decoder.end());
-      void events.then(() => {
+      void events.then(async () => {
+        // The CLI can exit before Dyad stops it, leaving background work
+        // in its process group. Nothing Claude started may keep changing
+        // the app while Dyad reconciles and commits the turn.
+        if (turn.native && process.platform !== "win32" && child.pid)
+          await stopProcessGroup(child.pid);
+        // A Windows stop kills the process tree outright, which can leave a
+        // Git command's index lock behind and block every later commit.
+        if (
+          turn.native &&
+          process.platform === "win32" &&
+          stopRequestedAt !== undefined
+        )
+          await (turn.native.withRepositoryClaim ?? ((run) => run()))(() =>
+            removeStaleGitIndexLock(turn.cwd, stopRequestedAt!),
+          ).catch(() => false);
         if (failure) return reject(failure);
-        if (code === 0 || turn.signal.aborted || interruptedWithResult)
+        if (
+          code === 0 ||
+          turn.signal.aborted ||
+          interruptedWithResult ||
+          // Native turns stop the CLI themselves once the result arrives.
+          (turn.native && resultReceived)
+        )
           return resolve();
         const diagnostic = safeClaudeDiagnostic(cliError ?? stderr);
         return reject(
@@ -544,19 +987,134 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     });
     turn.signal.addEventListener("abort", abort, { once: true });
     if (turn.signal.aborted) abort();
-    child.stdin.write(
-      JSON.stringify({
-        type: "user",
-        message: {
-          role: "user",
-          content: [
-            { type: "text", text: turn.prompt },
-            ...(turn.content ?? []),
-          ],
+    if (turn.native)
+      // Register Dyad's hooks before the first message so they cover
+      // every tool call. The user's own hooks still run alongside them.
+      writeLine({
+        type: "control_request",
+        request_id: randomUUID(),
+        request: {
+          subtype: "initialize",
+          hooks: Object.fromEntries(
+            Object.entries(turn.native.hooks).map(([event, ids]) => [
+              event,
+              [
+                {
+                  matcher: "",
+                  hookCallbackIds: ids,
+                  timeout:
+                    turn.native!.hookTimeoutSeconds ??
+                    NATIVE_HOOK_TIMEOUT_SECONDS,
+                  // By default a failed hook lets the action go ahead. A
+                  // Dyad rule that could not be checked must not.
+                  onFailure: "block",
+                },
+              ],
+            ]),
+          ),
         },
-      }) + "\n",
+      });
+    writeLine({
+      type: "user",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: turn.prompt }, ...(turn.content ?? [])],
+      },
+    });
+    turn.onInputReady?.((text) =>
+      !steeringOpen || resultReceived
+        ? false
+        : writeLine({
+            type: "user",
+            message: { role: "user", content: [{ type: "text", text }] },
+          }),
     );
   });
+}
+
+/**
+ * Whether this CLI event ends the turn for steering purposes. A user message
+ * written after the main thread's final `end_turn` would start a second
+ * answer that nobody waits for, so steering stops there.
+ */
+export function closesSteering(event: CliEvent): boolean {
+  if (event.type === "result") return true;
+  const stopReason =
+    typeof event.parent_tool_use_id !== "string" &&
+    event.type === "stream_event" &&
+    event.event?.type === "message_delta"
+      ? event.event.delta?.stop_reason
+      : undefined;
+  // Any final reason (end_turn, max_tokens, refusal, ...) ends the answer;
+  // tool_use and pause_turn continue it.
+  return (
+    typeof stopReason === "string" &&
+    stopReason !== "tool_use" &&
+    stopReason !== "pause_turn"
+  );
+}
+
+/**
+ * Remove the repository's `index.lock` if it was created before
+ * `stoppedAt`, i.e. by a Git command in a process tree Dyad killed. A lock
+ * created later belongs to a live Git command and is left alone. The lock is
+ * in the real Git directory: a chat worktree's `.git` is a file pointing
+ * into the app's repository, and a nested app's is in a parent folder.
+ */
+export async function removeStaleGitIndexLock(
+  cwd: string,
+  stoppedAt: number,
+): Promise<boolean> {
+  const lock = path.join(
+    resolveGitDirSync(findCheckoutRootSync(cwd) ?? cwd),
+    "index.lock",
+  );
+  try {
+    const info = await stat(lock);
+    if (!info.isFile() || info.mtimeMs > stoppedAt) return false;
+    await unlink(lock);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** How long a native turn's leftover background processes get to exit after
+ * SIGTERM before they are killed. */
+const PROCESS_GROUP_STOP_GRACE_MS = 1_500;
+
+/**
+ * Stop every process left in a POSIX process group whose leader has exited,
+ * and wait until the group is gone. SIGTERM first, then SIGKILL for anything
+ * that ignores it.
+ */
+export async function stopProcessGroup(pid: number): Promise<void> {
+  const alive = () => {
+    try {
+      process.kill(-pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!alive()) return;
+  try {
+    process.kill(-pid, "SIGTERM");
+  } catch {
+    /* already gone */
+  }
+  const deadline = Date.now() + PROCESS_GROUP_STOP_GRACE_MS;
+  while (alive() && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  if (!alive()) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    /* already gone */
+  }
+  const killDeadline = Date.now() + 2_000;
+  while (alive() && Date.now() < killDeadline)
+    await new Promise((resolve) => setTimeout(resolve, 50));
 }
 
 function stopClaudeProcess(child: ChildProcess): void {

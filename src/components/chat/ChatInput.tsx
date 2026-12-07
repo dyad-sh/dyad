@@ -30,6 +30,7 @@ import { useTranslation } from "react-i18next";
 import { getNpmPackagePageUrl } from "./npmPackageUrl";
 
 import { useSettings } from "@/hooks/useSettings";
+import { resolveClaudeCodeHarness } from "@/shared/claude_code_harness";
 import { useChatMessages } from "@/hooks/useChatMessages";
 import { ipc } from "@/ipc/types";
 import {
@@ -101,7 +102,7 @@ import { ImageGeneratorDialog } from "@/components/ImageGeneratorDialog";
 import { useChatModeToggle } from "@/hooks/useChatModeToggle";
 import { VisualEditingChangesDialog } from "@/components/preview_panel/VisualEditingChangesDialog";
 import { useUserBudgetInfo } from "@/hooks/useUserBudgetInfo";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/queryKeys";
 import {
   Tooltip,
@@ -193,6 +194,7 @@ export function ChatInput({ chatId }: { chatId?: number }) {
     updateQueuedMessage,
     removeQueuedMessage,
     reorderQueuedMessages,
+    sendQueuedMessageNow,
     isPaused,
     pauseQueue,
     clearPauseOnly,
@@ -339,6 +341,34 @@ export function ChatInput({ chatId }: { chatId?: number }) {
 
   const { userBudget } = useUserBudgetInfo();
   const isProEnabled = settings ? isDyadProEnabled(settings) : false;
+  // Whether this chat's next Agent turn runs Claude Code's own tools.
+  const nativeHarnessSelected =
+    !!settings &&
+    resolveClaudeCodeHarness({
+      settings,
+      provider: selectedModel.provider,
+      agentMode: chatMode === "local-agent",
+      runtimeMode: settings.runtimeMode2 ?? "host",
+    }).harness === "native";
+  // A running native Claude Code turn can take queued text messages early
+  // ("Send now"). Only the main process knows whether this turn really runs
+  // native tools (the app's own runtime mode can differ from the setting),
+  // so it is asked; a message that still cannot be delivered is resubmitted.
+  const steerable = useQuery({
+    queryKey: queryKeys.system.claudeCodeSteerable(chatId),
+    queryFn: () => ipc.chat.claudeCodeCanSteer({ chatId: chatId! }),
+    enabled: isStreaming && nativeHarnessSelected && chatId !== undefined,
+    refetchInterval: 2_000,
+  });
+  const canSteerRunningTurn =
+    isStreaming && nativeHarnessSelected && steerable.data?.steerable === true;
+  // Native turns run Claude Code's slash commands, so offer them after "/".
+  const claudeCommands = useQuery({
+    queryKey: queryKeys.system.claudeCodeCommands,
+    queryFn: () => ipc.chat.claudeCodeCommands(),
+    enabled: nativeHarnessSelected,
+    staleTime: 60_000,
+  });
 
   const handleTranscription = useCallback(
     (text: string) => {
@@ -1044,6 +1074,7 @@ export function ChatInput({ chatId }: { chatId?: number }) {
               isPaused={isPaused}
               onPauseQueue={pauseQueue}
               onResumeQueue={resumeQueue}
+              onSendNow={canSteerRunningTurn ? sendQueuedMessageNow : undefined}
             />
           )}
           {/* Show editing indicator when editing a queued message */}
@@ -1177,6 +1208,9 @@ export function ChatInput({ chatId }: { chatId?: number }) {
               excludeCurrentApp={true}
               disableSendButton={disableSendButton}
               messageHistory={userMessageHistory}
+              slashCommands={
+                nativeHarnessSelected ? claudeCommands.data : undefined
+              }
             />
 
             {/* Voice-to-text button */}

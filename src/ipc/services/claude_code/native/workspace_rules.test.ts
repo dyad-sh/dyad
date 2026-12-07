@@ -1,0 +1,354 @@
+// @vitest-environment node
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { activeRecordings } from "@/ipc/services/recording_registry";
+import {
+  getAppBlueprintForChat,
+  setAppBlueprintForChat,
+} from "@/ipc/handlers/app_blueprint_handlers";
+import {
+  isInside,
+  isPackageInstallCommand,
+  isPlaywrightTestCommand,
+  nativeToolRefusal,
+  type NativeWorkspaceContext,
+} from "./workspace_rules";
+
+let root: string;
+let workspace: NativeWorkspaceContext;
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), "dyad-native-rules-"));
+  await mkdir(path.join(root, "apps", "current", ".dyad"), { recursive: true });
+  await mkdir(path.join(root, "apps", "other"), { recursive: true });
+  await mkdir(path.join(root, "apps", "ref", ".dyad"), { recursive: true });
+  workspace = {
+    appId: 1,
+    appPath: path.join(root, "apps", "current"),
+    chatId: 7,
+    enableAppBlueprint: false,
+    referencedApps: new Map([["ref", path.join(root, "apps", "ref")]]),
+    otherAppPaths: [
+      path.join(root, "apps", "other"),
+      path.join(root, "apps", "ref"),
+      path.join(root, "elsewhere", "imported"),
+    ],
+    appsRoot: path.join(root, "apps"),
+  };
+});
+
+afterEach(async () => {
+  activeRecordings.clear();
+  await rm(root, { recursive: true, force: true });
+});
+
+const refusal = (tool: string, input: Record<string, unknown>) =>
+  nativeToolRefusal(workspace, tool, input);
+
+describe("native workspace rules", () => {
+  it("lets Claude edit and read the current app", async () => {
+    expect(await refusal("Edit", { file_path: "src/App.tsx" })).toBeUndefined();
+    expect(
+      await refusal("Write", {
+        file_path: path.join(workspace.appPath, "src/new.ts"),
+      }),
+    ).toBeUndefined();
+    expect(await refusal("Read", { file_path: "src/App.tsx" })).toBeUndefined();
+    expect(await refusal("Grep", { pattern: "x" })).toBeUndefined();
+    expect(await refusal("Bash", { command: "ls -la" })).toBeUndefined();
+  });
+
+  it("blocks edits in other Dyad apps, including apps imported in place", async () => {
+    for (const file of [
+      path.join(root, "apps", "other", "index.ts"),
+      "../other/index.ts",
+      path.join(root, "elsewhere", "imported", "src", "a.ts"),
+    ])
+      expect(await refusal("Write", { file_path: file })).toMatch(
+        /different Dyad app/,
+      );
+  });
+
+  it("keeps referenced apps read-only and hides their .dyad folder", async () => {
+    const ref = path.join(root, "apps", "ref");
+    expect(
+      await refusal("Edit", { file_path: path.join(ref, "src/a.ts") }),
+    ).toMatch(/"ref" is a referenced app, which is read-only/);
+    expect(
+      await refusal("Read", { file_path: path.join(ref, "src/a.ts") }),
+    ).toBeUndefined();
+    expect(
+      await refusal("Read", { file_path: path.join(ref, ".dyad/chat.json") }),
+    ).toMatch(/\.dyad\/ paths from referenced apps/);
+  });
+
+  it("keeps Git metadata out of file tools", async () => {
+    expect(await refusal("Read", { file_path: ".git/config" })).toMatch(
+      /Git metadata/,
+    );
+    expect(await refusal("Grep", { pattern: "token", path: "./.git" })).toMatch(
+      /Git metadata/,
+    );
+  });
+
+  it("shows dotenv files with their values redacted, as Dyad's read_file does", async () => {
+    await writeFile(
+      path.join(workspace.appPath, ".env.local"),
+      "DATABASE_URL=postgres://user:secret@host/db\nPUBLIC_NAME=demo\n",
+    );
+    const reason = await refusal("Read", { file_path: ".env.local" });
+    expect(reason).toContain("DATABASE_URL=[redacted]");
+    expect(reason).not.toContain("secret");
+  });
+
+  it("refuses changes while the app is being recorded", async () => {
+    activeRecordings.set(1, {} as never);
+    expect(await refusal("Edit", { file_path: "src/App.tsx" })).toMatch(
+      /Stop the recording session/,
+    );
+    expect(await refusal("Bash", { command: "rm -rf dist" })).toMatch(
+      /Stop the recording session/,
+    );
+    expect(await refusal("Read", { file_path: "src/App.tsx" })).toBeUndefined();
+  });
+
+  it("holds edits and commands until the app blueprint is approved", async () => {
+    workspace = { ...workspace, enableAppBlueprint: true, chatId: 991 };
+    expect(await refusal("Write", { file_path: "src/App.tsx" })).toMatch(
+      /blueprint must be created and approved/,
+    );
+    expect(await refusal("Bash", { command: "npm test" })).toMatch(/blueprint/);
+    expect(await refusal("Read", { file_path: "src/App.tsx" })).toBeUndefined();
+    setAppBlueprintForChat(991, {} as never);
+    expect(await refusal("Write", { file_path: "src/App.tsx" })).toMatch(
+      /blueprint must be approved/,
+    );
+    getAppBlueprintForChat(991)!.approved = true;
+    expect(
+      await refusal("Write", { file_path: "src/App.tsx" }),
+    ).toBeUndefined();
+  });
+
+  it("redirects package installs to add_dependency", async () => {
+    expect(await refusal("Bash", { command: "npm install zod" })).toMatch(
+      /mcp__dyad__add_dependency/,
+    );
+    for (const command of [
+      "pnpm add -D vitest",
+      "cd web && yarn add react-query",
+      "bun i lodash",
+      "npm i --save left-pad",
+    ])
+      expect(isPackageInstallCommand(command)).toBe(true);
+    for (const command of [
+      "npm install",
+      "pnpm install --frozen-lockfile",
+      "npm run add-user",
+    ])
+      expect(isPackageInstallCommand(command)).toBe(false);
+  });
+
+  it("sends Playwright runs to run_tests when the app's testing is on", async () => {
+    const command = "npx playwright test e2e-tests/login.spec.ts";
+    // Without run_tests there is nothing to redirect to.
+    expect(await refusal("Bash", { command })).toBeUndefined();
+    workspace.runTestsAvailable = true;
+    expect(await refusal("Bash", { command })).toMatch(/mcp__dyad__run_tests/);
+    for (const command of [
+      "playwright test",
+      "pnpm exec playwright test --grep login",
+      "cd app && npx playwright test",
+      "yarn playwright test",
+    ])
+      expect(isPlaywrightTestCommand(command)).toBe(true);
+    for (const command of [
+      "npx playwright install chromium",
+      "npx playwright codegen",
+      "grep -r playwright tests/",
+    ])
+      expect(isPlaywrightTestCommand(command)).toBe(false);
+  });
+
+  // Symlinks need extra privileges on Windows.
+  it.skipIf(process.platform === "win32")(
+    "follows symlinks inside the app like Dyad's own tools do",
+    async () => {
+      const app = workspace.appPath;
+      await mkdir(path.join(app, ".git"), { recursive: true });
+      await writeFile(path.join(app, ".git", "config"), "[core]");
+      await writeFile(path.join(app, ".env"), "TOKEN=secret-value\n");
+      await symlink(path.join(root, "apps", "other"), path.join(app, "other"));
+      await symlink(path.join(app, ".git"), path.join(app, "meta"));
+      await symlink(path.join(app, ".env"), path.join(app, "notes.txt"));
+      // Into another app, including a file that does not exist yet.
+      expect(await refusal("Write", { file_path: "other/hacked.txt" })).toMatch(
+        /different Dyad app/,
+      );
+      // Git metadata through an innocent-looking name.
+      expect(await refusal("Read", { file_path: "meta/config" })).toMatch(
+        /Git metadata/i,
+      );
+      // .env values stay redacted.
+      const env = await refusal("Read", { file_path: "notes.txt" });
+      expect(env).toMatch(/redacted/);
+      expect(env).not.toContain("secret-value");
+    },
+  );
+
+  it("keeps .env values out of Grep, which searches hidden files", async () => {
+    await mkdir(path.join(workspace.appPath, "src"), { recursive: true });
+    await writeFile(
+      path.join(workspace.appPath, ".env"),
+      "SUPABASE_KEY=sk_secret_1\nPUBLIC_NAME=demo\n",
+    );
+    await writeFile(
+      path.join(workspace.appPath, "src", "a.ts"),
+      'const key = "SUPABASE_KEY";\n',
+    );
+    for (const input of [
+      { pattern: "SUPABASE" },
+      { pattern: "sk_secret", path: "." },
+      { pattern: "supabase", "-i": true },
+      { pattern: ".", path: ".env" },
+    ]) {
+      const reason = await refusal("Grep", input);
+      expect(reason).toMatch(/did not run this search/);
+      expect(reason).toContain('glob "!**/.env*"');
+      expect(reason).not.toContain("sk_secret_1");
+    }
+    // Searches that cannot show a .env line run as usual.
+    for (const input of [
+      { pattern: "NOT_THERE" },
+      { pattern: "SUPABASE", glob: "!**/.env*" },
+      { pattern: "SUPABASE", glob: "*.ts" },
+      { pattern: "SUPABASE", type: "ts" },
+      { pattern: "SUPABASE", path: "src" },
+    ])
+      expect(await refusal("Grep", input)).toBeUndefined();
+  });
+
+  it("redacts a referenced app's .env too", async () => {
+    await writeFile(
+      path.join(root, "apps", "ref", ".env"),
+      "TOKEN=ref_secret\n",
+    );
+    const reason = await refusal("Read", {
+      file_path: path.join(root, "apps", "ref", ".env"),
+    });
+    expect(reason).toContain("TOKEN=[redacted]");
+    expect(reason).not.toContain("ref_secret");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "follows a symlink to a file that does not exist yet",
+    async () => {
+      await symlink(
+        path.join(root, "apps", "other", "src", "new.ts"),
+        path.join(workspace.appPath, "link"),
+      );
+      expect(await refusal("Write", { file_path: "link" })).toMatch(
+        /different Dyad app/,
+      );
+    },
+  );
+
+  describe("in a chat worktree", () => {
+    let original: string;
+    let worktrees: string;
+    beforeEach(async () => {
+      // The app was imported in place, outside the apps folder; worktrees
+      // live in Dyad's data folder.
+      original = path.join(root, "projects", "shop");
+      worktrees = path.join(root, "userData", "chat-workspaces");
+      await mkdir(path.join(original, ".git"), { recursive: true });
+      await writeFile(
+        path.join(original, ".env"),
+        "STRIPE_KEY=sk_live_original\n",
+      );
+      const turnTree = path.join(worktrees, "app-1", "chat-7-abc");
+      await mkdir(turnTree, { recursive: true });
+      await mkdir(path.join(worktrees, "app-1", "chat-8-def"), {
+        recursive: true,
+      });
+      await writeFile(
+        path.join(worktrees, "app-1", "chat-8-def", ".env"),
+        "STRIPE_KEY=sk_live_copy\n",
+      );
+      workspace = {
+        ...workspace,
+        appPath: turnTree,
+        appsRoot: path.join(root, "apps"),
+        originalAppPath: original,
+        chatWorkspacesRoot: worktrees,
+      };
+    });
+
+    it("edits only the chat's own worktree", async () => {
+      expect(
+        await refusal("Edit", { file_path: "src/App.tsx" }),
+      ).toBeUndefined();
+      expect(
+        await refusal("Write", {
+          file_path: path.join(original, "src/App.tsx"),
+        }),
+      ).toMatch(/its own copy of the app at .*chat-7-abc/);
+      expect(
+        await refusal("Edit", {
+          file_path: path.join(worktrees, "app-1", "chat-8-def", "a.ts"),
+        }),
+      ).toMatch(/another chat's copy/);
+    });
+
+    it("can edit above a nested app while Dyad repairs a merge", async () => {
+      workspace = {
+        ...workspace,
+        appPath: path.join(workspace.appPath, "web"),
+        repairRepositoryPath: workspace.appPath,
+      };
+      expect(
+        await refusal("Edit", { file_path: "../package-lock.json" }),
+      ).toBeUndefined();
+    });
+
+    it("keeps the app's Git metadata and .env values out, in every copy", async () => {
+      expect(
+        await refusal("Read", {
+          file_path: path.join(original, ".git", "worktrees", "chat-7", "HEAD"),
+        }),
+      ).toMatch(/Git metadata/);
+      expect(await refusal("Write", { file_path: ".git" })).toMatch(
+        /Git metadata/,
+      );
+      for (const env of [
+        path.join(original, ".env"),
+        path.join(worktrees, "app-1", "chat-8-def", ".env"),
+      ]) {
+        const reason = await refusal("Read", { file_path: env });
+        expect(reason).toContain("STRIPE_KEY=[redacted]");
+        expect(reason).not.toContain("sk_live");
+      }
+    });
+
+    it.skipIf(process.platform === "win32")(
+      "follows a symlink in the worktree back to the app's folder",
+      async () => {
+        await symlink(original, path.join(workspace.appPath, "main"));
+        expect(
+          await refusal("Write", { file_path: "main/src/App.tsx" }),
+        ).toMatch(/its own copy of the app/);
+      },
+    );
+  });
+
+  it("compares paths case-insensitively where the file system does", () => {
+    expect(
+      isInside("/Users/a/Apps/Other/x.ts", "/users/a/apps/other", "darwin"),
+    ).toBe(true);
+    expect(isInside("/home/a/Apps/x.ts", "/home/a/apps", "linux")).toBe(false);
+    expect(
+      isInside("C:\\Users\\A\\Apps\\x.ts", "c:\\users\\a\\apps", "win32"),
+    ).toBe(true);
+  });
+});

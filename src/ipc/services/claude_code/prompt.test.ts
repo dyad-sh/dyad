@@ -1,6 +1,10 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { DyadErrorKind } from "@/errors/dyad_error";
-import { claudeConversation } from "./prompt";
+import {
+  claudeConversation,
+  nativePromptFooter,
+  nativeSlashCommand,
+} from "./prompt";
 
 it.each([
   {
@@ -64,4 +68,87 @@ it("bounds the complete UTF-8 prompt including oversized questionnaire recovery"
   expect(result.text).toContain("latest request");
   expect(result.text).toContain("questionnaire outcomes omitted");
   expect(result.text).not.toContain("🌍".repeat(20000));
+});
+
+describe("nativeSlashCommand", () => {
+  const commands = new Set(["compact", "review", "my-plugin:deploy"]);
+  const user = (text: string) => ({
+    role: "user" as const,
+    content: [{ type: "text" as const, text }],
+  });
+  const assistant = {
+    role: "assistant" as const,
+    content: [{ type: "text" as const, text: "Done" }],
+  };
+
+  it("sends a known command exactly as typed in a resumed session", () => {
+    expect(
+      nativeSlashCommand(
+        [assistant, user("/review src/App.tsx")],
+        true,
+        commands,
+      ),
+    ).toBe("/review src/App.tsx");
+    expect(
+      nativeSlashCommand([user("/my-plugin:deploy")], true, commands),
+    ).toBe("/my-plugin:deploy");
+  });
+
+  it("drops Dyad's appended reminders from the command", () => {
+    expect(
+      nativeSlashCommand(
+        [
+          user(
+            "/compact\n\n<system-reminder>Previous assistant message created commit: abc.</system-reminder>",
+          ),
+        ],
+        true,
+        commands,
+      ),
+    ).toBe("/compact");
+  });
+
+  it("runs a command as the first message of a new chat", () => {
+    expect(nativeSlashCommand([user("/review")], false, commands)).toBe(
+      "/review",
+    );
+  });
+
+  it("keeps the conversation for a fresh session that has history", () => {
+    expect(
+      nativeSlashCommand(
+        [user("Build a todo app"), assistant, user("/review")],
+        false,
+        commands,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("treats unknown names and paths as ordinary text", () => {
+    for (const text of ["/etc/hosts is broken", "/unknown", "review /src"])
+      expect(nativeSlashCommand([user(text)], true, commands)).toBeUndefined();
+  });
+});
+
+describe("native prompt footer", () => {
+  it("names the offered Dyad tools that spend Dyad credits", () => {
+    const footer = nativePromptFooter([
+      "restart_app",
+      "web_fetch",
+      "generate_image",
+    ]);
+    expect(footer).toContain(
+      "mcp__dyad__web_fetch, mcp__dyad__generate_image run on Dyad's AI service and use the user's Dyad credits",
+    );
+    expect(footer).not.toContain("mcp__dyad__restart_app run");
+    // Nothing to say when no such tool is offered.
+    expect(nativePromptFooter(["restart_app"])).not.toContain("credits");
+  });
+
+  it("tells Claude on Windows that file tools need Windows paths", () => {
+    expect(nativePromptFooter([], "win32")).toContain(
+      "your file tools need Windows paths (C:\\...)",
+    );
+    expect(nativePromptFooter([], "linux")).not.toContain("Git Bash");
+  });
 });

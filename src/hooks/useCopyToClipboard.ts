@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import { getLanguage } from "@/utils/get_language";
 import { unescapeXmlAttr, unescapeXmlContent } from "../../shared/xmlEscape";
 import { closeUnclosedSuggestedPrompts } from "@/lib/streamingMessageParser";
+import { claudeToolCardText } from "@/shared/claude_tool_cards";
 
 const CUSTOM_TAG_NAMES = [
   "dyad-write",
@@ -20,6 +21,7 @@ const CUSTOM_TAG_NAMES = [
   "dyad-script",
   "think",
   "dyad-command",
+  "dyad-claude-tool",
 ];
 export const useCopyToClipboard = () => {
   const [copied, setCopied] = useState(false);
@@ -251,6 +253,11 @@ export const useCopyToClipboard = () => {
       case "dyad-command":
         // Don't include these in copy
         return "";
+
+      case "dyad-claude-tool": {
+        const text = claudeToolCardText(content);
+        return text ? `${text}\n\n` : "";
+      }
 
       default:
         return content ? `${content}\n\n` : "";

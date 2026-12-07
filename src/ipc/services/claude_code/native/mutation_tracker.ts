@@ -1,0 +1,245 @@
+import path from "node:path";
+import log from "electron-log";
+import type { AgentContext } from "@/pro/main/ipc/handlers/local_agent/tools/types";
+import { trackWorkspaceMutation } from "@/pro/main/ipc/handlers/local_agent/tools/tool_invocation";
+import {
+  scheduleHookGeneratedFileSideEffects,
+  tryCollectSupabaseFunctionEntryPoints,
+  tryGetGitStateFingerprint,
+} from "@/pro/main/ipc/handlers/local_agent/tools/run_pre_commit";
+import { deployAllFunctionsIfNeeded } from "@/pro/main/ipc/handlers/local_agent/processors/file_operations";
+import { execGit } from "@/ipc/utils/git_utils";
+import { NATIVE_FILE_EDIT_TOOLS, NATIVE_SHELL_TOOLS } from "./tool_policy";
+
+const logger = log.scope("claude_code_native");
+
+/** The commit HEAD points at, or `undefined` before the first commit or when
+ * Git cannot tell. */
+async function readHead(appPath: string): Promise<string | undefined> {
+  try {
+    const result = await execGit(
+      ["-c", "core.fsmonitor=false", "rev-parse", "--verify", "-q", "HEAD"],
+      appPath,
+    );
+    return result.exitCode === 0
+      ? result.stdout.trim() || undefined
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Remove `done` from `list` in place (the context's arrays are shared). */
+function removeAll(list: string[], done: readonly string[]) {
+  const remaining = list.filter((name) => !done.includes(name));
+  list.splice(0, list.length, ...remaining);
+}
+
+export interface NativeMutationTrackerDeps {
+  readHead: typeof readHead;
+  fingerprint: typeof tryGetGitStateFingerprint;
+  functionEntries: typeof tryCollectSupabaseFunctionEntryPoints;
+  scheduleSideEffects: typeof scheduleHookGeneratedFileSideEffects;
+  deployFunctions: typeof deployAllFunctionsIfNeeded;
+  trackMutation: typeof trackWorkspaceMutation;
+}
+
+const defaultDeps: NativeMutationTrackerDeps = {
+  readHead,
+  fingerprint: tryGetGitStateFingerprint,
+  functionEntries: tryCollectSupabaseFunctionEntryPoints,
+  scheduleSideEffects: scheduleHookGeneratedFileSideEffects,
+  deployFunctions: deployAllFunctionsIfNeeded,
+  trackMutation: trackWorkspaceMutation,
+};
+
+/**
+ * Bookkeeping for what Claude Code's own tools change.
+ *
+ * Dyad's tools report their own changes as they make them. Claude Code's
+ * tools report nothing, so Dyad asks Git instead: after every edit or shell
+ * command, the working tree and HEAD are compared with the last check.
+ * That covers any tool, Bash, subagents and commits Claude makes itself.
+ *
+ * Each distinct change counts as one workspace mutation, so `run_tests` and
+ * `run_build` see every fix. Supabase functions that changed are deployed
+ * during the turn, as Dyad's `write_file` does, and the outcome is returned
+ * for Claude to read; anything that cannot be deployed yet stays queued for
+ * the turn's finalizer.
+ */
+export function createNativeMutationTracker(
+  ctx: AgentContext,
+  deps: NativeMutationTrackerDeps = defaultDeps,
+) {
+  const appRoot = path.resolve(ctx.appPath);
+  let startHead: string | undefined;
+  let startFunctionEntries: Set<string> | undefined;
+  /** HEAD plus working-tree fingerprint at the last check. */
+  let lastState: string | undefined;
+  /** Set when a tool may have changed files since the last check. */
+  let dirty = false;
+  /** An edit hook already counted the change the next check will see. */
+  let countedSinceCheck = false;
+  let flushing: Promise<string | undefined> | undefined;
+  const notes: string[] = [];
+
+  // During a merge repair, edits above a nested app (in the worktree's
+  // root) count too, as Dyad's own file tools resolve them there.
+  const roots = [appRoot, ctx.repairRepositoryPath]
+    .filter((root): root is string => !!root)
+    .map((root) => path.resolve(root));
+  const insideApp = (filePath: string) =>
+    roots.some((root) => {
+      const relative = path.relative(root, path.resolve(appRoot, filePath));
+      return !relative.startsWith("..") && !path.isAbsolute(relative);
+    });
+
+  const readState = async (phase: "before" | "after") => {
+    const [head, fingerprint] = await Promise.all([
+      deps.readHead(ctx.appPath),
+      deps.fingerprint(ctx.appPath, phase, ctx.abortSignal),
+    ]);
+    return {
+      head,
+      state:
+        fingerprint === undefined ? undefined : `${head ?? ""}:${fingerprint}`,
+    };
+  };
+
+  const flushOnce = async (): Promise<string | undefined> => {
+    if (!dirty) return undefined;
+    dirty = false;
+    const counted = countedSinceCheck;
+    countedSinceCheck = false;
+    const { head, state } = await readState("after");
+    // When Git cannot tell, assume a change: a missed checkpoint or deploy is
+    // worse than a redundant one.
+    const changed = counted || state === undefined || state !== lastState;
+    lastState = state;
+    if (!changed) return undefined;
+    if (!counted) deps.trackMutation(ctx, true);
+    try {
+      const note = await deps.scheduleSideEffects(
+        ctx,
+        startFunctionEntries,
+        [],
+        "Claude Code",
+        head && startHead && head !== startHead
+          ? { sinceCommit: startHead }
+          : {},
+      );
+      if (note) notes.push(note);
+      return note;
+    } catch (error) {
+      logger.warn("Failed to schedule native file side effects", error);
+      return undefined;
+    }
+  };
+
+  const flush = (): Promise<string | undefined> => {
+    flushing ??= flushOnce().finally(() => {
+      flushing = undefined;
+    });
+    return flushing;
+  };
+
+  /**
+   * Deploy the Supabase functions changed so far, as `write_file` does in a
+   * Dyad-tools turn. Shared-module changes redeploy every function, so they
+   * wait for the finalizer, like Dyad's own tools. Returns a line for Claude.
+   */
+  const deployPending = async (): Promise<string | undefined> => {
+    if (
+      !ctx.supabaseProjectId ||
+      ctx.allowDeploySideEffects === false ||
+      ctx.isSharedModulesChanged
+    )
+      return undefined;
+    const deploys = [...ctx.pendingFunctionDeploys];
+    const deletes = [...(ctx.pendingFunctionDeletes ?? [])];
+    if (deploys.length === 0 && deletes.length === 0) return undefined;
+    const messages: string[] = [];
+    const result = await deps.deployFunctions({
+      ...ctx,
+      pendingFunctionDeploys: deploys,
+      pendingFunctionDeletes: deletes,
+      isSharedModulesChanged: false,
+      sharedServerModulePaths: [],
+      onXmlComplete: (xml) => {
+        messages.push(xml);
+        ctx.onXmlComplete(xml);
+      },
+    });
+    if (!result.success)
+      return `Dyad could not deploy the changed Supabase functions (${deploys.join(", ")}): ${result.error ?? "unknown error"}. Fix the problem and save the file again; Dyad retries at the end of the turn.`;
+    // Deployed: the finalizer has nothing left to do for these.
+    removeAll(ctx.pendingFunctionDeploys, deploys);
+    if (ctx.pendingFunctionDeletes)
+      removeAll(ctx.pendingFunctionDeletes, deletes);
+    const deployed = deploys.length
+      ? `Dyad deployed the Supabase function(s) ${deploys.join(", ")}.`
+      : "";
+    const warning = result.warning ? ` ${result.warning}` : "";
+    return `${deployed}${warning}`.trim() || undefined;
+  };
+
+  return {
+    /** Capture the turn-start Git state before the CLI starts. */
+    async start() {
+      const start = await readState("before");
+      startHead = start.head;
+      lastState = start.state;
+      startFunctionEntries = ctx.supabaseProjectId
+        ? await deps.functionEntries(ctx.appPath, "before")
+        : undefined;
+    },
+    /**
+     * Called from the PostToolUse hook, after a tool succeeded. Checks Git and
+     * returns anything Claude should read about the side effects (a deploy
+     * result or failure), or `undefined`.
+     */
+    async afterTool(
+      toolName: string,
+      input: Record<string, unknown>,
+    ): Promise<string | undefined> {
+      if (NATIVE_FILE_EDIT_TOOLS.has(toolName)) {
+        const filePath =
+          typeof input.file_path === "string"
+            ? input.file_path
+            : typeof input.notebook_path === "string"
+              ? input.notebook_path
+              : undefined;
+        if (!filePath || !insideApp(filePath)) return undefined;
+        // Every edit counts, like each Dyad file-tool call does.
+        deps.trackMutation(ctx, true);
+        countedSinceCheck = true;
+        dirty = true;
+      } else if (NATIVE_SHELL_TOOLS.has(toolName)) {
+        dirty = true;
+      } else {
+        return undefined;
+      }
+      const note = await flush();
+      const deployed = await deployPending().catch((error) => {
+        logger.warn("Failed to deploy native Supabase changes", error);
+        return undefined;
+      });
+      return [note, deployed].filter(Boolean).join("\n") || undefined;
+    },
+    /** Mark that something the hooks did not observe (a subagent, a tool
+     * Dyad does not know) may have changed files. */
+    markDirty() {
+      dirty = true;
+    },
+    /** Schedule side effects for everything changed so far. Callers share one
+     * in-flight check. */
+    flush,
+    notes(): readonly string[] {
+      return notes;
+    },
+  };
+}
+
+export type NativeMutationTracker = ReturnType<
+  typeof createNativeMutationTracker
+>;

@@ -940,3 +940,33 @@ export const readAiRules = async (dyadAppPath: string) => {
     return DEFAULT_AI_RULES;
   }
 };
+
+/** Dyad file tools and the Claude Code built-in that does the same job. */
+const NATIVE_TOOL_NAMES: ReadonlyArray<[string, string]> = [
+  ["write_file", "Write"],
+  ["search_replace", "Edit"],
+  ["read_file", "Read"],
+  ["list_files", "Glob"],
+  ["grep", "Grep"],
+];
+
+/**
+ * Rewrite guidance written for Dyad's file tools for a native Claude Code
+ * turn, which uses its own built-ins instead. Dyad tools that stay available
+ * in native turns (`run_tests`, `generate_test_assertions`, ...) keep their
+ * names.
+ */
+export function withNativeToolNames(guidance: string): string {
+  let text = guidance;
+  for (const [dyad, native] of NATIVE_TOOL_NAMES) {
+    text = text
+      .replaceAll(`the \`${dyad}\` tool`, `your ${native} tool`)
+      .replaceAll(`\`${dyad}\``, `your ${native} tool`);
+  }
+  return text;
+}
+
+/** Test-writing guidance for a native Claude Code turn. */
+export const AGENT_NATIVE_TEST_WRITING_GUIDANCE = withNativeToolNames(
+  AGENT_TEST_WRITING_GUIDANCE,
+);

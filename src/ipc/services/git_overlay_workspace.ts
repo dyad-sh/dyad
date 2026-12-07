@@ -19,6 +19,11 @@ const MAX_GIT_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MARKER_SUFFIX = ".owner.json";
 const MARKER_SCHEMA = "dyad-git-overlay-worktree-v1";
 const LEGACY_BUILD_MARKER_SCHEMA = "dyad-build-worktree-v1";
+
+// Shared by agent builds and workspace integration validation so the same
+// startup sweep can recover disposable checkouts left by an interrupted run.
+export const BUILD_SNAPSHOT_ROOT_NAME = "build-snapshots";
+export const BUILD_SNAPSHOT_PREFIX = ".dyad-build-";
 /**
  * Roots dropped at ANY depth in the repository, and never preserved even when
  * Git tracks them.
@@ -166,6 +171,8 @@ export interface GitOverlayWorkspaceMarker {
 
 export interface GitOverlayWorkspaceOptions {
   sourceTargetPath: string;
+  /** Check out this commit without copying local edits from the source. */
+  commit?: string;
   scratchRoot: string;
   directoryPrefix: string;
   purpose: GitOverlayWorkspacePurpose;
@@ -1191,6 +1198,7 @@ export async function collectPackageAnchoredExcludedPaths({
 async function materializeInitializedSubmodules({
   sourceRepoPath,
   workspaceRepoPath,
+  committedOnly,
   ownerWorktreePath,
   purpose,
   ownerSourceRepoPath,
@@ -1203,6 +1211,7 @@ async function materializeInitializedSubmodules({
 }: {
   sourceRepoPath: string;
   workspaceRepoPath: string;
+  committedOnly: boolean;
   ownerWorktreePath: string;
   purpose: GitOverlayWorkspacePurpose;
   ownerSourceRepoPath: string;
@@ -1213,7 +1222,10 @@ async function materializeInitializedSubmodules({
   diagnostics: GitOverlayWorkspaceDiagnostics;
   signal?: AbortSignal;
 }): Promise<void> {
-  const gitmodulesPath = path.join(sourceRepoPath, ".gitmodules");
+  const gitmodulesPath = path.join(
+    committedOnly ? workspaceRepoPath : sourceRepoPath,
+    ".gitmodules",
+  );
   const hasGitmodules = await fs
     .stat(gitmodulesPath)
     .then((stat) => stat.isFile())
@@ -1263,6 +1275,19 @@ async function materializeInitializedSubmodules({
       .then(() => true)
       .catch(() => false);
     if (!initialized) continue;
+    let revision = "HEAD";
+    if (committedOnly) {
+      // A submodule's current checkout can differ from the gitlink recorded
+      // in the parent commit. Only the latter belongs to the baseline.
+      const entry = await runWorkspaceGit(
+        workspaceRepoPath,
+        ["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", relativePath],
+        signal,
+      );
+      const gitlink = /^160000 commit ([0-9a-f]+)\t/.exec(entry.stdout);
+      if (!gitlink) continue;
+      revision = gitlink[1];
+    }
     const snapshotSubmodulePath = path.join(
       workspaceRepoPath,
       toNativePath(relativePath),
@@ -1292,7 +1317,7 @@ async function materializeInitializedSubmodules({
         "add",
         "--detach",
         snapshotSubmodulePath,
-        "HEAD",
+        revision,
       ],
       signal,
     );
@@ -1300,24 +1325,25 @@ async function materializeInitializedSubmodules({
     // the top-level sweep cannot see a `node_modules` or `.venv` committed
     // *inside* this submodule — and Node resolves up through it just the same.
     const submoduleTrackedPaths = await removeAlwaysExcludedRoots(
-      realSubmodulePath,
+      committedOnly ? snapshotSubmodulePath : realSubmodulePath,
       snapshotSubmodulePath,
       signal,
     );
-    await overlayWorkspaceState(
-      realSubmodulePath,
-      snapshotSubmodulePath,
-      childTargetRelativePath,
-      excludedTargetRootNames,
-      diagnostics,
-      signal,
-      // From the submodule's OWN index: its package roots are invisible to the
-      // parent, which records only a gitlink.
-      submoduleTrackedPaths,
-    );
+    if (!committedOnly) {
+      await overlayWorkspaceState(
+        realSubmodulePath,
+        snapshotSubmodulePath,
+        childTargetRelativePath,
+        excludedTargetRootNames,
+        diagnostics,
+        signal,
+        submoduleTrackedPaths,
+      );
+    }
     await materializeInitializedSubmodules({
       sourceRepoPath: realSubmodulePath,
       workspaceRepoPath: snapshotSubmodulePath,
+      committedOnly,
       ownerWorktreePath,
       purpose,
       ownerSourceRepoPath,
@@ -1333,6 +1359,7 @@ async function materializeInitializedSubmodules({
 
 export async function createGitOverlayWorkspace({
   sourceTargetPath,
+  commit,
   scratchRoot,
   directoryPrefix,
   purpose,
@@ -1390,7 +1417,7 @@ export async function createGitOverlayWorkspace({
         "add",
         "--detach",
         worktreePath,
-        "HEAD",
+        commit ?? "HEAD",
       ],
       signal,
     );
@@ -1400,35 +1427,41 @@ export async function createGitOverlayWorkspace({
     // excluding them there too would pin the sandbox to their `HEAD` contents
     // and silently drop every live edit beneath them.
     stage = "remove-excluded-target-roots";
-    const overlayExcludedRootNames = await removeExcludedTargetRoots(
-      sourceRepoPath,
-      targetPath,
-      targetRelativePosix,
-      excludedTargetRootNames,
-      signal,
-    );
+    // A committed checkout has only tracked build inputs and no live overlay.
+    const overlayExcludedRootNames = commit
+      ? NO_EXCLUDED_PACKAGE_PATHS
+      : await removeExcludedTargetRoots(
+          sourceRepoPath,
+          targetPath,
+          targetRelativePosix,
+          excludedTargetRootNames,
+          signal,
+        );
     stage = "remove-excluded-environments";
     const trackedPaths = await removeAlwaysExcludedRoots(
-      sourceRepoPath,
+      commit ? worktreePath : sourceRepoPath,
       worktreePath,
       signal,
     );
-    stage = "overlay-working-tree";
-    await overlayWorkspaceState(
-      sourceRepoPath,
-      worktreePath,
-      targetRelativePosix,
-      overlayExcludedRootNames,
-      diagnostics,
-      signal,
-      trackedPaths,
-      onPhase,
-    );
+    if (!commit) {
+      stage = "overlay-working-tree";
+      await overlayWorkspaceState(
+        sourceRepoPath,
+        worktreePath,
+        targetRelativePosix,
+        overlayExcludedRootNames,
+        diagnostics,
+        signal,
+        trackedPaths,
+        onPhase,
+      );
+    }
     stage = "materialize-submodules";
     onPhase?.("submodule materialization");
     await materializeInitializedSubmodules({
       sourceRepoPath,
       workspaceRepoPath: worktreePath,
+      committedOnly: !!commit,
       ownerWorktreePath: worktreePath,
       purpose,
       ownerSourceRepoPath: sourceRepoPath,
@@ -1507,8 +1540,13 @@ export function isGitOverlayWorkspaceActive(worktreePath: string): boolean {
  * than Git here. Its retries restart from whatever is left, so they cover a
  * handle that briefly outlives a killed process, or a scanner passing through,
  * at the cost of the wait alone. The delays grow linearly, about 4s in total.
+ *
+ * Chat workspaces (`removeLinkedWorktree`) delete their folders through here
+ * too, after checking the folder is theirs to delete.
  */
-async function removeWorkspaceDirectory(directoryPath: string): Promise<void> {
+export async function removeWorkspaceDirectory(
+  directoryPath: string,
+): Promise<void> {
   await fs.rm(directoryPath, {
     recursive: true,
     force: true,
@@ -1532,8 +1570,9 @@ async function removeWorkspaceDirectory(directoryPath: string): Promise<void> {
  *
  * `--force` twice because a single one refuses a locked entry, and `worktree add`
  * holds that lock while it initializes, so a Stop during setup leaves one behind.
+ * Callers that must respect a user's lock check it before deleting the folder.
  */
-async function withdrawWorktreeRegistration(
+export async function withdrawWorktreeRegistration(
   repoPath: string,
   worktreePath: string,
 ): Promise<void> {

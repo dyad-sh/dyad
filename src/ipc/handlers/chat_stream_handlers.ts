@@ -17,6 +17,7 @@ import {
   BACKEND_SWITCH_MESSAGE,
 } from "@/shared/execution_backend";
 import { claudeStatus } from "@/ipc/services/claude_code/runtime";
+import { canClaudeResumeFromAnotherDirectory } from "@/shared/claude_code_cli";
 import { handleLocalAgentStream } from "@/pro/main/ipc/handlers/local_agent/local_agent_handler";
 import { v4 as uuidv4 } from "uuid";
 import { app, type IpcMainInvokeEvent, type WebContents } from "electron";
@@ -195,6 +196,10 @@ import {
 } from "./chat_turn_acceptance";
 import { withChatQueueLock } from "@/chat_stream/queue_lock";
 import {
+  chatWorkspaceService,
+  type TurnWorkspace,
+} from "@/ipc/services/chat_workspace_service";
+import {
   commitFreeAgentQuotaSlot,
   releaseFreeAgentQuotaSlot,
   reserveFreeAgentQuotaSlot,
@@ -316,6 +321,7 @@ export interface ChatStreamExecutionObserver {
 type InternalChatStreamHandler = (
   event: IpcMainInvokeEvent,
   request: ChatStreamParams,
+  observer?: ChatStreamExecutionObserver,
 ) => Promise<number | "error" | undefined>;
 
 let internalChatStreamHandler: InternalChatStreamHandler | undefined;
@@ -429,29 +435,27 @@ export async function executeChatStreamFromActor(
   ) {
     return request.chatId;
   }
-  executionObservers.set(
-    request.intentId ?? request.invocationRef?.operationId ?? "",
-    observer,
-  );
   let terminalObserved = false;
-  let deferredCancellation: ChatStreamEndPayload | undefined;
+  let deferredTerminal: (() => void) | undefined;
+  const isRepair = observer.intent.owner?.kind === "workspace-integration";
   const observeTerminal = (channel: string, payload: unknown) => {
     if (terminalObserved) return;
     if (channel === "chat:response:end") {
       terminalObserved = true;
       const response = payload as ChatStreamEndPayload;
-      if (response.wasCancelled) {
-        // Cancellation is announced to renderers before the handler has
-        // finished persisting its partial response. Keep actor authority
-        // pending until the handler unwinds so its completion snapshot only
-        // becomes observable after the cancellation notice is durable.
-        deferredCancellation = response;
+      if (response.wasCancelled || isRepair) {
+        // Wait for the cancellation notice to be durable and for a repair's
+        // workspace settlement before reporting actor completion.
+        deferredTerminal = () => observer.onEnd?.(response);
       } else {
         observer.onEnd?.(response);
       }
     } else if (channel === "chat:response:error") {
       terminalObserved = true;
-      observer.onError?.(payload as ChatStreamErrorPayload);
+      const reportError = () =>
+        observer.onError?.(payload as ChatStreamErrorPayload);
+      if (isRepair) deferredTerminal = reportError;
+      else reportError();
     }
   };
   const observedSender = createObservedChatStreamSender(
@@ -463,9 +467,10 @@ export async function executeChatStreamFromActor(
       (await internalChatStreamHandler(
         { sender: observedSender } as IpcMainInvokeEvent,
         request,
+        observer,
       )) ?? "error";
-    if (deferredCancellation) {
-      observer.onEnd?.(deferredCancellation);
+    if (deferredTerminal) {
+      deferredTerminal();
     } else if (!terminalObserved) {
       const wasCancelled = request.invocationRef
         ? cancelledActorInvocations.delete(request.invocationRef.operationId)
@@ -477,13 +482,9 @@ export async function executeChatStreamFromActor(
     if (request.invocationRef) {
       cancelledActorInvocations.delete(request.invocationRef.operationId);
     }
-    executionObservers.delete(
-      request.intentId ?? request.invocationRef?.operationId ?? "",
-    );
   }
 }
 
-const executionObservers = new Map<string, ChatStreamExecutionObserver>();
 const cancelledActorInvocations = new Set<string>();
 const pendingActorStreamCancellations = new Set<string>();
 
@@ -503,14 +504,6 @@ export function clearPendingActorStreamCancellation(
   invocationRef: ChatStreamInvocationRef,
 ): void {
   pendingActorStreamCancellations.delete(invocationRef.operationId);
-}
-
-function executionObserver(
-  request: ChatStreamParams,
-): ChatStreamExecutionObserver | undefined {
-  return executionObservers.get(
-    request.intentId ?? request.invocationRef?.operationId ?? "",
-  );
 }
 
 // PROTOCOL-GROUNDED REGION: tracking/completion abstraction. Keep in sync with
@@ -1054,6 +1047,7 @@ export function registerChatStreamHandlers() {
   const chatStreamHandler = async (
     event: IpcMainInvokeEvent,
     req: ChatStreamParams,
+    observer?: ChatStreamExecutionObserver,
   ) => {
     let attachmentPaths: string[] = [];
     const abortController = new AbortController();
@@ -1067,6 +1061,9 @@ export function registerChatStreamHandlers() {
     let mutatedPersistedChat = false;
     let freeAgentQuotaReservationId: number | null = null;
     let reservedFreeAgentQuotaMessageId: number | null = null;
+    // Where this turn reads and writes code. Settled in `finally` so the
+    // workspace reservation is released and integration is requested.
+    let turnWorkspace: TurnWorkspace | undefined;
     // Expose a promise that resolves once this handler fully unwinds (see the
     // `finally` block) so `cancelStream` can await in-flight tool/file writes.
     let resolveCompletion: () => void = () => {};
@@ -1239,6 +1236,7 @@ export function registerChatStreamHandlers() {
         (chat.executionBackend ?? "dyad")
       )
         throw new DyadError(BACKEND_SWITCH_MESSAGE, DyadErrorKind.Precondition);
+      let allowWorkspaceIsolation = true;
       if (chat.executionBackend === "claude-code") {
         if (trackedStream) trackedStream.drainBeforeEnd = true;
         if (!baseSettings.enableClaudeCodeSubscription)
@@ -1254,6 +1252,9 @@ export function registerChatStreamHandlers() {
         const status = await claudeStatus();
         if (!status.connected || !status.compatible)
           throw new DyadError(status.detail, DyadErrorKind.Precondition);
+        allowWorkspaceIsolation = canClaudeResumeFromAnotherDirectory(
+          status.version,
+        );
       }
 
       // Reserve quota before redo or attachment persistence. The reservation
@@ -1761,8 +1762,16 @@ Update the working plan at \`${planPath}\` to mark your progress. Do not modify 
         for (const component of componentsToProcess) {
           let componentSnippet = "[component snippet not available]";
           try {
+            // Read the snippet from the folder the chat's preview serves,
+            // since the selected line number refers to those files: the
+            // chat's worktree, or, before its first isolated turn creates
+            // one, the app's folder it was previewing.
             const componentFileContent = await readFile(
-              path.join(getDyadAppPath(chat.app.path), component.relativePath),
+              path.join(
+                (await chatWorkspaceService.resolveChatAppPath(req.chatId)) ??
+                  getDyadAppPath(chat.app.path),
+                component.relativePath,
+              ),
               "utf8",
             );
             const lines = componentFileContent.split(/\r?\n/);
@@ -1947,7 +1956,7 @@ ${componentSnippet}
                   defaultAiUserPrompt,
                 userInputRequestId: req.userInputRequestId,
                 chatTurnIntentId: req.intentId,
-                chatTurnIntent: executionObserver(req)?.intent,
+                chatTurnIntent: observer?.intent,
                 usingFreeAgentModeQuota: freeAgentQuotaReservationId !== null,
                 redoMessageIds,
               });
@@ -1983,7 +1992,7 @@ ${componentSnippet}
       // concurrent first turns; a loser reloads and uses the winner below.
       mutatedPersistedChat = true;
       if (acceptedTurn.userMessageId !== null) {
-        executionObserver(req)?.onAccepted?.(acceptedTurn.userMessageId);
+        observer?.onAccepted?.(acceptedTurn.userMessageId);
       }
 
       if (acceptedTurn.userMessageId === null) {
@@ -2107,9 +2116,8 @@ ${componentSnippet}
               : selectedModel.connection === "subscription"
                 ? `ChatGPT subscription (${selectedModel.name})`
                 : selectedModel.name,
-          sourceCommitHash: await getCurrentCommitHash({
-            path: getDyadAppPath(chat.app.path),
-          }),
+          // Recorded below, once the turn's workspace is known.
+          sourceCommitHash: null,
         })
         .returning();
 
@@ -2144,6 +2152,76 @@ ${componentSnippet}
         messages: toRendererMessages(updatedChat.messages),
       } satisfies ChatStreamChunkPayload);
 
+      // Choose the directory this turn works in. Writable turns reserve it
+      // atomically (the chat's isolated workspace, a new one when isolation
+      // is on, or the original directory when it is off); Ask, Plan, and
+      // read-only intents only read the chat's workspace if it has one.
+      const turnIsWritable =
+        selectedChatMode === "local-agent" ||
+        (selectedChatMode === "build" &&
+          !req.prompt.startsWith("/security-review") &&
+          !req.prompt.startsWith("Summarize from chat-id="));
+      const showWorkspaceWait = (message: string | null) => {
+        const content = message
+          ? `<dyad-status title="Waiting for a workspace" state="pending">\n${escapeXmlContent(message)}\n</dyad-status>`
+          : "";
+        void db
+          .update(messages)
+          .set({ content })
+          .where(eq(messages.id, placeholderAssistantMessage.id))
+          .catch((error: unknown) =>
+            logger.warn("Failed to show workspace wait status", error),
+          );
+        sendChatChunk(event.sender, {
+          chatId: req.chatId,
+          invocationRef: req.invocationRef,
+          streamId: req.streamId,
+          messages: toRendererMessages(
+            updatedChat.messages.map((message) =>
+              message.id === placeholderAssistantMessage.id
+                ? { ...message, content }
+                : message,
+            ),
+          ),
+        } satisfies ChatStreamChunkPayload);
+      };
+      try {
+        turnWorkspace = await chatWorkspaceService.prepareTurnWorkspace({
+          appId: updatedChat.app.id,
+          chatId: req.chatId,
+          originalAppPath: getDyadAppPath(updatedChat.app.path),
+          writable: turnIsWritable,
+          allowIsolation: allowWorkspaceIsolation,
+          repairWorkspaceId:
+            observer?.intent.owner?.kind === "workspace-integration"
+              ? observer.intent.owner.workspaceId
+              : undefined,
+          signal: abortController.signal,
+          onWaiting: showWorkspaceWait,
+        });
+      } catch (error) {
+        if (abortController.signal.aborted) {
+          await db
+            .update(messages)
+            .set({ content: appendCancelledResponseNotice("") })
+            .where(eq(messages.id, placeholderAssistantMessage.id));
+          return req.chatId;
+        }
+        throw error;
+      }
+      // The checkpoint the turn starts from, in the workspace it edits. A
+      // synchronization merge done above is part of this baseline, so the
+      // turn's own diff never includes other chats' work.
+      await db
+        .update(messages)
+        .set({
+          sourceCommitHash: await getCurrentCommitHash({
+            path: turnWorkspace.appPath,
+          }),
+        })
+        .where(eq(messages.id, placeholderAssistantMessage.id));
+      const turnAppPath = turnWorkspace.appPath;
+
       let fullResponse = "";
       let maxTokensUsed: number | undefined;
 
@@ -2175,7 +2253,7 @@ ${componentSnippet}
         const isLocalAgentMode = selectedChatMode === "local-agent";
         const isAskMode = selectedChatMode === "ask";
         const isPlanMode = selectedChatMode === "plan";
-        const appPath = getDyadAppPath(updatedChat.app.path);
+        const appPath = turnAppPath;
         // When we don't have smart context enabled, we
         // only include the selected components' files for codebase context.
         //
@@ -2411,7 +2489,7 @@ ${componentSnippet}
           );
         }
 
-        const aiRules = await readAiRules(getDyadAppPath(updatedChat.app.path));
+        const aiRules = await readAiRules(turnAppPath);
 
         // Get theme prompt for the app (null themeId means "no theme")
         const themePrompt = await getThemePromptById(updatedChat.app.themeId);
@@ -2508,9 +2586,8 @@ ${componentSnippet}
             databaseSchemaReadAvailable,
             readGuideAvailable,
           } = capabilityState;
-          const refreshedFrameworkType = detectFrameworkType(
-            getDyadAppPath(refreshedApp.path),
-          );
+          // The turn keeps its workspace even if the app row changes.
+          const refreshedFrameworkType = detectFrameworkType(turnAppPath);
           const neonEmailVerificationEnabled =
             provider === "neon" &&
             neonToolsAvailable &&
@@ -2596,8 +2673,7 @@ ${componentSnippet}
         if (isSecurityReviewIntent) {
           systemPrompt = SECURITY_REVIEW_SYSTEM_PROMPT;
           try {
-            const appPath = getDyadAppPath(updatedChat.app.path);
-            const rulesPath = path.join(appPath, "SECURITY_RULES.md");
+            const rulesPath = path.join(turnAppPath, "SECURITY_RULES.md");
             let securityRules = "";
 
             await fs.promises.access(rulesPath);
@@ -2648,7 +2724,8 @@ ${componentSnippet}
           systemPrompt +=
             "\n\n" +
             (await buildNeonPromptForApp({
-              appPath: updatedChat.app.path,
+              // The code this turn reads and edits (its worktree, if any).
+              appPath: turnAppPath,
               neonProjectId: updatedChat.app.neonProjectId!,
               neonActiveBranchId: updatedChat.app.neonActiveBranchId,
               neonDevelopmentBranchId: updatedChat.app.neonDevelopmentBranchId,
@@ -3031,6 +3108,7 @@ This conversation includes one or more image attachments. When the user uploads 
             abortController,
             {
               placeholderMessageId: placeholderAssistantMessage.id,
+              workspace: turnWorkspace,
               // Note: this is using the read-only system prompt rather than the
               // regular system prompt which gets overrides for special intents
               // like summarize chat, security review, etc.
@@ -3087,6 +3165,7 @@ This conversation includes one or more image attachments. When the user uploads 
             abortController,
             {
               placeholderMessageId: placeholderAssistantMessage.id,
+              workspace: turnWorkspace,
               systemPrompt: planModeSystemPrompt,
               dyadRequestId: dyadRequestId ?? "[no-request-id]",
               planModeOnly: true,
@@ -3118,6 +3197,7 @@ This conversation includes one or more image attachments. When the user uploads 
             abortController,
             {
               placeholderMessageId: placeholderAssistantMessage.id,
+              workspace: turnWorkspace,
               systemPrompt,
               dyadRequestId: dyadRequestId ?? "[no-request-id]",
               readOnly: readOnlyBuildTurn,
@@ -3152,6 +3232,7 @@ This conversation includes one or more image attachments. When the user uploads 
             abortController,
             {
               placeholderMessageId: placeholderAssistantMessage.id,
+              workspace: turnWorkspace,
               systemPrompt,
               dyadRequestId: dyadRequestId ?? "[no-request-id]",
               messageOverride: isSummarizeIntent ? chatMessages : undefined,
@@ -3209,7 +3290,8 @@ This conversation includes one or more image attachments. When the user uploads 
           if (!modelRefused && isTurboEditsV2Enabled(settings)) {
             let issues = await dryRunSearchReplace({
               fullResponse,
-              appPath: getDyadAppPath(updatedChat.app.path),
+              appPath: turnAppPath,
+              repairRepositoryPath: turnWorkspace.repairRepositoryPath,
             });
             sendTelemetryEvent("search_replace:fix", {
               attemptNumber: 0,
@@ -3290,7 +3372,8 @@ This conversation includes one or more image attachments. When the user uploads 
               // Re-check for issues after the fix attempt
               issues = await dryRunSearchReplace({
                 fullResponse: result.incrementalResponse,
-                appPath: getDyadAppPath(updatedChat.app.path),
+                appPath: turnAppPath,
+                repairRepositoryPath: turnWorkspace.repairRepositoryPath,
               });
 
               sendTelemetryEvent("search_replace:fix", {
@@ -3429,8 +3512,15 @@ This conversation includes one or more image attachments. When the user uploads 
         // Settled: index this turn's messages for chat search
         scheduleChatSearchIndexing();
         const latestSettings = readSettings();
+        // A conflict repair applies its resolution even with auto-approve
+        // off: its proposal could never be approved while the merge is in
+        // progress (`refuseWhileMerging`), so the merge would stay paused.
+        // Integration still validates the result before it lands.
+        const isRepairTurn =
+          observer?.intent.owner?.kind === "workspace-integration";
         const shouldAutoApply =
-          latestSettings.autoApproveChanges && selectedChatMode !== "ask";
+          (latestSettings.autoApproveChanges || isRepairTurn) &&
+          selectedChatMode !== "ask";
         const hasDestructiveSql =
           shouldAutoApply &&
           getDyadExecuteSqlTags(fullResponse).some((query) =>
@@ -3444,6 +3534,14 @@ This conversation includes one or more image attachments. When the user uploads 
               chatSummary,
               messageId: placeholderAssistantMessage.id,
               signal: abortController.signal,
+              // The edits were written against this workspace's code.
+              workspaceAppPath:
+                turnWorkspace.kind === "isolated"
+                  ? turnWorkspace.appPath
+                  : undefined,
+              workspaceCoordinationKey: turnWorkspace.coordinationKey,
+              // A conflict above a nested app folder is still the repair's.
+              repairRepositoryPath: turnWorkspace.repairRepositoryPath,
             }, // Use placeholder ID
           );
 
@@ -3535,6 +3633,17 @@ This conversation includes one or more image attachments. When the user uploads 
           );
         } catch (error) {
           logger.error("Failed to refund reserved Basic Agent quota", error);
+        }
+      }
+      if (turnWorkspace) {
+        // Releases the workspace and, for a finished isolated turn, requests
+        // integration (or completes a conflict resolution) before the chat
+        // can start its next turn.
+        turnWorkspace.outcome.completed = finishedNaturally;
+        try {
+          await turnWorkspace.settle();
+        } catch (error) {
+          logger.error("Failed to settle the turn workspace", error);
         }
       }
       if (mutatedPersistedChat) {

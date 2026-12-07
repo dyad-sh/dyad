@@ -1,6 +1,23 @@
 import type { WebContents } from "electron";
 import { describe, expect, it, vi } from "vitest";
+import { DyadErrorKind } from "@/errors/dyad_error";
+import type { ChatWorkspaceRow } from "@/ipc/services/chat_workspace_store";
 import type { AgentContext } from "../tools/types";
+
+const workspaceStore = vi.hoisted(() => ({
+  getActiveWorkspaceForChat: vi.fn(
+    (_chatId: number): ChatWorkspaceRow | undefined => undefined,
+  ),
+  getWorkspaceForChat: vi.fn(
+    (_chatId: number): ChatWorkspaceRow | undefined => undefined,
+  ),
+}));
+vi.mock("@/ipc/services/chat_workspace_store", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/ipc/services/chat_workspace_store")
+  >()),
+  ...workspaceStore,
+}));
 
 import {
   buildAllExcludedReviewResult,
@@ -19,6 +36,8 @@ import {
   prepareSubagentStepMessages,
   prepareImplementerRunContext,
   raceWithAbort,
+  resolveReviewWorkspace,
+  ReviewWorkspaceUnavailableError,
   resolveSubagentSystemPrompt,
   reviewFollowupAvailability,
   setSubagentEventTarget,
@@ -509,6 +528,47 @@ describe("sub-agent manager status policy", () => {
         hash: "excluded",
       }),
     ).toBe("all_excluded");
+  });
+
+  it("reviews an isolated chat only in its usable worktree", () => {
+    const active = { id: 3, status: "active" } as ChatWorkspaceRow;
+    workspaceStore.getActiveWorkspaceForChat.mockReturnValueOnce(active);
+    expect(resolveReviewWorkspace(1)).toBe(active);
+
+    // No worktree: the chat works in the app's folder.
+    expect(resolveReviewWorkspace(1)).toBeUndefined();
+
+    // A worktree that exists but cannot be read is refused, never swapped
+    // for the app's folder.
+    workspaceStore.getWorkspaceForChat.mockReturnValueOnce({
+      id: 3,
+      status: "unavailable",
+      integrationDetail: "Inspect its remaining files.",
+    } as ChatWorkspaceRow);
+    expect(() => resolveReviewWorkspace(1)).toThrow(
+      expect.objectContaining({
+        kind: DyadErrorKind.Precondition,
+        message: expect.stringContaining("Inspect its remaining files."),
+      }),
+    );
+    workspaceStore.getWorkspaceForChat.mockReturnValueOnce({
+      id: 3,
+      status: "removing",
+      integrationDetail: null,
+    } as ChatWorkspaceRow);
+    expect(() => resolveReviewWorkspace(1)).toThrow(
+      expect.objectContaining({ kind: DyadErrorKind.Precondition }),
+    );
+    // Its own class, so a follow-up refused while the worktree is busy keeps
+    // the review instead of marking it outdated.
+    workspaceStore.getWorkspaceForChat.mockReturnValueOnce({
+      id: 3,
+      status: "creating",
+      integrationDetail: null,
+    } as ChatWorkspaceRow);
+    expect(() => resolveReviewWorkspace(1)).toThrow(
+      ReviewWorkspaceUnavailableError,
+    );
   });
 });
 

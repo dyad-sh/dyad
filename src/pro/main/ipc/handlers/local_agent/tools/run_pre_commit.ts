@@ -1,4 +1,6 @@
 import { promises as fsPromises, type Dirent } from "node:fs";
+import { readAppResource } from "@/ipc/services/app_operation_coordinator";
+import { runWorkspaceScopedOperation } from "@/ipc/services/workspace_coordination";
 import path from "node:path";
 import log from "electron-log";
 import { z } from "zod";
@@ -11,7 +13,6 @@ import {
   runBufferedProcess,
   type BufferedProcessResult,
 } from "@/ipc/utils/buffered_process";
-import { appOperationCoordinator } from "@/ipc/services/app_operation_coordinator";
 import {
   formatPreCommitOutput,
   isPreCommitHookAvailable,
@@ -185,7 +186,11 @@ export async function scheduleHookGeneratedFileSideEffects(
   removedFunctionNamesOut: string[],
   operation = "Pre-commit",
 ): Promise<string | undefined> {
-  queueCloudSandboxSnapshotSync({ appId: ctx.appId, fullSync: true });
+  // Isolated workspace edits reach the app's sandbox once merged.
+  queueCloudSandboxSnapshotSync({
+    appId: ctx.runtimeAppId ?? ctx.appId,
+    fullSync: true,
+  });
   if (!ctx.supabaseProjectId) {
     return;
   }
@@ -316,13 +321,19 @@ export const runPreCommitTool: ToolDefinition<
 
   execute: async (_args, ctx) => {
     const hookRemovedFunctionNames: string[] = [];
-    const result = await appOperationCoordinator.run(
+    const result = await runWorkspaceScopedOperation(
       {
         appId: ctx.appId,
+        workspaceKey: ctx.workspaceCoordinationKey,
         operation: "run-local-agent-pre-commit",
-        resources: ctx.supabaseProjectId
-          ? ["provider", "repository"]
-          : ["repository"],
+        // A hook can update refs, which every worktree of the repository
+        // shares, so an isolated run also claims them on the app and never
+        // overlaps the integration fast-forward.
+        appResources: [
+          readAppResource("repository-ref"),
+          ...(ctx.supabaseProjectId ? (["provider"] as const) : []),
+        ],
+        workspaceResources: ["repository"],
         refuseWhenRecording: "run pre-commit checks",
       },
       async () => {
@@ -645,6 +656,8 @@ export async function deleteHookRemovedFunctions(
         appId: ctx.appId,
         supabaseProjectId,
         functionName,
+        appPath: ctx.appPath,
+        workspaceKey: ctx.workspaceCoordinationKey,
         organizationSlug: ctx.supabaseOrganizationSlug ?? null,
         signal: ctx.abortSignal,
       });

@@ -519,6 +519,26 @@ describe("inspectRepositoryHealth", () => {
       operationInProgress: null,
     });
   });
+
+  it("never rewrites the index, which its conflict check reads concurrently", async () => {
+    repoDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "git-health-"));
+    await runGit(repoDir, ["init", "-b", "main"]);
+    const tracked = path.join(repoDir, "tracked.txt");
+    await fs.promises.writeFile(tracked, "unchanged\n");
+    await commitAll(repoDir, "initial");
+    // Same content, new stat info: a plain `git status` would refresh the
+    // index's stat cache by replacing the index file.
+    const past = new Date(Date.now() - 60_000);
+    await fs.promises.utimes(tracked, past, past);
+    const indexPath = path.join(repoDir, ".git", "index");
+    const before = await fs.promises.readFile(indexPath);
+
+    await expect(
+      inspectRepositoryHealth({ path: repoDir }),
+    ).resolves.toMatchObject({ isClean: true, unmergedFiles: [] });
+
+    expect((await fs.promises.readFile(indexPath)).equals(before)).toBe(true);
+  });
 });
 
 describe("gitListFilesNative", () => {

@@ -253,6 +253,14 @@ describe("extractCodebase size stats", () => {
       path.join(appDir, "dist", "bundle.js"),
       "x".repeat(1000),
     );
+    // So is Dyad's own metadata, which only `info/exclude` may ignore.
+    await fs.promises.mkdir(path.join(appDir, ".dyad", "plans"), {
+      recursive: true,
+    });
+    await fs.promises.writeFile(
+      path.join(appDir, ".dyad", "plans", "plan.md"),
+      "plan",
+    );
     await fs.promises.writeFile(path.join(appDir, "a.ts"), "aaaa\n");
 
     expect(await sizeOf(appDir)).toEqual({ fileCount: 1, totalBytes: 5 });

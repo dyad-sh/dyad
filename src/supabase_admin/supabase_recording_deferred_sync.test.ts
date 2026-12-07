@@ -16,8 +16,7 @@ vi.mock(
 
 const mocks = vi.hoisted(() => ({
   findApp: vi.fn(),
-  functionExists: vi.fn(),
-  deployAffected: vi.fn(),
+  reconcile: vi.fn(),
   deployAll: vi.fn(),
   fetch: vi.fn(),
   sendToWindow: vi.fn(),
@@ -46,9 +45,11 @@ vi.mock("@/main/settings", () => ({
   writeSettings: vi.fn(),
 }));
 vi.mock("./supabase_utils", () => ({
-  supabaseFunctionEntryExists: mocks.functionExists,
-  deployAffectedSupabaseFunctions: mocks.deployAffected,
   deployAllSupabaseFunctions: mocks.deployAll,
+}));
+// What reconciling a function set does is covered by its own test.
+vi.mock("./supabase_function_reconcile", () => ({
+  reconcileSupabaseFunctions: mocks.reconcile,
 }));
 
 function startRecording(appId: number) {
@@ -76,10 +77,7 @@ describe("Supabase function sync during a recording", () => {
       supabaseProjectId: "project-id",
       path: "/apps/demo",
     });
-    mocks.functionExists.mockImplementation(
-      async (_appPath: string, name: string) => name !== "gone",
-    );
-    mocks.deployAffected.mockResolvedValue([]);
+    mocks.reconcile.mockResolvedValue([]);
     mocks.deployAll.mockResolvedValue([]);
     mocks.fetch.mockResolvedValue(new Response(null, { status: 200 }));
     vi.stubGlobal("fetch", mocks.fetch);
@@ -106,36 +104,111 @@ describe("Supabase function sync during a recording", () => {
     expect(appOperationCoordinator.isBusy(5, ["supabase-functions"])).toBe(
       false,
     );
-    expect(mocks.deployAffected).not.toHaveBeenCalled();
+    expect(mocks.reconcile).not.toHaveBeenCalled();
 
     endRecording();
 
+    // Deploy what the app's folder has, delete the rest (per the setting),
+    // and prune like any app deploy.
     await vi.waitFor(() =>
-      expect(mocks.deployAffected).toHaveBeenCalledWith(
-        expect.objectContaining({
-          appId: 5,
-          appPath: "/apps/demo",
-          supabaseProjectId: "project-id",
-          supabaseOrganizationSlug: null,
-          sharedModulesChanged: true,
-          changedSharedModulePaths: ["supabase/functions/_shared/cors.ts"],
-          pendingFunctionDeploys: ["alpha"],
-        }),
-      ),
+      expect(mocks.reconcile).toHaveBeenCalledWith({
+        appId: 5,
+        supabaseProjectId: "project-id",
+        organizationSlug: null,
+        skipPruneEdgeFunctions: false,
+        pruneDanglingFunctions: true,
+        functionNames: ["alpha", "gone"],
+        sharedModulesChanged: true,
+        sharedModulePaths: ["supabase/functions/_shared/cors.ts"],
+      }),
     );
-    // The missing function is deleted remotely; the existing one is not.
-    expect(mocks.fetch).toHaveBeenCalledWith(
-      "https://api.supabase.com/v1/projects/project-id/functions/gone",
-      expect.objectContaining({ method: "DELETE" }),
-    );
-    expect(mocks.fetch).toHaveBeenCalledTimes(1);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mocks.sendToWindow).not.toHaveBeenCalled();
   });
 
+  it("keeps a deferred worktree resync from pruning other chats' functions", async () => {
+    const endRecording = startRecording(11);
+
+    // A worktree resync asks not to prune; an ordinary deploy defers too.
+    for (const deferred of [
+      { ...sync, pruneDanglingFunctions: false },
+      { organizationSlug: null, functionNames: ["beta"] },
+    ]) {
+      await expect(
+        withSupabaseFunctionDeployment(
+          { appId: 11, supabaseProjectId: "project-id", sync: deferred },
+          vi.fn(),
+        ),
+      ).rejects.toSatisfy(isSupabaseFunctionSyncDeferred);
+    }
+    endRecording();
+
+    await vi.waitFor(() =>
+      expect(mocks.reconcile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          functionNames: ["alpha", "gone", "beta"],
+          pruneDanglingFunctions: false,
+        }),
+      ),
+    );
+  });
+
+  it("does not prune on a deferred whole-set deploy when a resync asked not to", async () => {
+    const endRecording = startRecording(12);
+
+    for (const deferred of [
+      { organizationSlug: null },
+      { ...sync, pruneDanglingFunctions: false },
+    ]) {
+      await expect(
+        withSupabaseFunctionDeployment(
+          { appId: 12, supabaseProjectId: "project-id", sync: deferred },
+          vi.fn(),
+        ),
+      ).rejects.toSatisfy(isSupabaseFunctionSyncDeferred);
+    }
+    endRecording();
+
+    await vi.waitFor(() =>
+      expect(mocks.deployAll).toHaveBeenCalledWith(
+        expect.objectContaining({ appId: 12, skipPruneEdgeFunctions: true }),
+      ),
+    );
+  });
+
+  it("refuses a worktree deploy during a recording instead of deferring it", async () => {
+    const endRecording = startRecording(13);
+    const operation = vi.fn();
+
+    // The deferred sync would reconcile from the app's folder, which does not
+    // have the chat's version of the function yet.
+    const error = await withSupabaseFunctionDeployment(
+      {
+        appId: 13,
+        supabaseProjectId: "project-id",
+        sync,
+        sourceWorkspace: {
+          coordinationKey: 1_000_000_013,
+          appPath: "/worktrees/chat-1",
+        },
+      },
+      operation,
+    ).catch((caught: unknown) => caught);
+
+    expect(isSupabaseFunctionSyncDeferred(error)).toBe(false);
+    expect(error).toMatchObject({
+      kind: DyadErrorKind.Precondition,
+      message: expect.stringContaining("Stop the recording session"),
+    });
+    expect(operation).not.toHaveBeenCalled();
+    endRecording();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mocks.reconcile).not.toHaveBeenCalled();
+  });
+
   it("shows an error toast when the deferred deploy reports errors", async () => {
     const endRecording = startRecording(9);
-    mocks.deployAffected.mockResolvedValue(["alpha: bundle failed"]);
+    mocks.reconcile.mockResolvedValue(["alpha: bundle failed"]);
 
     await expect(
       withSupabaseFunctionDeployment(
@@ -200,7 +273,7 @@ describe("Supabase function sync during a recording", () => {
         expect.objectContaining({ appId: 6, supabaseProjectId: "project-id" }),
       ),
     );
-    expect(mocks.deployAffected).not.toHaveBeenCalled();
+    expect(mocks.reconcile).not.toHaveBeenCalled();
   });
 
   it("drops deferred work when the app's project changed during the recording", async () => {
@@ -219,9 +292,52 @@ describe("Supabase function sync during a recording", () => {
     endRecording();
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    expect(mocks.deployAffected).not.toHaveBeenCalled();
+    expect(mocks.reconcile).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();
     expect(mocks.sendToWindow).not.toHaveBeenCalled();
+  });
+});
+
+describe("withSupabaseFunctionDeployment from a chat worktree", () => {
+  beforeEach(() => {
+    mocks.findApp.mockResolvedValue({
+      supabaseProjectId: "project-id",
+      path: "/apps/demo",
+    });
+  });
+
+  it("deploys the worktree's folder, claimed on the worktree's key", async () => {
+    const workspaceKey = 1_000_000_021;
+    let seen: { appPath: string; workspaceBusy: boolean; appBusy: boolean };
+
+    await withSupabaseFunctionDeployment(
+      {
+        appId: 21,
+        supabaseProjectId: "project-id",
+        sync: { organizationSlug: null, functionNames: ["alpha"] },
+        sourceWorkspace: {
+          coordinationKey: workspaceKey,
+          appPath: "/worktrees/chat-1",
+        },
+      },
+      async (_context, appPath) => {
+        seen = {
+          appPath,
+          // A writer of the worktree's files waits for the capture.
+          workspaceBusy: appOperationCoordinator.isBusy(workspaceKey, [
+            "repository-worktree",
+          ]),
+          // Project ownership stays on the app.
+          appBusy: appOperationCoordinator.isBusy(21, ["supabase-functions"]),
+        };
+      },
+    );
+
+    expect(seen!).toEqual({
+      appPath: "/worktrees/chat-1",
+      workspaceBusy: true,
+      appBusy: true,
+    });
   });
 });
 

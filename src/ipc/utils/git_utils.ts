@@ -19,12 +19,14 @@ import { getPathEnvKey } from "./path_env";
 import type { UncommittedFile, UncommittedFileStatus } from "@/ipc/types";
 import { DyadError, DyadErrorKind, isDyadError } from "@/errors/dyad_error";
 import { GIT_ERROR_CODES, type GitErrorCode } from "@/shared/git_error_codes";
+import { WORKTREE_BRANCH_PREFIX } from "@/shared/dyad_commit_trailers";
 import {
   isDotenvFilePath,
   redactDotenvValues,
   selectTextLineRange,
 } from "@/utils/dotenv_redaction";
 import { runBufferedProcess } from "./buffered_process";
+import { findCheckoutRootSync, resolveGitDirSync } from "./git_dir";
 import {
   collectGitLaunchDiagnostics,
   getGitLaunchTelemetryProperties,
@@ -33,6 +35,7 @@ import {
 import { sendTelemetryEvent } from "./telemetry";
 
 export { GIT_ERROR_CODES } from "@/shared/git_error_codes";
+export { resolveGitCommonDirSync, resolveGitDirSync } from "./git_dir";
 
 const logger = log.scope("git_utils");
 
@@ -804,8 +807,12 @@ export async function isGitStatusClean({
 export async function isUserVisibleGitStatusClean({
   path,
 }: GitBaseParams): Promise<boolean> {
+  // Read-only: without `--no-optional-locks`, status may replace the index
+  // to refresh its stat cache, and on Windows a concurrent reader of the
+  // index (`inspectRepositoryHealth` runs the conflict diff alongside) then
+  // fails with "index file open failed: Permission denied".
   const result = await execGit(
-    ["status", "--porcelain", "--untracked-files=all"],
+    ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"],
     path,
   );
   if (result.exitCode !== 0) {
@@ -1031,6 +1038,19 @@ export async function gitCheckout({
       `Failed to checkout ref '${ref}'`,
     );
   } catch (error) {
+    // Git refuses to check out a branch another worktree has checked out,
+    // which is how isolated chat workspaces hold their branches.
+    if (
+      error instanceof Error &&
+      /is already (?:used by worktree|checked out) at/.test(error.message)
+    ) {
+      throw new DyadError(
+        ref.startsWith(WORKTREE_BRANCH_PREFIX)
+          ? `Branch '${ref}' is in use by a chat's worktree. It can be checked out here after that chat's worktree is deleted.`
+          : `Branch '${ref}' is already checked out in another Git worktree. It can be checked out here after that worktree is removed or switched to another branch.`,
+        DyadErrorKind.Conflict,
+      );
+    }
     throw classifyGitOperationError(error, [
       GIT_ERROR_CODES.UNCOMMITTED_CHANGES,
     ]);
@@ -1779,17 +1799,22 @@ function mapDiffStatusToChangeType(status: string): GitChangedFileType | null {
 export async function gitListBranches({
   path,
 }: GitBaseParams): Promise<string[]> {
-  const result = await execGit(["branch", "--list"], path);
+  // `for-each-ref` over `refs/heads` lists only real branches: no `*` or `+`
+  // (checked out in another linked worktree) markers and no "(HEAD detached
+  // at …)" entry. `lstrip=2` keeps the full name where `refname:short` would
+  // print `heads/<name>` for a branch whose name is also a tag's.
+  const result = await execGit(
+    ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"],
+    path,
+  );
 
   if (result.exitCode !== 0) {
     throw new DyadError(result.stderr.toString(), DyadErrorKind.Conflict);
   }
-  // Parse output:
-  // e.g. "* main\n  feature/login"
   return result.stdout
     .toString()
     .split("\n")
-    .map((line) => line.replace("*", "").trim())
+    .map((line) => line.trim())
     .filter((line) => line.length > 0);
 }
 
@@ -3221,9 +3246,14 @@ export async function gitDeleteBranch({
 export async function gitGetMergeConflicts({
   path,
 }: GitBaseParams): Promise<string[]> {
-  // git diff --name-only --diff-filter=U
+  // Plumbing `diff-files`, not `git diff`: the porcelain refreshes the
+  // index's stat cache by replacing the index file (bundled Git 2.47 does so
+  // even with `--no-optional-locks`), and on Windows a concurrent reader,
+  // such as the status check `inspectRepositoryHealth` runs alongside this,
+  // then fails with "index file open failed: Permission denied". Unmerged
+  // entries are listed the same way.
   const result = (await execGit(
-    ["diff", "--name-only", "--diff-filter=U"],
+    ["--no-optional-locks", "diff-files", "--name-only", "--diff-filter=U"],
     path,
   )) as unknown as {
     stdout: string;
@@ -3244,12 +3274,21 @@ export async function gitGetMergeConflicts({
 }
 
 /**
+ * The Git directory of the checkout containing `path`. An app can live in a
+ * subfolder of its repository, so `<path>/.git` need not exist; joining the
+ * merge and rebase markers onto it would report no operation in progress.
+ */
+function resolveContainingGitDirSync(path: string): string {
+  return resolveGitDirSync(findCheckoutRootSync(path) ?? path);
+}
+
+/**
  * Check if Git is currently in a merge or rebase state.
  * This is important because commits are not allowed during merge/rebase
  * if there are still unmerged files.
  */
 export function isGitMergeOrRebaseInProgress({ path }: GitBaseParams): boolean {
-  const gitDir = pathModule.join(path, ".git");
+  const gitDir = resolveContainingGitDirSync(path);
 
   // Check for merge in progress
   const mergeHeadPath = pathModule.join(gitDir, "MERGE_HEAD");
@@ -3277,7 +3316,7 @@ export function isGitMergeOrRebaseInProgress({ path }: GitBaseParams): boolean {
  * This checks for MERGE_HEAD file which indicates a merge is in progress.
  */
 export function isGitMergeInProgress({ path }: GitBaseParams): boolean {
-  const gitDir = pathModule.join(path, ".git");
+  const gitDir = resolveContainingGitDirSync(path);
   const mergeHeadPath = pathModule.join(gitDir, "MERGE_HEAD");
   return fs.existsSync(mergeHeadPath);
 }
@@ -3288,7 +3327,7 @@ export function isGitMergeInProgress({ path }: GitBaseParams): boolean {
  * or `git commit` when completing conflict resolution.
  */
 export function isGitRebaseInProgress({ path }: GitBaseParams): boolean {
-  const gitDir = pathModule.join(path, ".git");
+  const gitDir = resolveContainingGitDirSync(path);
 
   // Check for rebase in progress via REBASE_HEAD
   const rebaseHeadPath = pathModule.join(gitDir, "REBASE_HEAD");

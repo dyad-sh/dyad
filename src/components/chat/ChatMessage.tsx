@@ -11,6 +11,7 @@ import {
   XCircle,
   Clock,
   GitCommit,
+  GitFork,
   Copy,
   Check,
   Info,
@@ -32,17 +33,6 @@ import {
   TooltipTrigger,
   TooltipContent,
 } from "@/components/ui/tooltip";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { buttonVariants } from "@/components/ui/button";
 import { unescapeXmlAttr } from "../../../shared/xmlEscape";
 import {
   isCancelledResponseContent,
@@ -56,6 +46,10 @@ import {
 } from "./messageApprovalStatus";
 import { ChatMessageAnnotationLayer } from "./ChatMessageAnnotationLayer";
 import { isChatMessageAnnotatable } from "./chatAnnotationEligibility";
+import { findVersionIndexForMessage } from "./version_lookup";
+import { isWorkspaceRepairPrompt } from "@/shared/workspace_repair_turn";
+import type { IsolatedRestoreTargetKey } from "@/version_preview/state";
+import { RestoreToMessageDialog } from "./RestoreToMessageDialog";
 
 /** Extract <dyad-attachment> tags from message content and return parsed attachment data. */
 function extractAttachments(content: string): {
@@ -123,7 +117,15 @@ const ChatMessage = ({
     send: sendPreviewEvent,
   } = useVersionPreview(appId);
   const canRestoreToMessage = previewProjection.capabilities.canRestore;
+  const isRepairTurn = isWorkspaceRepairPrompt(message);
   const isRestoringToMessage = previewState.type === "restoring";
+  // While Version History shows an earlier version, a restore lands on the
+  // branch it returns to.
+  const restoreTargetBranch =
+    previewState.type === "previewing" &&
+    previewState.session.checkedOutVersionId !== null
+      ? previewState.session.originBranch
+      : null;
   const assistantTextContent =
     message.role === "assistant"
       ? stripCancelledResponseNotice(message.content)
@@ -160,31 +162,23 @@ const ChatMessage = ({
       message.role === "assistant" ? assistantTextContent : message.content,
     );
   };
-  // Find the version that was active when this message was sent
-  const messageVersion = useMemo(() => {
-    if (
-      message.role === "assistant" &&
-      message.commitHash &&
-      liveVersions.length
-    ) {
-      return (
-        liveVersions.find(
-          (version) =>
-            message.commitHash &&
-            version.oid.slice(0, 7) === message.commitHash.slice(0, 7),
-        ) || null
-      );
-    }
-    return null;
-  }, [message.commitHash, message.role, liveVersions]);
-
-  // Calculate version number (sequential: oldest = 1, newest = liveVersions.length)
-  const versionNumber = useMemo(() => {
-    if (messageVersion && liveVersions.length) {
-      return liveVersions.length - liveVersions.indexOf(messageVersion);
-    }
-    return null;
-  }, [messageVersion, liveVersions]);
+  // The version on the app's branch that holds this message's turn, found
+  // the same way Undo, Retry, and Restore find it.
+  const messageVersionIndex = useMemo(
+    () =>
+      message.role === "assistant"
+        ? findVersionIndexForMessage(liveVersions, {
+            id: message.id,
+            commitHash: message.commitHash,
+          })
+        : -1,
+    [message.commitHash, message.id, message.role, liveVersions],
+  );
+  const messageVersion =
+    messageVersionIndex >= 0 ? liveVersions[messageVersionIndex] : null;
+  // Sequential: oldest = 1, newest = liveVersions.length
+  const versionNumber =
+    messageVersionIndex >= 0 ? liveVersions.length - messageVersionIndex : null;
 
   // handle copy request id
   const [copiedRequestId, setCopiedRequestId] = useState(false);
@@ -232,10 +226,11 @@ const ChatMessage = ({
     (hasUserText || attachments.length > 0) &&
     !isCancelled;
 
-  const handleRestoreToMessage = (restoreCodebase: boolean) => {
-    if (appId == null || selectedChatId == null) {
-      return;
-    }
+  const sendRestoreToMessage = (
+    restoreCodebase: boolean,
+    expectedIsolatedTarget?: IsolatedRestoreTargetKey,
+  ) => {
+    if (appId == null || selectedChatId == null) return;
     setShowRestoreConfirm(false);
     sendPreviewEvent({
       type: "RESTORE_TO_MESSAGE",
@@ -243,6 +238,7 @@ const ChatMessage = ({
       chatId: selectedChatId,
       messageId: message.id,
       restoreCodebase,
+      ...(expectedIsolatedTarget ? { expectedIsolatedTarget } : {}),
     });
   };
 
@@ -259,63 +255,39 @@ const ChatMessage = ({
               data-testid="restore-to-message-button"
               onClick={() => setShowRestoreConfirm(true)}
               disabled={!canRestoreToMessage}
-              aria-label="Restore to this point"
+              aria-label={isRepairTurn ? "Fork chat" : "Restore to this point"}
               className="absolute -top-2 -right-2 z-10 flex h-6 w-6 items-center justify-center rounded-full border bg-(--background) text-gray-500 shadow-sm transition-colors duration-200 hover:text-gray-700 disabled:cursor-not-allowed dark:text-gray-400 dark:hover:text-gray-200"
             />
           }
         >
           {isRestoringToMessage ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : isRepairTurn ? (
+            <GitFork className="h-3.5 w-3.5" />
           ) : (
             <Undo2 className="h-3.5 w-3.5" />
           )}
         </TooltipTrigger>
         <TooltipContent>
-          Fork or restore to before this message in a new chat
+          {isRepairTurn
+            ? "Fork the chat before this repair"
+            : "Fork or restore to before this message in a new chat"}
         </TooltipContent>
       </Tooltip>
-      <AlertDialog
-        open={showRestoreConfirm}
-        onOpenChange={setShowRestoreConfirm}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Restore to this point?</AlertDialogTitle>
-            <AlertDialogDescription>
-              A new chat will be created with the messages up to this point.
-              Your current chat is preserved and won't be changed. Choose
-              "Restore code & fork chat" to also roll the codebase back to how
-              it was before this message, or "Fork chat only" to leave your
-              files untouched.
-            </AlertDialogDescription>
-            {isStreaming && (
-              <p className="mt-2 text-sm font-medium text-amber-600 dark:text-amber-500">
-                A generation is in progress. "Restore code & fork chat" will
-                stop it first; "Fork chat only" leaves it running.
-              </p>
-            )}
-          </AlertDialogHeader>
-          <AlertDialogFooter className="flex-col sm:flex-col sm:justify-normal">
-            <AlertDialogAction
-              data-testid="confirm-restore-to-message-button"
-              className="w-full"
-              disabled={!canRestoreToMessage}
-              onClick={() => handleRestoreToMessage(true)}
-            >
-              Restore code & fork chat
-            </AlertDialogAction>
-            <AlertDialogAction
-              data-testid="fork-chat-button"
-              className={`${buttonVariants({ variant: "outline" })} w-full text-foreground`}
-              disabled={!canRestoreToMessage}
-              onClick={() => handleRestoreToMessage(false)}
-            >
-              Fork chat only
-            </AlertDialogAction>
-            <AlertDialogCancel className="w-full">Cancel</AlertDialogCancel>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {showRestoreConfirm && (
+        <RestoreToMessageDialog
+          open={showRestoreConfirm}
+          onOpenChange={setShowRestoreConfirm}
+          appId={appId}
+          chatId={selectedChatId}
+          messageId={message.id}
+          isRepairTurn={isRepairTurn}
+          canRestore={canRestoreToMessage}
+          isStreaming={isStreaming}
+          restoreTargetBranch={restoreTargetBranch}
+          onRestore={sendRestoreToMessage}
+        />
+      )}
     </>
   ) : null;
 

@@ -89,6 +89,8 @@ Before writing code to address PR review comments, run `git fetch <remote> <bran
 - Read the remote commit's diff before touching anything. If it addresses the same comments, `git reset --hard <remote>/<branch>` and replay only your genuinely new commits on top — do **not** force-push your duplicate over a version that has already been posted and had its threads resolved.
 - Verify the resolution status of the threads (`isResolved` in the `reviewThreads` GraphQL query) before assuming there is work left to do.
 
+Sessions can also share one worktree _directory_ (`lsof -a -p <pid> -d cwd -Fn` on each `claude` process shows its cwd), so `git status` can show edits you never made mid-session, e.g. an unpinned formatter's rewrite of `e2e-tests/fixtures/**`. Leave them in place, commit your own files by explicit path, and push with `git push` rather than `pr_push.sh`, which stages every modified file.
+
 Before running `pr_push.sh` from a worktree for an existing fork PR, make the local branch track the PR's actual head remote and ref. A differently named, untracked local branch stops matching the PR once it gains a new commit, so the helper can push that local name and open a duplicate PR instead of updating the intended one.
 
 ## Final automated-review audit
@@ -116,7 +118,9 @@ unless you ask for `pageInfo`/`totalCount`, so a single-page query reads as a
 clean PR.
 
 Name the cursor variable `$endCursor` and include `pageInfo { hasNextPage
-endCursor }`, then let `gh` walk it. Note `--paginate` emits one JSON document
+endCursor }`, then let `gh` walk it. Any other name (e.g. `$after`) is never
+filled in, so `--paginate` re-fetches page 1 forever and the command just hangs
+until the tool timeout. Note `--paginate` emits one JSON document
 per page, so apply `--jq` per page rather than expecting one combined array.
 `gh api --slurp` would combine them, but this environment's `gh` is 2.45, which
 predates that flag and fails with `unknown flag: --slurp`:
@@ -246,6 +250,19 @@ Add `#skip-bugbot` to the PR description for trivial PRs that won't affect end-u
   (`would clobber existing tag`). Verify the base ref was updated, then rebase
   onto it; do not treat an unrelated remote's failure as a stale upstream
   fetch.
+- A SessionStart `npm install` ran against the pre-rebase lockfile, so after
+  rebasing onto dependency bumps rerun `npm install` before tests. Stale
+  packages show up as failures in files the branch never touched, such as
+  `Failed to resolve import "@vercel/sdk/models/..."` or
+  `MCPClientError: Server's protocol version is not supported`. The install
+  also strips `"libc": ["glibc"]` from `package-lock.json`; that hunk is an
+  npm artifact, so revert only it instead of committing it, before and after
+  the rebase. Inspect `git diff -- package-lock.json` first: when the hunk is
+  the file's only change, `git checkout -- package-lock.json` reverts it, but
+  that also discards any real dependency change left uncommitted there.
+  Otherwise put the removed `"libc"` lines back by hand (Edit tool) at the
+  places the diff shows. `git checkout -p` would select just that hunk, but
+  it is interactive, and agent shells cannot answer its prompts.
 
 When running GitHub Actions with `pull_request_target` on cross-repo PRs (from forks):
 
@@ -349,15 +366,9 @@ stack's genuinely new commits.
 
 ### Handling unstaged changes during rebase
 
-If `git rebase` fails with "You have unstaged changes" (common with spurious `package-lock.json` changes):
+If `git rebase` fails with "You have unstaged changes" (common with spurious `package-lock.json` changes), look at the diff before setting it aside. The stash stack is shared across worktrees, so never use bare `git stash` / `git stash pop`. Keep real work in a temporary WIP commit, or in a tagged stash that you `git stash apply <sha>` by SHA afterward.
 
-```bash
-git stash push -m "Stashing changes before rebase"
-git rebase upstream/main
-git stash pop
-```
-
-The stashed changes will be automatically merged back after the rebase completes.
+A worktree can also carry leftover unpinned-oxfmt collateral from an earlier session. Recognize it by diffs only under `.oxfmtrc.json` `ignorePatterns` paths: de-indented code blocks in `e2e-tests/fixtures/*.md`, reflowed `src/prompts/guides/*.ts`, or a `saas-api-events-large.json` grown by about 33k lines. The `"libc"` lockfile hunk often comes with it. None of this should be committed, so do not stash it and reapply it. Save it with `git diff --binary > <scratchpad>/pre-rebase.patch`, then `git restore -- .`.
 
 ### Conflict resolution tips
 
@@ -383,7 +394,7 @@ The stashed changes will be automatically merged back after the rebase completes
 - **Inverse of refactoring conflicts (incoming commit adds a feature in the old structure)**: When your branch extracted a helper (e.g., moved Nitro setup into `src/ipc/utils/nitro_setup.ts`) and an upstream commit later added a new step to the inline code (e.g., `addNitroToViteConfig` patching `vite.config.ts` from `enable_nitro.ts`), don't just take "ours" for the conflict. Port upstream's new step into your helper so the new feature still runs — otherwise the rebase silently drops upstream's feature for every caller of the helper.
 - **Auto-merged region can silently drop a definition needed by a conflict region**: A conflict may surface only at a symbol's _use_ site while its _definition_ site auto-merges to the side that lacks it. Example: upstream added `const PRO_AGENT_ONLY_TOOLS = new Set()` plus its use in `shouldIncludeTool`; only the use site conflicted, and the declaration block auto-merged to the branch's version (no definition), causing `TS2304: Cannot find name 'PRO_AGENT_ONLY_TOOLS'`. **Always run `npm run ts` after every conflict resolution** — grep-checking the conflict markers alone won't catch a dropped definition in a cleanly auto-merged hunk; restore it from `git show upstream/main:<file>`.
 - **Native-git migration conflicts (`git_utils.ts`)**: `git_utils.ts` no longer has the `settings.enableNativeGit` dual-path — upstream is native-git-only (no `readSettings`/`enableNativeGit`, no `isomorphic-git` import or `git.statusMatrix`/`git.readBlob` calls). When an older branch conflicts here, take the native path and drop the whole `if (settings.enableNativeGit) {...} else {...isomorphic...}` gate (de-indent the native body). Preserve any semantic refinements your branch made to the native path (e.g. a boolean return via `hasStagedChanges`, rename-aware porcelain parsing). Then fix `git_utils.test.ts`: remove `vi.mocked(readSettings)` calls and tests that exercise isomorphic behavior, or they fail with `ReferenceError: readSettings is not defined`.
-- **Upstream independently added the same capability under a different name**: When both sides implemented the same feature and only differ in naming (e.g. upstream added `GitCommitParams.paths` while the branch added `filepaths` for the same `git commit -- <pathspec>` behavior), adopt upstream's name — it is now the established API for other callers. The conflict markers only appear at the declaration and one use site, so `grep` the branch's old name repo-wide afterwards and rename the call sites in files that merged cleanly. Keep any semantic refinement your side had (e.g. `.map(normalizePath)`) while taking upstream's name.
+- **Upstream independently added the same capability under a different name**: When both sides implemented the same feature and only differ in naming (e.g. upstream added `GitCommitParams.paths` while the branch added `filepaths` for the same `git commit -- <pathspec>` behavior), adopt upstream's name — it is now the established API for other callers. The conflict markers only appear at the declaration and one use site, so `grep` the branch's old name repo-wide afterwards and rename the call sites in files that merged cleanly. Keep any semantic refinement your side had (e.g. `.map(normalizePath)`) while taking upstream's name. The same grep matters when upstream _widens_ a check behind a new helper and keeps the old one exported (e.g. `isSupabaseFunctionSyncSkipped` = `isSupabaseFunctionSyncDeferred` plus a new unsupported-project error). Files the branch added still type-check on the old helper, but they miss the new case. Conflict hunks show the new helper; for every one, grep the branch's own files for the old helper it replaced.
 - **`lock_utils` → `appOperationCoordinator` migration (upstream #4223)**: app-level locking moved out of `src/ipc/utils/lock_utils.ts`. It no longer exports `isLockHeld`, and `withLock` now takes a **string** key (for file writes via `getFileWriteKey`), not an app id. A branch that locked per-app merges cleanly and fails only at typecheck with `TS2305: Module '"../utils/lock_utils"' has no exported member 'isLockHeld'` plus `TS2345: Argument of type 'number' is not assignable to parameter of type 'string'`. Port to `appOperationCoordinator.run({appId, operation, resources}, fn)` and `appOperationCoordinator.isBusy(appId, resources)`, declaring the resources the operation owns (see `APP_OPERATION_RESOURCES`); `tests_handlers.ts` is the reference for an operation that holds resources across a prepare → run → teardown lifecycle. In tests, keep using the **real** coordinator — a stub that just invokes the callback cannot tell serialized from concurrent, which is the property such tests exist to protect.
 - **A later branch commit fully reverts an earlier one's file changes**: If an early commit conflicts in a file, check `git diff <old-merge-base> <old-branch-tip> -- <file>` first. When it is empty, the branch's net effect is zero: resolve the early commit as a union, and expect the reverting commit to conflict too — resolve that one with `git checkout upstream/main -- <file>` instead of hand-merging the removal.
 - **Auto-merged test files need a real test run, not just `npm run ts`**: A rebased `*.test.ts` can typecheck yet fail at runtime — stale mocks of a now-removed module, or a test auto-merged into the _wrong_ `describe` block (so it references a `let repoDir`/`afterEach` that only exists in a sibling block) throwing `ReferenceError`. After resolving conflicts, run the affected test files (`npx vitest run <file>`), not only the typechecker.

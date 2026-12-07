@@ -3916,6 +3916,8 @@ describe("handleLocalAgentStream", () => {
             createdAtStrategy: "now",
             abortSignal: expect.any(AbortSignal),
             settingsOverride: expect.any(Object),
+            // Without an isolated workspace, the backup stays in the app.
+            durableAppPath: "/mock/apps/test-app-path",
           },
         );
         expect(secondStepPreparedMessages).toBeDefined();
@@ -3981,6 +3983,116 @@ describe("handleLocalAgentStream", () => {
         ).toEqual(reloaded.map((message) => message.id));
       },
     );
+
+    it("keeps the workspace reminder on the history rebuilt after mid-turn compaction", async () => {
+      const { event } = createFakeEvent();
+      mockSettings = buildTestSettings({ enableDyadPro: true });
+      mockChatData = buildTestChat({
+        messages: [
+          {
+            id: 3,
+            role: "user",
+            content: "current task",
+            createdAt: new Date("2025-01-01T00:00:00Z"),
+          },
+          {
+            id: 10,
+            role: "assistant",
+            content: "",
+            createdAt: new Date("2025-01-01T00:00:01Z"),
+          }, // placeholder
+        ],
+      });
+      mockIsChatPendingCompaction
+        .mockResolvedValueOnce(false) // pre-turn check
+        .mockResolvedValueOnce(true) // mid-turn check
+        .mockResolvedValue(false);
+      mockCheckAndMarkForCompaction.mockResolvedValue(true);
+      // Compaction persists a summary, so the history is rebuilt from rows
+      // that differ from the ones the turn started with.
+      mockPerformCompaction.mockImplementation(async () => {
+        mockChatData = {
+          ...mockChatData!,
+          messages: [
+            ...mockChatData!.messages,
+            {
+              id: 20,
+              role: "assistant",
+              content: buildCompactionBlock("mid-turn summary"),
+              isCompactionSummary: true,
+              createdAt: new Date("2025-01-01T00:00:02Z"),
+            },
+          ],
+        } as any;
+        return {
+          success: true,
+          summary: "mid-turn summary",
+          backupPath: ".dyad/chats/1/compaction-test.md",
+        };
+      });
+
+      let secondStepPreparedMessages: any[] | undefined;
+      mockStreamTextImpl = (options) => ({
+        fullStream: (async function* () {
+          const firstStepMessages = [{ role: "user", content: "current task" }];
+          await options.prepareStep?.({
+            messages: firstStepMessages,
+            stepNumber: 0,
+            steps: [],
+            model: {},
+            experimental_context: undefined,
+          });
+          await options.onStepFinish?.({
+            usage: { totalTokens: 200_000 },
+            toolCalls: [{}],
+          });
+          const prepared = await options.prepareStep?.({
+            messages: firstStepMessages,
+            stepNumber: 1,
+            steps: [],
+            model: {},
+            experimental_context: undefined,
+          });
+          secondStepPreparedMessages = prepared?.messages;
+          yield { type: "text-delta", text: "done" };
+        })(),
+        response: Promise.resolve({ messages: [] }),
+        steps: Promise.resolve([]),
+      });
+
+      await handleLocalAgentStream(
+        event,
+        { chatId: 1, prompt: "test" },
+        new AbortController(),
+        {
+          placeholderMessageId: 10,
+          systemPrompt: "You are helpful",
+          dyadRequestId,
+          workspace: {
+            appId: 1,
+            chatId: 1,
+            kind: "original",
+            workspaceId: null,
+            appPath: "/mock/apps/test-app-path",
+            branch: null,
+            targetBranch: null,
+            writable: true,
+            runtimeAppId: 1,
+            coordinationKey: undefined,
+            promptNotes: ["WORKSPACE-NOTE: this chat works in a worktree."],
+            outcome: { completed: false, stepLimitReached: false },
+            settle: async () => {},
+          },
+        },
+      );
+
+      expect(mockPerformCompaction).toHaveBeenCalledTimes(1);
+      const rebuilt = JSON.stringify(secondStepPreparedMessages ?? []);
+      expect(rebuilt).toContain("mid-turn summary");
+      expect(rebuilt).toContain(
+        "WORKSPACE-NOTE: this chat works in a worktree.",
+      );
+    });
 
     it("compacts before the next step when a tool error projects usage over the threshold", async () => {
       const { event } = createFakeEvent();

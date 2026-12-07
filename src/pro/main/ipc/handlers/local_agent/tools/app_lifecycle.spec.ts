@@ -85,6 +85,26 @@ describe("app lifecycle tools", () => {
     );
   });
 
+  it("restarts and reinstalls an isolated chat's workspace runtime, not the app's", async () => {
+    const workspaceRuntimeId = 1_000_000_003;
+    const workspaceCtx = {
+      ...ctx,
+      runtimeAppId: workspaceRuntimeId,
+    } as AgentContext;
+
+    await restartAppTool.execute({}, workspaceCtx);
+    await reinstallAndRestartAppTool.execute({}, workspaceCtx);
+
+    expect(
+      vi
+        .mocked(appRunActorService.executeExternalLifecycle)
+        .mock.calls.map(([request]) => [request.appId, request.operation]),
+    ).toEqual([
+      [workspaceRuntimeId, "restart"],
+      [workspaceRuntimeId, "rebuild"],
+    ]);
+  });
+
   it("does not render a duplicate completed preview", () => {
     expect(restartAppTool.buildXml?.({}, false)).toContain("Restarting app");
     expect(restartAppTool.buildXml?.({}, true)).toBeUndefined();

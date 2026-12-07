@@ -77,6 +77,13 @@ fake-fixture routing or turn count and make timing-based tests hang. Cover
 per-invocation tracking with a focused unit test, and use separate chats for
 integration coverage of app-wide cancellation.
 
+To make a handler's DB mutation fail in a chat-flow test, do not spy on the
+Drizzle client: `vi.spyOn(harness.db, "delete")` throws `delete does not exist`.
+Spy on a module-namespace function the mutation calls instead (`import * as
+chatJournalCleanup ...; vi.spyOn(chatJournalCleanup, "deleteChatJournals")
+.mockRejectedValueOnce(...)`), which this repo's Vitest setup patches for
+importers too.
+
 When a renderer+IPC hybrid or chat-flow harness test passes `engine: true`,
 production code must read Dyad Engine/Gateway URLs at call time. If a test still
 logs `POST https://engine.dyad.sh/v1/... 401 (Unauthorized)`, search for
@@ -133,8 +140,10 @@ A Vitest test that hits its timeout keeps running, so its late side effects
 (telemetry mock calls, logs) land in the next test, whose failure is a cascade,
 not a second bug. Match the log's project/app IDs to tell which test emitted them.
 When every test in a suite spawns many git processes (e.g.
-`neon_revert.integration.test.tsx`), set `describe(name, { timeout }, fn)`:
-the 5s default is too tight on loaded Windows runners.
+`neon_revert.integration.test.tsx`, or the plain unit test
+`workspace_validation.test.ts`), set `describe(name, { timeout }, fn)`:
+the 5s default is too tight on loaded Windows runners, where Git work runs
+4-10x slower (a submodule test took 0.55s on macOS and 5.3s on Windows).
 
 If the unsandboxed rerun reaches the harness but fails loading
 `better-sqlite3` with a `NODE_MODULE_VERSION` mismatch, follow the

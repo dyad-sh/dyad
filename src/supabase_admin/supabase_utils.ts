@@ -28,6 +28,7 @@ import {
   supportsSupabaseFunctionDeploys,
 } from "./supabase_function_sync_skip";
 import { isSupabaseSelfHostedProject } from "./supabase_self_hosted_store";
+import { listChatWorktreeFunctionNames } from "./chat_worktree_functions";
 export type { SupabaseFunctionImpact } from "../../shared/supabase_dependency_analysis_types";
 
 const logger = log.scope("supabase_utils");
@@ -218,18 +219,33 @@ interface AppScopedDeployArgs {
   supabaseProjectId: string;
   onSnapshotCaptured?: () => void | Promise<void>;
   signal?: AbortSignal;
+  skipPruneEdgeFunctions: boolean;
+  /**
+   * With `appId`: the coordination key of the isolated worktree `appPath`
+   * is. Deploys `appPath` instead of the app's folder, and never prunes
+   * functions that worktree lacks: the app's folder and other chats'
+   * worktrees may have deployed them.
+   */
+  workspaceKey?: number;
 }
 
 /**
  * With an `appId`, admits the deploy under the app's function-deployment
- * ownership, resolves the current app path, and releases the repository and
- * provider preparation claims once the batch snapshot is captured.
+ * ownership, resolves the current app path (or uses the worktree's, with
+ * `workspaceKey`), and releases the repository and provider preparation
+ * claims once the batch snapshot is captured. A worktree deploy never
+ * prunes, whichever entry point it came through.
  */
 function withAppDeploymentOwnership<Args extends AppScopedDeployArgs, Result>(
-  { appId, ...args }: Args,
+  { appId, workspaceKey, ...rest }: Args,
   sync: Omit<DeferredSupabaseFunctionSync, "supabaseProjectId">,
-  deploy: (args: Omit<Args, "appId">) => Promise<Result>,
+  deploy: (args: Omit<Args, "appId" | "workspaceKey">) => Promise<Result>,
 ): Promise<Result> {
+  const args = {
+    ...rest,
+    skipPruneEdgeFunctions:
+      rest.skipPruneEdgeFunctions || workspaceKey !== undefined,
+  };
   if (appId === undefined) return deploy(args);
   return withSupabaseFunctionDeployment(
     {
@@ -237,6 +253,10 @@ function withAppDeploymentOwnership<Args extends AppScopedDeployArgs, Result>(
       supabaseProjectId: args.supabaseProjectId,
       signal: args.signal,
       sync,
+      sourceWorkspace:
+        workspaceKey === undefined
+          ? undefined
+          : { coordinationKey: workspaceKey, appPath: args.appPath },
     },
     (operation, appPath) =>
       deploy({
@@ -252,7 +272,6 @@ function withAppDeploymentOwnership<Args extends AppScopedDeployArgs, Result>(
 
 interface DeployAffectedSupabaseFunctionsArgs extends AppScopedDeployArgs {
   supabaseOrganizationSlug: string | null;
-  skipPruneEdgeFunctions: boolean;
   sharedModulesChanged: boolean;
   changedSharedModulePaths: string[];
   pendingFunctionDeploys: string[];
@@ -295,7 +314,10 @@ async function deployAffectedUnscoped({
   onScopeResolved,
   onSnapshotCaptured,
   signal,
-}: Omit<DeployAffectedSupabaseFunctionsArgs, "appId">): Promise<string[]> {
+}: Omit<
+  DeployAffectedSupabaseFunctionsArgs,
+  "appId" | "workspaceKey"
+>): Promise<string[]> {
   const deployArgs = {
     appPath,
     supabaseProjectId,
@@ -359,7 +381,6 @@ async function deployAffectedUnscoped({
 
 interface DeploySupabaseFunctionsArgs extends AppScopedDeployArgs {
   supabaseOrganizationSlug: string | null;
-  skipPruneEdgeFunctions: boolean;
   functionNames?: string[];
   onProgress?: (progress: SupabaseDeployProgress) => void;
   onSummary?: (summary: SupabaseDeploySummary) => void;
@@ -399,7 +420,9 @@ async function deploySupabaseFunctionsUnscoped({
   onSnapshotCaptured,
   signal,
   onSummary,
-}: Omit<DeploySupabaseFunctionsArgs, "appId">): Promise<string[]> {
+}: Omit<DeploySupabaseFunctionsArgs, "appId" | "workspaceKey">): Promise<
+  string[]
+> {
   signal?.throwIfAborted();
   const functionsDir = path.join(appPath, "supabase", "functions");
   const prunedFunctionNames: string[] = [];
@@ -611,10 +634,25 @@ async function deploySupabaseFunctionsUnscoped({
           signal,
         });
 
+        // Read after listing: a worktree writes a function before deploying
+        // it, so every listed function a worktree has is found here.
+        const worktreeFunctionNames =
+          await listChatWorktreeFunctionNames(appPath);
         const localFunctionNames = new Set(allValidFunctions);
-        const danglingFunctions = deployedFunctions.filter(
-          (fn) => !localFunctionNames.has(fn.slug),
-        );
+        const keptForWorktrees: string[] = [];
+        const danglingFunctions = deployedFunctions.filter((fn) => {
+          if (localFunctionNames.has(fn.slug)) return false;
+          if (worktreeFunctionNames.has(fn.slug)) {
+            keptForWorktrees.push(fn.slug);
+            return false;
+          }
+          return true;
+        });
+        if (keptForWorktrees.length > 0) {
+          logger.info(
+            `Keeping edge functions that only chat worktrees have (not merged yet): ${keptForWorktrees.join(", ")}`,
+          );
+        }
 
         if (danglingFunctions.length > 0) {
           logger.info(

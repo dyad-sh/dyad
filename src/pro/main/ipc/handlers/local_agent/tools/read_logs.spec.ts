@@ -512,3 +512,72 @@ describe("read_logs", () => {
     ).toContain("Time: 5 minutes before 2026-11-18T05:00:00.000Z");
   });
 });
+
+describe("read_logs in an isolated workspace", () => {
+  const WORKSPACE_RUNTIME_ID = 1_000_000_003;
+
+  function workspaceCtx(): AgentContext {
+    return {
+      chatId: 1,
+      appId: APP_ID,
+      runtimeAppId: WORKSPACE_RUNTIME_ID,
+      onXmlComplete: vi.fn(),
+    } as unknown as AgentContext;
+  }
+
+  beforeEach(() => {
+    // Polled edge-function entries only: no on-demand fetch to merge in.
+    h.app = {
+      id: APP_ID,
+      supabaseProjectId: null,
+      supabaseOrganizationSlug: null,
+    };
+    addLogs([
+      localLog("workspace dev server", NOW - MINUTE, {
+        appId: WORKSPACE_RUNTIME_ID,
+        type: "server",
+      }),
+      localLog("main folder dev server", NOW - MINUTE, { type: "server" }),
+      localLog("shared edge function ran", NOW - MINUTE, {
+        type: "edge-function",
+      }),
+    ]);
+  });
+
+  afterEach(() => {
+    clearLogs(WORKSPACE_RUNTIME_ID);
+  });
+
+  it("includes the app's shared edge-function logs for an isolated chat", async () => {
+    const result = await readLogsTool.execute({}, workspaceCtx());
+
+    expect(result).toContain("workspace dev server");
+    // Edge functions run in the app's one Supabase project, so their logs
+    // are stored under the app id.
+    expect(result).toContain("shared edge function ran");
+    // The main folder's own preview is not this chat's.
+    expect(result).not.toContain("main folder dev server");
+  });
+
+  it("finds edge-function logs when filtering by that type", async () => {
+    const result = await readLogsTool.execute(
+      { type: "edge-function" },
+      workspaceCtx(),
+    );
+
+    expect(result).toContain("shared edge function ran");
+    expect(result).not.toContain("workspace dev server");
+  });
+
+  it("reads only the app's logs for a chat in the app's folder", async () => {
+    const result = await readLogsTool.execute({}, {
+      chatId: 1,
+      appId: APP_ID,
+      onXmlComplete: vi.fn(),
+    } as unknown as AgentContext);
+
+    expect(result).toContain("main folder dev server");
+    expect(result).toContain("shared edge function ran");
+    expect(result).not.toContain("workspace dev server");
+  });
+});

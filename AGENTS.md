@@ -41,9 +41,9 @@ Detailed rules and learnings are in the `rules/` directory. Read the relevant fi
 | [rules/windows-spawn.md](rules/windows-spawn.md)                           | Spawning child processes with arguments on Windows — `.cmd` shim resolution and what `cmd.exe` quoting can and cannot contain — or deleting a worktree or other tree that may contain junctions                                           |
 | [rules/i18n.md](rules/i18n.md)                                             | Adding translation keys to `src/i18n/locales/*/chat.json` or building i18n-aware chat tool cards                                                                                                                                          |
 | [rules/model-effort-and-catalog.md](rules/model-effort-and-catalog.md)     | Sending reasoning effort or output-token limits to models via the engine, editing the remote model catalog, or debugging 400s / truncation from a provider (Gemini thought signatures, OpenRouter context limits, Anthropic 4096 default) |
-
-| [rules/claude-code-backend.md](rules/claude-code-backend.md) | Claude Code backend, model picker, subscription usage, and tool presentation |
-| [rules/user-app-test-isolation.md](rules/user-app-test-isolation.md) | Changing Tests-panel database isolation: Supabase test users, Neon test data cleanup, per-test lifecycle timeouts, or the generated fixture shim |
+| [rules/claude-code-backend.md](rules/claude-code-backend.md)               | Claude Code backend, model picker, subscription usage, and tool presentation                                                                                                                                                              |
+| [rules/user-app-test-isolation.md](rules/user-app-test-isolation.md)       | Changing Tests-panel database isolation: Supabase test users, Neon test data cleanup, per-test lifecycle timeouts, or the generated fixture shim                                                                                          |
+| [rules/worktree-isolation.md](rules/worktree-isolation.md)                 | Touching isolated chat workspaces: turn workspace selection, Build-mode/proposal application, worktree Git helpers, app moves and branch renames, workspace runtimes/ports, integration queue, or Undo/Retry/Restore for isolated chats   |
 
 ## Project setup and lints
 
@@ -63,7 +63,7 @@ After installation, verify that `node_modules/.bin/oxfmt` exists before running 
 
 A worktree's `node_modules` can also be _sparsely_ populated — every package directory exists, so `npm install` exits 0 and repairs nothing, but files inside are missing (`Cannot find module '.../oxfmt/dist/cli.js'`, `oxlint/dist/cli.js`, or a dangling `.bin/tsgo` symlink). Deleting the broken package directories and rerunning `npm install` then aborts at the `better-sqlite3` native rebuild (`gyp ERR! not ok`) before any JS package is written. Use `npm install --ignore-scripts` to restore the JS toolchain; it skips the native rebuild, which `npm run fmt` / `lint` / `ts` do not need. If you subsequently need `npm run build`, run `npm rebuild dugite` first; otherwise Electron Forge packaging fails with `ENOENT: no such file or directory, lstat 'node_modules/dugite/git'`.
 
-After `npm install --ignore-scripts`, unit tests that import Electron or open a test database also need `npm rebuild electron better-sqlite3`; otherwise they fail with “Electron failed to install correctly” or “Could not locate the bindings file.”
+After `npm install --ignore-scripts`, unit tests that import Electron or open a test database also need `npm rebuild electron better-sqlite3`; otherwise they fail with “Electron failed to install correctly” or “Could not locate the bindings file.” In a checkout whose `better-sqlite3` was last built for Electron (the dev app), every test-database spec (`createInMemoryTestDb`, e.g. `search_chats.spec.ts`) fails with `compiled against ... NODE_MODULE_VERSION 143. This version of Node.js requires NODE_MODULE_VERSION 137`: an environment mismatch, not your change.
 
 Also run `npm install` in `testing/fake-llm-server/` before `npm run ts` in a fresh worktree. Otherwise the root type-check reports missing declarations for that package's local `express` and `cors` dependencies.
 
@@ -95,7 +95,7 @@ npm run lint:fix
 
 > **WARNING: Do NOT run `npx prettier --write` either.** Formatting is **oxfmt** via `npm run fmt` (check with `npm run fmt:check`). Prettier disagrees with oxfmt on operator/argument indentation, so it silently reformats untouched blocks in files you edited — `worker/dyad-recorder-client.js` picked up an unrelated 6-line hunk this way. `npm run fmt` reverts it, but only if you notice; check `git diff` for hunks you did not write.
 
-> **WARNING: Never run `npx oxlint --fix` or `npx oxfmt` before `node_modules` is installed.** Without the pinned local binary, `npx` downloads the _latest_ version, which can rewrite files repo-wide differently from the pinned version (observed: de-indented code blocks inside `e2e-tests/fixtures/*.md` and reflowed unrelated `src/` files). Use the lockfile-pinned `./node_modules/.bin/oxlint` / `./node_modules/.bin/oxfmt`, and check `git status` for collateral edits after any repo-wide `--fix` run.
+> **WARNING: Never run `npx oxlint --fix` or `npx oxfmt` before `node_modules` is installed.** Without the pinned local binary, `npx` downloads the _latest_ version, which can rewrite files repo-wide differently from the pinned version (observed: de-indented code blocks inside `e2e-tests/fixtures/*.md` and reflowed unrelated `src/` files). Use the lockfile-pinned `./node_modules/.bin/oxlint` / `./node_modules/.bin/oxfmt`, and check `git status` for collateral edits after any repo-wide `--fix` run. `e2e-tests/fixtures/**` and `src/prompts/guides/**` are in `.oxfmtrc.json` `ignorePatterns`, so any diff there after formatting means an unpinned oxfmt ran (it also mangles `{/* */}` into `{/_ _/}` in prompt guides). The pinned binary accepts explicit paths, but the agent shell is zsh: an unquoted `$FILES` list arrives as one argument, so `oxfmt $FILES` fails with `Expected at least one target file` (the same message as when every path is ignored); use `${=FILES}` or an array.
 
 **Type-checks**
 
@@ -153,6 +153,8 @@ Use unit testing for pure business logic and util functions.
 
 Target a Vitest file with `npm test -- path/to/file.test.ts`. Do not pass Jest-only flags such as `--runInBand`; Vitest will fail with `Unknown option '--runInBand'`.
 
+A `-t` filter containing an apostrophe (`npm test -- <file> -t "removes a chat's worktree"`) matches nothing and reports every test skipped, with no error. Filter on a substring without quote characters (`-t "worktree when the chat is deleted"`).
+
 Pass a per-test timeout as a numeric literal (`}, 15_000);`) or as `describe(name, { timeout }, fn)`. If the trailing `it(...)` argument is an identifier, oxfmt stops hugging the callback and re-indents the whole test body.
 
 The pinned Vitest version does not support `--repeat`; it fails with `Unknown option '--repeat'`. Stress-run a target by repeating the supported `npm test -- path/to/file.test.ts` command externally.
@@ -169,6 +171,8 @@ When mocking a widely imported module such as `@/lib/schemas`, prefer a partial 
 
 For a renderer component whose UI depends on the current route (`useRouterState`, `useNavigate`), prefer a real TanStack router over mocking `useRouterState`: `createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [path] }) })` with a root route that renders the component plus `<Outlet />`. `RouterProvider` renders asynchronously, so `await screen.findByTestId(<route marker>)` before asserting, and drive transitions with `await act(() => router.navigate({ to }))`. See `src/components/AppList.test.tsx`.
 
+A test-file `afterEach(() => vi.clearAllMocks())` clears calls but keeps `mockImplementation`/`mockResolvedValue`, so one test's implementation silently drives later tests in the file (seen as an unrelated `expected 'failed' to be 'passed'`). In such files, stub per call with `mockImplementationOnce`.
+
 When adding another suite or prerequisite to the root `test` script, keep Vitest as the final shell command. `npm test -- <path>` appends its arguments only to the final command, so placing another runner last silently turns a targeted Vitest run into the full suite.
 
 Package-local Vitest suites may use their own config and not match the root `npm test -- path` include globs. For example, run `npm --prefix packages/ts-pg-schema-diff test` and `npm --prefix packages/ts-pg-schema-diff run typecheck` for `packages/ts-pg-schema-diff`.
@@ -179,7 +183,7 @@ Use Vitest integration tests (`*.integration.test.ts` / `*.integration.test.tsx`
 
 Use Playwright E2E instead when the test needs the packaged Electron runtime, real browser/Electron behavior, native dialogs, screenshots, Monaco/Lexical browser interactions, full navigation flows, or confidence that only the real app shell provides. See [rules/hybrid-testing.md](rules/hybrid-testing.md) for integration-test guidance and [rules/e2e-testing.md](rules/e2e-testing.md) for Playwright guidance.
 
-If `npm test` fails in files unrelated to your change, verify the failure is pre-existing before debugging: `git worktree add /tmp/main-check main`, symlink the repo's `node_modules` into it, and run the failing test file there. If it also fails on clean main, note it in the PR summary and move on. (Known examples: `src/ipc/handlers/app_collection_handlers.test.ts` failed on main as of 2026-07-01; `src/ipc/services/git_overlay_workspace_diagnostics.test.ts` "logs an overlay removal failure…" failed on main as of 2026-11-04 because it still expects the pre-#4957 `Failed to unregister worktree` log text.)
+If `npm test` fails in files unrelated to your change, verify the failure is pre-existing before debugging: `git worktree add /tmp/main-check main`, symlink the repo's `node_modules` into it, and run the failing test file there. Don't `git stash` your changes to compare instead: a test run still going in the background then loads a mix of stashed and unstashed files and fails with bogus errors such as `<newExport> is not a function`. If it also fails on clean main, note it in the PR summary and move on. (Known examples: `src/ipc/handlers/app_collection_handlers.test.ts` failed on main as of 2026-07-01; `src/ipc/services/git_overlay_workspace_diagnostics.test.ts` "logs an overlay removal failure…" failed on main as of 2026-11-04 because it still expects the pre-#4957 `Failed to unregister worktree` log text.)
 
 ### E2E testing
 

@@ -2,8 +2,8 @@
 
 A local substitute for Neon (control plane + data plane + Neon Auth) built from
 the validated S-AUTH and S-SQL spikes. Smoke-verified end-to-end with the REAL
-`@neondatabase/api-client` and `@neondatabase/serverless` packages: **17/17
-assertions, idempotent across `/__sim/reset`** (`smoke-test.mjs`).
+`@neondatabase/api-client` and `@neondatabase/serverless` packages, **idempotent
+across `/__sim/reset`** (`smoke-test.mjs`).
 
 ## Start / stop
 
@@ -14,7 +14,8 @@ NODE_EXTRA_CA_CERTS=certs/ca.pem node smoke-test.mjs
 ```
 
 Requires the shared Homebrew Postgres on `localhost:5432` (never stopped or
-managed by neon-sim). Creates role `simuser` (LOGIN/CREATEDB) on first start.
+managed by neon-sim). Creates roles `simuser` (LOGIN/CREATEDB, the app role)
+and `simauth` (LOGIN, owns `neon_auth`) on first start.
 
 ## Port map
 
@@ -56,7 +57,9 @@ Branch model: branch = Postgres database `sim_<proj>_<branch>_<hex>`, owner
 (connections terminated first). Dyad's main→development→preview creation order
 means dev/preview inherit main's `neon_auth` schema, matching real Neon's
 inheritance (the 409 path in `neon_utils.ts` never fires because our POST
-…/auth is idempotent-success instead).
+…/auth is idempotent-success instead). A branch created with
+`init_source: "schema-only"` hands its copied `neon_auth` objects to `simuser`,
+as real Neon does, so Dyad can drop them before provisioning Auth there.
 
 ## Neon Auth stand-in
 
@@ -72,6 +75,16 @@ mock) but better-auth's table is `"user"` — we add a view
 model-written SQL. Dyad's prompts/guides do not hardcode either name (only a
 409 comment mentions the schema), so this is belt-and-braces.
 
+**Ownership:** on real Neon the `neon_auth` role owns the schema and its tables,
+and the app role has only `SELECT, INSERT, UPDATE, DELETE, REFERENCES` on them
+(probed against live Neon in December 2026). So model-written SQL can read and
+write auth rows and add foreign keys to `neon_auth."user"`, but `TRUNCATE`,
+triggers, `ALTER TABLE`, indexes and policies on those tables fail with 42501.
+neon-sim matches this: `simauth` owns the schema and runs better-auth's
+migrations, and `simuser` gets the same grants, including on tables created
+later (default privileges). Each mount re-applies this model, so snapshots
+taken while `simuser` owned `neon_auth` are converted when cloned.
+
 ## Ops endpoints
 
 - `POST /__sim/snapshot {projectId, branchId, label}` — `CREATE DATABASE <label> TEMPLATE <branchdb>` (milestone checkpoint capture; label must match `^sim_[a-z0-9_]+$`)
@@ -84,6 +97,8 @@ model-written SQL. Dyad's prompts/guides do not hardcode either name (only a
 
 1. Branches are full template copies, not copy-on-write; no compute/endpoint
    model (`endpoints` in createProjectBranch is accepted and ignored).
+   `init_source: "schema-only"` copies the data too; only its `neon_auth`
+   ownership is modelled.
 2. Multi-statement SQL with empty params is permissive (simple query protocol);
    real Neon's `/sql` behavior unverified offline — `STRICT_SINGLE_STATEMENT=1`
    flips it (see S-SQL README; verify once against free-tier Neon before phase 1).
@@ -94,3 +109,9 @@ model-written SQL. Dyad's prompts/guides do not hardcode either name (only a
 5. Connection URIs embed `sslmode=require` and a real password, but local
    Postgres trusts loopback; simuser's password is only meaningful through
    pg-tls-front/proxy paths.
+6. The role that owns `neon_auth` is `simauth`, shared by every branch
+   database, not a per-branch `neon_auth` role: a cluster-wide role by that
+   name would show up on branches where Neon has none and trip Dyad's
+   leftover-role handling. Before December 2026 `simuser` owned `neon_auth`, so
+   results from earlier runs did not catch model-written DDL on auth tables
+   that fails on real Neon.

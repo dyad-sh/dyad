@@ -187,6 +187,71 @@ check(
 );
 await inspect.end();
 
+// (c2) The app role's access to Neon Auth matches live Neon: simauth owns the
+// schema and tables; the app role reads, writes and references rows but can't
+// truncate, alter or add triggers. has_table_privilege with a list of
+// privileges means "any of", so each one is checked on its own.
+const appRw = ["SELECT", "INSERT", "UPDATE", "DELETE", "REFERENCES"]
+  .map((p) => `has_table_privilege(c.oid, '${p}')`)
+  .join(" AND ");
+const [grants] = await sql
+  .query(
+    `SELECT
+      (SELECT nspowner::regrole::text FROM pg_namespace
+        WHERE nspname = 'neon_auth') AS schema_owner,
+      has_schema_privilege('neon_auth', 'CREATE') AS can_create,
+      bool_and(c.relowner = 'simauth'::regrole) AS auth_owns_all,
+      bool_and(${appRw}) AS app_rw,
+      bool_or(has_table_privilege(c.oid, 'TRUNCATE')
+        OR has_table_privilege(c.oid, 'TRIGGER')) AS app_extra,
+      (SELECT format_type(atttypid, atttypmod) FROM pg_attribute
+        WHERE attrelid = 'neon_auth."user"'::regclass
+          AND attname = 'id') AS user_id_type
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'neon_auth' AND c.relkind IN ('r', 'v')`,
+    [],
+  )
+  .catch((e) => [{ error: String(e) }]);
+check(
+  "neon_auth-privileges-match-live-neon",
+  grants.schema_owner === "simauth" &&
+    grants.can_create === false &&
+    grants.auth_owns_all === true &&
+    grants.app_rw === true &&
+    grants.app_extra === false,
+  JSON.stringify(grants),
+);
+
+const sqlState = (statement) =>
+  sql.query(statement, []).then(
+    () => "ok",
+    (e) => e.code ?? String(e),
+  );
+await sql.query(
+  "CREATE FUNCTION smoke_noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+  [],
+);
+const attempts = {
+  addColumn: await sqlState(
+    `ALTER TABLE neon_auth."user" ADD COLUMN smoke text`,
+  ),
+  trigger: await sqlState(
+    `CREATE TRIGGER smoke AFTER INSERT ON neon_auth."user" FOR EACH ROW EXECUTE FUNCTION smoke_noop()`,
+  ),
+  truncate: await sqlState(`TRUNCATE neon_auth."session"`),
+  foreignKey: await sqlState(
+    `CREATE TABLE smoke_profiles (user_id ${grants.user_id_type ?? "text"} REFERENCES neon_auth."user"(id) ON DELETE CASCADE)`,
+  ),
+};
+check(
+  "neon_auth-ddl-refused-foreign-keys-allowed",
+  attempts.addColumn === "42501" &&
+    attempts.trigger === "42501" &&
+    attempts.truncate === "42501" &&
+    attempts.foreignKey === "ok",
+  JSON.stringify(attempts),
+);
+
 // (d) snapshot -> mutate -> clone -> clone lacks the mutation
 const snap = await fetch(`${CONTROL}/__sim/snapshot`, {
   method: "POST",

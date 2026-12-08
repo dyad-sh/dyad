@@ -778,6 +778,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     // Control requests run beside the ordered event chain: a permission
     // prompt can wait on a human while the CLI keeps streaming other events.
     const controlRequests = new Map<string, AbortController>();
+    let cliExited = false;
     /** Handlers still running; the turn settles only after they finish. */
     const handlerRuns = new Set<Promise<void>>();
     const writeLine = (value: unknown): boolean => {
@@ -788,6 +789,8 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     const answerControlRequest = (event: CliEvent) => {
       const requestId = String(event.request_id ?? "");
       const request = event.request as CliControlRequest | undefined;
+      // After the CLI exits, nobody is left to answer.
+      if (cliExited) return;
       if (!requestId || !request || typeof request.subtype !== "string") return;
       const controller = new AbortController();
       controlRequests.set(requestId, controller);
@@ -962,6 +965,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
       if (killTimer) clearTimeout(killTimer);
       if (interruptTimer) clearTimeout(interruptTimer);
       if (resultStopTimer) clearTimeout(resultStopTimer);
+      cliExited = true;
       for (const controller of controlRequests.values())
         controller.abort(new Error("Claude Code exited"));
       consume(buffer + decoder.end());

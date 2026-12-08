@@ -57,13 +57,28 @@ let started = false;
 setInterval(() => {}, 1_000);
 
 async function runTurn() {
-  write({
+  const init = {
     type: "system",
     subtype: "init",
     session_id: sessionId,
     tools: [...tools, "mcp__dyad__restart_app"],
     mcp_servers: [{ name: "dyad", status: "connected" }],
-  });
+  };
+  // --fake-exit-after-permission-request: the CLI asks for a permission in
+  // the same write as its first event, then exits without waiting.
+  if (args.includes("--fake-exit-after-permission-request")) {
+    const ask = {
+      type: "control_request",
+      request_id: randomUUID(),
+      request: { subtype: "can_use_tool", tool_name: "Bash", input: {} },
+    };
+    process.stdout.write(
+      `${JSON.stringify(init)}\n${JSON.stringify(ask)}\n`,
+      () => process.exit(0),
+    );
+    return;
+  }
+  write(init);
   // --fake-stubborn-child: a background process that ignores polite stop
   // signals, so only a forced kill of the process group ends it.
   const childScript = args.includes("--fake-stubborn-child")

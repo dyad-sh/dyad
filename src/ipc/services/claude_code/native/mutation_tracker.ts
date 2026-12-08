@@ -190,6 +190,10 @@ export function createNativeMutationTracker(
     // A function stays changed since the turn began after it is deployed, so
     // it is queued again by every later check: skip it while its files are
     // as deployed.
+    // A deleted function's deployment is gone, so recreating it with the
+    // same files must deploy it again.
+    for (const name of ctx.pendingFunctionDeletes ?? [])
+      deployedFingerprints.delete(name);
     const fingerprints = new Map<string, string | undefined>();
     for (const name of ctx.pendingFunctionDeploys)
       fingerprints.set(name, await deps.functionFingerprint(ctx.appPath, name));

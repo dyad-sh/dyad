@@ -229,6 +229,42 @@ describe("native Claude Code turns", () => {
     expect(handlerDone).toBe(true);
   });
 
+  it("ignores a permission request read after the CLI exited", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
+    directories.push(directory);
+    let asked = 0;
+    const turn = runClaudeTurn({
+      cwd: directory,
+      prompt: "start a watcher",
+      model: "sonnet",
+      sessionId: "session-late-request",
+      resume: false,
+      signal: new AbortController().signal,
+      mcpConfigPath: path.join(directory, "mcp.json"),
+      native,
+      command: {
+        executable: process.execPath,
+        args: [fakeCli, "--fake-exit-after-permission-request"],
+      },
+      // Still saving the first event when the CLI exits.
+      onEvent: async (event) => {
+        if (event.type === "system")
+          await new Promise((resolve) => setTimeout(resolve, 300));
+      },
+      // An approval card waits for the user until it is cancelled.
+      onControlRequest: () => {
+        asked++;
+        return new Promise(() => {});
+      },
+    }).catch(() => undefined);
+    const settled = await Promise.race([
+      turn.then(() => true),
+      new Promise((resolve) => setTimeout(() => resolve(false), 5_000)),
+    ]);
+    expect(settled).toBe(true);
+    expect(asked).toBe(0);
+  }, 15_000);
+
   it("returns an error response when a control handler fails", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
     directories.push(directory);

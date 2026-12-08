@@ -38,9 +38,10 @@ export const NATIVE_TOOL_ALLOWLIST = [
 
 /**
  * Built-in tools a native turn does not offer, with what each does or why it
- * conflicts with a Dyad turn. To allow one, check it in a real Dyad turn and
- * move it to NATIVE_TOOL_ALLOWLIST. The init check refuses a turn whose CLI
- * offers one of these anyway.
+ * conflicts with a Dyad turn. Nothing reads this at run time: the allowlist
+ * alone decides what a turn offers. It records which tools have been
+ * reviewed, so the real-CLI test can spot a new one. To allow a tool, check
+ * it in a real Dyad turn and move it to NATIVE_TOOL_ALLOWLIST.
  */
 export const NATIVE_TOOLS_KEPT_OFF: Readonly<Record<string, string>> = {
   EnterWorktree: "moves Claude out of the app folder Dyad tracks",
@@ -208,15 +209,21 @@ export function keepsDyadMcpTool(name: string): boolean {
 /** Built-ins every native turn needs. A shell tool must also be present. */
 const REQUIRED_NATIVE_TOOLS = ["Read", "Write", "Edit"];
 
+/** A protocol control the CLI may always offer; it is not a capability. */
+const ALWAYS_OFFERED = new Set(["EndConversation"]);
+
 /** Whether a built-in tool name has been reviewed (allowed or kept off). */
 export function isReviewedNativeTool(name: string): boolean {
-  return ALLOWED.has(name) || name in NATIVE_TOOLS_KEPT_OFF;
+  return (
+    ALLOWED.has(name) ||
+    ALWAYS_OFFERED.has(name) ||
+    name in NATIVE_TOOLS_KEPT_OFF
+  );
 }
 
 /**
  * Validate the CLI's reported inventory for a native turn. MCP tools (Dyad's
- * and the user's own) are fine; a built-in tool Dyad keeps off means the CLI
- * ignored `--tools`.
+ * and the user's own) are fine; any other tool must be on the allowlist.
  */
 export function validateNativeInventory(
   tools: unknown,
@@ -226,9 +233,14 @@ export function validateNativeInventory(
   if (!Array.isArray(tools) || tools.some((t) => typeof t !== "string"))
     return "Claude Code reported an invalid tool inventory";
   const names = tools as string[];
-  const unexpected = names.filter((name) => name in NATIVE_TOOLS_KEPT_OFF);
+  const unexpected = names.filter(
+    (name) =>
+      !name.startsWith("mcp__") &&
+      !ALLOWED.has(name) &&
+      !ALWAYS_OFFERED.has(name),
+  );
   if (unexpected.length)
-    return `Claude Code offered tools Dyad keeps off: ${unexpected.join(", ")}`;
+    return `Claude Code offered tools Dyad has not allowed: ${unexpected.join(", ")}`;
   const missing = REQUIRED_NATIVE_TOOLS.filter((name) => !names.includes(name));
   if (!names.some((name) => NATIVE_SHELL_TOOLS.has(name))) missing.push("Bash");
   if (missing.length)

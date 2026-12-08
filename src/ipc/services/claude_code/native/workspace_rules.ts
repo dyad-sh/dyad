@@ -82,7 +82,9 @@ export function isInside(
   );
   return (
     relative === "" ||
-    (!relative.startsWith("..") && !paths.isAbsolute(relative))
+    (relative !== ".." &&
+      !relative.startsWith(`..${paths.sep}`) &&
+      !paths.isAbsolute(relative))
   );
 }
 
@@ -285,6 +287,7 @@ async function pathRefusal(
       inside(workspace.appsRoot)
     )
       return "This file belongs to a different Dyad app. Only edit files in the current app.";
+    return `This file is outside the app. Only edit files in the app's folder, ${workspace.appPath}.`;
   }
 
   // Git metadata can hold credentials and hooks wherever it is: a chat
@@ -317,29 +320,38 @@ async function dotenvRefusal(
       : `Dyad keeps .env values out of the conversation, so it did not read this file directly. Its contents with values redacted:\n\n${redacted}`;
   }
   if (toolName !== "Grep") return undefined;
-  const matches = await dotenvGrepMatches(file, input);
-  if (!matches) return undefined;
-  return `Dyad keeps .env values out of the conversation, so it did not run this search: it matches lines in .env files. Those lines with values redacted:\n\n${matches.join("\n")}\n\nTo search the other files, repeat the search with glob "!**/.env*".`;
+  const found = await dotenvGrepMatches(file, input);
+  if (!found) return undefined;
+  if (found === "unchecked")
+    return 'Dyad keeps .env values out of the conversation and could not check every folder this search covers for .env files. Search a narrower path, or add glob "!**/.env*".';
+  return `Dyad keeps .env values out of the conversation, so it did not run this search: it matches .env files. Their contents with values redacted:\n\n${found.join("\n\n")}\n\nTo search the other files, repeat the search with glob "!**/.env*".`;
 }
 
 const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git", ".dyad"]);
 const MAX_SEARCHED_ENTRIES = 20_000;
 
+/** Pattern syntax ripgrep supports but JavaScript reads differently or not at
+ * all (POSIX classes, Unicode classes without the u flag, inline flags,
+ * \A and \z anchors). */
+const RIPGREP_ONLY_SYNTAX = /\[\[:|\\[pP]\{|\(\?[a-zA-Z-]|\\[Az]/;
+
 /**
- * The dotenv lines a Claude Code Grep would show (values redacted), or
- * `undefined` when it shows none. Claude Code's Grep searches hidden files,
- * so a search of the app folder reaches its .env files.
+ * The .env files a Claude Code Grep would show lines from, each with its
+ * values redacted; "unchecked" when Dyad could not look at every folder the
+ * search covers; or `undefined` when the search shows no .env line. Claude
+ * Code's Grep searches hidden files, so a search of the app folder reaches
+ * its .env files.
  */
 export async function dotenvGrepMatches(
   target: string,
   input: Record<string, unknown>,
-): Promise<string[] | undefined> {
+  maxEntries = MAX_SEARCHED_ENTRIES,
+): Promise<string[] | "unchecked" | undefined> {
   // A file type (--type) never selects dotenv files.
   if (typeof input.type === "string" && input.type) return undefined;
   const glob = typeof input.glob === "string" ? input.glob.trim() : "";
-  const root = (await stat(target).catch(() => undefined))?.isDirectory()
-    ? target
-    : path.dirname(target);
+  const info = await stat(target).catch(() => undefined);
+  const root = info?.isDirectory() ? target : path.dirname(target);
   const globMatches = (file: string, pattern: string) =>
     path.matchesGlob(path.relative(root, file), pattern) ||
     path.matchesGlob(path.basename(file), pattern);
@@ -350,45 +362,52 @@ export async function dotenvGrepMatches(
       : globMatches(file, glob));
 
   const files: string[] = [];
-  const info = await stat(target).catch(() => undefined);
   if (info?.isFile()) {
     if (isDotenvFilePath(target)) files.push(target);
   } else if (info?.isDirectory()) {
     let seen = 0;
-    const walk = async (dir: string) => {
+    const walk = async (dir: string): Promise<boolean> => {
       const entries = await readdir(dir, { withFileTypes: true }).catch(
         () => [],
       );
       for (const entry of entries) {
-        if (++seen > MAX_SEARCHED_ENTRIES) return;
+        if (++seen > maxEntries) return false;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
-          if (!SKIPPED_DIRECTORIES.has(entry.name)) await walk(full);
+          if (!SKIPPED_DIRECTORIES.has(entry.name) && !(await walk(full)))
+            return false;
         } else if (entry.isFile() && isDotenvFilePath(full)) {
           files.push(full);
         }
       }
+      return true;
     };
-    await walk(target);
+    if (!(await walk(target))) return "unchecked";
   }
 
   const pattern = typeof input.pattern === "string" ? input.pattern : "";
-  let matches: (line: string) => boolean;
-  try {
-    const regex = new RegExp(pattern, input["-i"] === true ? "i" : "");
-    matches = (line) => regex.test(line);
-  } catch {
-    // Not a JavaScript regex: assume it could match.
-    matches = () => true;
+  let matches: (line: string) => boolean = () => true;
+  if (!RIPGREP_ONLY_SYNTAX.test(pattern)) {
+    try {
+      const regex = new RegExp(pattern, input["-i"] === true ? "i" : "");
+      matches = (line) => regex.test(line);
+    } catch {
+      // Not a JavaScript regex: assume it could match.
+    }
   }
   const found: string[] = [];
   for (const file of files.filter(selected)) {
     const content = await readFile(file, "utf8").catch(() => "");
-    for (const line of content.split(/\r?\n/))
-      if (line.trim() && matches(line))
-        found.push(
-          `${path.relative(root, file) || path.basename(file)}: ${redactDotenvValues(line).trim()}`,
-        );
+    if (!content.split(/\r?\n/).some((line) => line.trim() && matches(line)))
+      continue;
+    // The whole file is redacted at once: a quoted value can span lines.
+    const redacted = redactDotenvValues(content).slice(
+      0,
+      MAX_REDACTED_DOTENV_CHARS,
+    );
+    found.push(
+      `${path.relative(root, file) || path.basename(file)}:\n${redacted.trimEnd()}`,
+    );
   }
-  return found.length ? found.slice(0, 50) : undefined;
+  return found.length ? found.slice(0, 20) : undefined;
 }

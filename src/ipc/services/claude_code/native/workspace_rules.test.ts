@@ -9,6 +9,7 @@ import {
   setAppBlueprintForChat,
 } from "@/ipc/handlers/app_blueprint_handlers";
 import {
+  dotenvGrepMatches,
   isInside,
   isPackageInstallCommand,
   isPlaywrightTestCommand,
@@ -227,6 +228,37 @@ describe("native workspace rules", () => {
       { pattern: "SUPABASE", path: "src" },
     ])
       expect(await refusal("Grep", input)).toBeUndefined();
+  });
+
+  it("checks Grep patterns that only ripgrep understands, and whole quoted values", async () => {
+    await writeFile(
+      path.join(workspace.appPath, ".env"),
+      'API_KEY=sk_plain_9\nSECRET="first\n#private-token-fragment\nlast"\n',
+    );
+    const posix = await refusal("Grep", { pattern: "[[:alpha:]]+_KEY" });
+    expect(posix).toMatch(/did not run this search/);
+    expect(posix).not.toContain("sk_plain_9");
+    const quoted = await refusal("Grep", { pattern: "private-token-fragment" });
+    expect(quoted).toMatch(/did not run this search/);
+    expect(quoted).not.toContain("private-token-fragment");
+  });
+
+  it("refuses a Grep when it cannot check every folder for .env files", async () => {
+    await mkdir(path.join(workspace.appPath, "a", "b"), { recursive: true });
+    await writeFile(path.join(workspace.appPath, "a", "b", "x.ts"), "");
+    expect(
+      await dotenvGrepMatches(workspace.appPath, { pattern: "x" }, 2),
+    ).toBe("unchecked");
+  });
+
+  it("refuses edits anywhere outside the app", async () => {
+    expect(
+      await refusal("Write", { file_path: path.join(root, "notes.txt") }),
+    ).toMatch(/outside the app/);
+    // A folder named like ".." inside the app is still inside it.
+    expect(
+      await refusal("Write", { file_path: "..cache/x.txt" }),
+    ).toBeUndefined();
   });
 
   it("redacts a referenced app's .env too", async () => {

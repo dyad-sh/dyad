@@ -72,6 +72,7 @@ describe("native tool policy", () => {
     for (const name of NATIVE_TOOL_ALLOWLIST)
       expect(NATIVE_TOOLS_KEPT_OFF).not.toHaveProperty(name);
     expect(isReviewedNativeTool("SomeFutureTool")).toBe(false);
+    expect(isReviewedNativeTool("EndConversation")).toBe(true);
   });
 });
 
@@ -79,7 +80,7 @@ describe("validateNativeInventory", () => {
   const servers = [{ name: "dyad", status: "connected" }];
   const dyad = ["mcp__dyad__restart_app"];
 
-  it("accepts tools Dyad does not know yet and the user's own MCP tools", () => {
+  it("accepts allowed tools and the user's own MCP tools", () => {
     expect(
       validateNativeInventory(
         [
@@ -89,7 +90,6 @@ describe("validateNativeInventory", () => {
           "Bash",
           "Task",
           "Skill",
-          "SomeFutureTool",
           "EndConversation",
           "mcp__dyad__restart_app",
           "mcp__github__create_pr",
@@ -98,6 +98,16 @@ describe("validateNativeInventory", () => {
         dyad,
       ),
     ).toBeUndefined();
+  });
+
+  it("refuses a built-in tool Dyad has not reviewed yet", () => {
+    expect(
+      validateNativeInventory(
+        ["Read", "Write", "Edit", "Bash", "SomeFutureTool", ...dyad],
+        servers,
+        dyad,
+      ),
+    ).toMatch(/has not allowed: SomeFutureTool/);
   });
 
   it("rejects built-in tools that are not on the allowlist, such as LSP", () => {

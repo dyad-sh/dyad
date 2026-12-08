@@ -73,5 +73,12 @@ describe("wantsClaudeSessionContinuity", () => {
         enableClaudeCodeNativeTools: false,
       }),
     ).toBe(false);
+    // Native tools are part of the subscription experiment.
+    expect(
+      wantsClaudeSessionContinuity({
+        ...on,
+        enableClaudeCodeSubscription: false,
+      }),
+    ).toBe(false);
   });
 });

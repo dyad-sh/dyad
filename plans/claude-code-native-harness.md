@@ -212,6 +212,8 @@ effects. That way a migration written by native Write is deployed before
 
 Where the shipped code differs from the plan above:
 
+- **Module names.** The table above is the original plan. The shipped modules are `control_handler.ts` (control requests and hooks, the plan's `cli_protocol.ts` and `permission_gateway.ts`), `workspace_rules.ts` and `consent_rules.ts` (the PreToolUse rules), `mutation_tracker.ts` (the plan's `mutation_reconciler.ts`), `session.ts` (the plan's `session_ledger.ts`; sessions are never rewound), `shell_locks.ts`, `attachments.ts` and `steer_registry.ts`.
+
 - **Questions and todos stay on Dyad's tools.** `AskUserQuestion` and `TodoWrite` are not in the native allowlist; Dyad's `planning_questionnaire` and `update_todos` are offered over MCP instead. That keeps questionnaire recovery and the todo panel unchanged, and CLI 2.1.325 does not ship `TodoWrite` by default anyway.
 - **Approvals have no "always".** An "always allow" for a Claude Code tool would be saved where Settings cannot show or revoke it, so auto-mode prompts offer allow once / decline only.
 - **The setting is always visible.** It sits under the Claude Code experiment in Settings and stays disabled until that experiment is on, so settings search can always find it. It appears in the model picker's Claude Code submenu while the subscription is enabled.

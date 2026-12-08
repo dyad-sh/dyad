@@ -3,6 +3,10 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  appendAttachmentManifestEntries,
+  getDyadMediaDir,
+} from "@/ipc/utils/media_path_utils";
 import { activeRecordings } from "@/ipc/services/recording_registry";
 import {
   getAppBlueprintForChat,
@@ -247,8 +251,75 @@ describe("native workspace rules", () => {
     await mkdir(path.join(workspace.appPath, "a", "b"), { recursive: true });
     await writeFile(path.join(workspace.appPath, "a", "b", "x.ts"), "");
     expect(
-      await dotenvGrepMatches(workspace.appPath, { pattern: "x" }, 2),
+      await dotenvGrepMatches(
+        workspace.appPath,
+        { pattern: "x" },
+        { maxEntries: 2 },
+      ),
     ).toBe("unchecked");
+  });
+
+  it("checks Grep searches of a folder that contains the app", async () => {
+    await writeFile(path.join(workspace.appPath, ".env"), "API_KEY=sk_up_1\n");
+    const parent = await refusal("Grep", {
+      pattern: "API_KEY",
+      path: "..",
+      output_mode: "content",
+    });
+    expect(parent).toMatch(/did not run this search/);
+    expect(parent).not.toContain("sk_up_1");
+    expect(
+      await refusal("Grep", { pattern: "API_KEY", path: "../other" }),
+    ).toBeUndefined();
+  });
+
+  it("assumes a multiline Grep can match a .env file", async () => {
+    await writeFile(
+      path.join(workspace.appPath, ".env"),
+      "API_KEY=sk_multi_1\nNAME=x\n",
+    );
+    const result = await refusal("Grep", {
+      pattern: "API_KEY=.*\\nNAME=",
+      multiline: true,
+    });
+    expect(result).toMatch(/did not run this search/);
+    expect(result).not.toContain("sk_multi_1");
+  });
+
+  it("redacts an uploaded .env file stored under a hash name", async () => {
+    const media = getDyadMediaDir(workspace.appPath);
+    await mkdir(media, { recursive: true });
+    await writeFile(path.join(media, "abc123"), "API_KEY=sk_upload_1\n");
+    await writeFile(path.join(media, "def456.txt"), "notes\n");
+    await appendAttachmentManifestEntries(workspace.appPath, [
+      {
+        logicalName: ".env",
+        originalName: ".env",
+        storedFileName: "abc123",
+        mimeType: "text/plain",
+        sizeBytes: 20,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        logicalName: "notes.txt",
+        originalName: "notes.txt",
+        storedFileName: "def456.txt",
+        mimeType: "text/plain",
+        sizeBytes: 6,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    const read = await refusal("Read", {
+      file_path: path.join(media, "abc123"),
+    });
+    expect(read).toMatch(/values redacted/);
+    expect(read).not.toContain("sk_upload_1");
+    const search = await refusal("Grep", { pattern: "API", path: media });
+    expect(search).toMatch(/did not run this search/);
+    expect(search).not.toContain("sk_upload_1");
+    expect(
+      await refusal("Read", { file_path: path.join(media, "def456.txt") }),
+    ).toBeUndefined();
   });
 
   it("refuses edits anywhere outside the app", async () => {

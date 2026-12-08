@@ -11,8 +11,16 @@ import { isDyadError } from "@/errors/dyad_error";
 import { assertNoActiveRecording } from "@/ipc/services/recording_registry";
 import { assertAppBlueprintApproved } from "@/pro/main/ipc/handlers/local_agent/tools/tool_invocation";
 import { assertDyadInternalAccessAllowed } from "@/pro/main/ipc/handlers/local_agent/tools/resolve_app_context";
-import { isDotenvFilePath, redactDotenvValues } from "@/utils/dotenv_redaction";
+import {
+  isDotenvAttachment,
+  isDotenvFilePath,
+  redactDotenvValues,
+} from "@/utils/dotenv_redaction";
 import { isGitMetadataPath } from "@/ipc/utils/path_utils";
+import {
+  getDyadMediaDir,
+  listStoredAttachments,
+} from "@/ipc/utils/media_path_utils";
 import {
   NATIVE_FILE_EDIT_TOOLS,
   NATIVE_FILE_READ_TOOLS,
@@ -302,9 +310,45 @@ async function pathRefusal(
       inside(workspace.originalAppPath) ||
       inside(workspace.chatWorkspacesRoot))
   ) {
-    return dotenvRefusal(toolName, file, input);
+    return dotenvRefusal(toolName, file, input, {
+      storedDotenv: await storedDotenvAttachments(workspace, file),
+    });
+  }
+  // A search of a parent folder still reaches those .env files.
+  if (toolName === "Grep") {
+    const reached = [
+      workspace.appPath,
+      workspace.repairRepositoryPath,
+      workspace.originalAppPath,
+      workspace.chatWorkspacesRoot,
+      ...workspace.referencedApps.values(),
+    ].filter(
+      (folder): folder is string =>
+        folder !== undefined && isInside(folder, file),
+    );
+    if (reached.length)
+      return dotenvRefusal(toolName, file, input, { walkRoots: reached });
   }
   return undefined;
+}
+
+/**
+ * Uploaded files are stored under a hash, so an uploaded .env file is known
+ * only from the attachment list. Returns those inside the target's folder.
+ */
+async function storedDotenvAttachments(
+  workspace: NativeWorkspaceContext,
+  file: string,
+): Promise<Set<string> | undefined> {
+  const found = new Set<string>();
+  for (const app of [workspace.appPath, workspace.originalAppPath]) {
+    if (!app || !isInside(file, getDyadMediaDir(app))) continue;
+    const attachments = await listStoredAttachments(app).catch(() => []);
+    for (const attachment of attachments)
+      if (isDotenvAttachment(attachment))
+        found.add(comparable(attachment.filePath));
+  }
+  return found.size ? found : undefined;
 }
 
 /** Keeps .env values out of Read and Grep results. */
@@ -312,15 +356,17 @@ async function dotenvRefusal(
   toolName: string,
   file: string,
   input: Record<string, unknown>,
+  options: DotenvSearchOptions = {},
 ): Promise<string | undefined> {
-  if (toolName === "Read" && isDotenvFilePath(file)) {
+  const isDotenv = dotenvCheck(options.storedDotenv);
+  if (toolName === "Read" && isDotenv(file)) {
     const redacted = await redactedDotenv(file);
     return redacted === undefined
       ? "Dyad keeps .env values out of the conversation. Ask the user for a value you need."
       : `Dyad keeps .env values out of the conversation, so it did not read this file directly. Its contents with values redacted:\n\n${redacted}`;
   }
   if (toolName !== "Grep") return undefined;
-  const found = await dotenvGrepMatches(file, input);
+  const found = await dotenvGrepMatches(file, input, options);
   if (!found) return undefined;
   if (found === "unchecked")
     return 'Dyad keeps .env values out of the conversation and could not check every folder this search covers for .env files. Search a narrower path, or add glob "!**/.env*".';
@@ -329,6 +375,19 @@ async function dotenvRefusal(
 
 const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git", ".dyad"]);
 const MAX_SEARCHED_ENTRIES = 20_000;
+
+interface DotenvSearchOptions {
+  maxEntries?: number;
+  /** Uploaded .env files, stored under a hash name. */
+  storedDotenv?: ReadonlySet<string>;
+  /** The folders to check when the search covers more than them. */
+  walkRoots?: readonly string[];
+}
+
+function dotenvCheck(stored: ReadonlySet<string> | undefined) {
+  return (file: string) =>
+    isDotenvFilePath(file) || (stored?.has(comparable(file)) ?? false);
+}
 
 /** Pattern syntax ripgrep supports but JavaScript reads differently or not at
  * all (POSIX classes, Unicode classes without the u flag, inline flags,
@@ -345,8 +404,13 @@ const RIPGREP_ONLY_SYNTAX = /\[\[:|\\[pP]\{|\(\?[a-zA-Z-]|\\[Az]/;
 export async function dotenvGrepMatches(
   target: string,
   input: Record<string, unknown>,
-  maxEntries = MAX_SEARCHED_ENTRIES,
+  {
+    maxEntries = MAX_SEARCHED_ENTRIES,
+    storedDotenv,
+    walkRoots,
+  }: DotenvSearchOptions = {},
 ): Promise<string[] | "unchecked" | undefined> {
+  const isDotenv = dotenvCheck(storedDotenv);
   // A file type (--type) never selects dotenv files.
   if (typeof input.type === "string" && input.type) return undefined;
   const glob = typeof input.glob === "string" ? input.glob.trim() : "";
@@ -363,7 +427,7 @@ export async function dotenvGrepMatches(
 
   const files: string[] = [];
   if (info?.isFile()) {
-    if (isDotenvFilePath(target)) files.push(target);
+    if (isDotenv(target)) files.push(target);
   } else if (info?.isDirectory()) {
     let seen = 0;
     const walk = async (dir: string): Promise<boolean> => {
@@ -376,18 +440,21 @@ export async function dotenvGrepMatches(
         if (entry.isDirectory()) {
           if (!SKIPPED_DIRECTORIES.has(entry.name) && !(await walk(full)))
             return false;
-        } else if (entry.isFile() && isDotenvFilePath(full)) {
+        } else if (entry.isFile() && isDotenv(full)) {
           files.push(full);
         }
       }
       return true;
     };
-    if (!(await walk(target))) return "unchecked";
+    for (const folder of walkRoots ?? [target])
+      if (!(await walk(folder))) return "unchecked";
   }
 
   const pattern = typeof input.pattern === "string" ? input.pattern : "";
   let matches: (line: string) => boolean = () => true;
-  if (!RIPGREP_ONLY_SYNTAX.test(pattern)) {
+  // A multiline search can match across lines, which a line-by-line check
+  // cannot see: assume it matches.
+  if (input.multiline !== true && !RIPGREP_ONLY_SYNTAX.test(pattern)) {
     try {
       const regex = new RegExp(pattern, input["-i"] === true ? "i" : "");
       matches = (line) => regex.test(line);

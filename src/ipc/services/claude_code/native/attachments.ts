@@ -4,6 +4,7 @@ import {
   listStoredAttachments,
   toAttachmentLogicalPath,
 } from "@/ipc/utils/media_path_utils";
+import { isDotenvAttachment } from "@/utils/dotenv_redaction";
 import { NATIVE_SHELL_TOOLS } from "./tool_policy";
 import { isInside, nativeToolPath } from "./workspace_rules";
 
@@ -43,9 +44,12 @@ export async function nativeAttachmentReminder(
   } catch {
     return "";
   }
+  // Dyad keeps .env values out of the conversation, so their paths are left out.
   const mentioned = attachments
-    .filter((attachment) =>
-      mentions(promptText, toAttachmentLogicalPath(attachment.logicalName)),
+    .filter(
+      (attachment) =>
+        !isDotenvAttachment(attachment) &&
+        mentions(promptText, toAttachmentLogicalPath(attachment.logicalName)),
     )
     .slice(0, MAX_LISTED_ATTACHMENTS);
   if (!mentioned.length) return "";

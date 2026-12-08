@@ -63,6 +63,24 @@ describe("native attachment access", () => {
     ).toContain("attachments:spec.pdf → ");
   });
 
+  it("leaves uploaded .env files out", async () => {
+    const appPath = await appWithAttachment();
+    await writeFile(path.join(getDyadMediaDir(appPath), "hash1"), "A=1\n");
+    await appendAttachmentManifestEntries(appPath, [
+      {
+        logicalName: ".env",
+        originalName: ".env",
+        storedFileName: "hash1",
+        mimeType: "text/plain",
+        sizeBytes: 4,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    expect(
+      await nativeAttachmentReminder(appPath, "see attachments:.env"),
+    ).toBe("");
+  });
+
   it("recognizes reads of stored attachments", () => {
     const appPath = path.resolve("/apps/a");
     const media = getDyadMediaDir(appPath);

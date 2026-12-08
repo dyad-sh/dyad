@@ -1,7 +1,8 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { useSetAtom, useAtomValue } from "jotai";
 import {
   useQuery,
+  useQueryClient,
   type QueryClient,
   type QueryFilters,
 } from "@tanstack/react-query";
@@ -11,6 +12,7 @@ import { selectedChatIdAtom } from "@/atoms/chatAtoms";
 import { planClient } from "@/ipc/types/plan";
 import { queryKeys } from "@/lib/queryKeys";
 import { usePlanDocument } from "@/hooks/usePlanDocument";
+import { useRegisterEntityDisposer } from "@/state_machines/react";
 
 /**
  * Loads a saved plan from disk and syncs it into memory state for the current chat.
@@ -41,7 +43,8 @@ export function usePlan({ enabled = true }: { enabled?: boolean } = {}) {
     // The query is disabled while the plan is in memory, so it does not
     // refetch. Keep the loaded plan for the session: the plan file name
     // tooltips read its slug (for example a legacy `chat-N-<date>` file) from
-    // this cache. Chat deletion removes the entry (removePlanQueriesForChat).
+    // this cache. Chat deletion removes the entry: see
+    // useRemovePlanQueriesOnChatDeleted.
     gcTime: Infinity,
   });
 
@@ -88,4 +91,17 @@ export function removePlanQueriesForChat(
   chatId: number,
 ): void {
   queryClient.removeQueries(planQueriesForChat(chatId));
+}
+
+/**
+ * Removes a chat's cached plans when the chat is deleted from anywhere: this
+ * window's sidebar, another window, or with its app. Mount it once per window.
+ */
+export function useRemovePlanQueriesOnChatDeleted(): void {
+  const queryClient = useQueryClient();
+  const removePlans = useCallback(
+    (chatId: number) => removePlanQueriesForChat(queryClient, chatId),
+    [queryClient],
+  );
+  useRegisterEntityDisposer("chat", removePlans);
 }

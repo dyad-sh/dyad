@@ -14,6 +14,10 @@ import { planStateAtom } from "@/atoms/planAtoms";
 import type { Plan } from "@/ipc/types/plan";
 import { planFileName } from "@/lib/planFileName";
 import { queryKeys } from "@/lib/queryKeys";
+import {
+  EntityDisposalProvider,
+  useEntityDisposal,
+} from "@/state_machines/react";
 
 const { getPlanForChatMock } = vi.hoisted(() => ({
   getPlanForChatMock: vi.fn(),
@@ -23,7 +27,11 @@ vi.mock("@/ipc/types/plan", () => ({
   planClient: { getPlanForChat: getPlanForChatMock },
 }));
 
-import { removePlanQueriesForChat, usePlan } from "./usePlan";
+import {
+  removePlanQueriesForChat,
+  usePlan,
+  useRemovePlanQueriesOnChatDeleted,
+} from "./usePlan";
 
 const legacyPlan: Plan = {
   id: "chat-7-20260101",
@@ -166,5 +174,40 @@ describe("removePlanQueriesForChat", () => {
     expect(client.getQueryData(otherAppKey)).toBeUndefined();
     expect(client.getQueryData(otherChatKey)).toBe(otherChatPlan);
     expect(client.getQueryData(["chats", 7])).toBe("unrelated");
+  });
+});
+
+describe("useRemovePlanQueriesOnChatDeleted", () => {
+  it("removes a chat's plan queries when the chat entity is disposed", () => {
+    const client = new QueryClient();
+    const otherChatKey = queryKeys.plans.forChat({ appId: 3, chatId: 8 });
+    const otherChatPlan = { ...legacyPlan, id: "chat-8-plan", chatId: 8 };
+    client.setQueryData(planKey, legacyPlan);
+    client.setQueryData(otherChatKey, otherChatPlan);
+    function Wrapper({ children }: PropsWithChildren) {
+      return (
+        <QueryClientProvider client={client}>
+          <EntityDisposalProvider>{children}</EntityDisposalProvider>
+        </QueryClientProvider>
+      );
+    }
+
+    const { result, unmount } = renderHook(
+      () => {
+        useRemovePlanQueriesOnChatDeleted();
+        return useEntityDisposal();
+      },
+      { wrapper: Wrapper },
+    );
+    const registry = result.current;
+    act(() => registry.disposeForChat(7));
+
+    expect(client.getQueryData(planKey)).toBeUndefined();
+    expect(client.getQueryData(otherChatKey)).toBe(otherChatPlan);
+
+    // After unmount the disposer is unregistered.
+    unmount();
+    registry.disposeForChat(8);
+    expect(client.getQueryData(otherChatKey)).toBe(otherChatPlan);
   });
 });

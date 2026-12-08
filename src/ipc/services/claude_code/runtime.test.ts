@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -188,23 +188,44 @@ describe("Claude Code settings that rule out native turns", () => {
     expect(wholeToolRule("Read(./.env)")).toBeUndefined();
   });
 
-  it("finds required tools the user's own settings deny", async () => {
-    const configDir = await mkdtemp(path.join(tmpdir(), "dyad-claude-config-"));
-    const env = { CLAUDE_CONFIG_DIR: configDir };
-    // No settings file: nothing denied.
-    expect(await nativeToolsDeniedByClaudeSettings(env, "linux")).toEqual([]);
-    await writeFile(
-      path.join(configDir, "settings.json"),
-      JSON.stringify({
-        permissions: {
-          deny: ["Bash", "Edit(*)", "Bash(rm:*)", "WebFetch", 3],
-        },
-      }),
-    );
-    expect(
-      (await nativeToolsDeniedByClaudeSettings(env, "linux")).sort(),
-    ).toEqual(["Bash", "Edit"]);
-    await writeFile(path.join(configDir, "settings.json"), "{ not json");
-    expect(await nativeToolsDeniedByClaudeSettings(env, "linux")).toEqual([]);
+  it("finds required tools the user's own and managed settings deny", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "dyad-claude-config-"));
+    try {
+      const configDir = path.join(root, "config");
+      const managedDir = path.join(root, "ProgramData", "ClaudeCode");
+      await mkdir(configDir);
+      // Windows paths point every settings file into the temp folder, so the
+      // test never reads this machine's own managed settings.
+      const env = {
+        Claude_Config_Dir: configDir,
+        ProgramFiles: path.join(root, "ProgramFiles"),
+        ProgramData: path.join(root, "ProgramData"),
+      };
+      // No settings file: nothing denied.
+      expect(await nativeToolsDeniedByClaudeSettings(env, "win32")).toEqual([]);
+      await writeFile(
+        path.join(configDir, "settings.json"),
+        JSON.stringify({
+          permissions: {
+            deny: ["Bash", "Edit(*)", "Bash(rm:*)", "WebFetch", 3],
+          },
+        }),
+      );
+      expect(
+        (await nativeToolsDeniedByClaudeSettings(env, "win32")).sort(),
+      ).toEqual(["Bash", "Edit"]);
+      await writeFile(path.join(configDir, "settings.json"), "{ not json");
+      expect(await nativeToolsDeniedByClaudeSettings(env, "win32")).toEqual([]);
+      await mkdir(managedDir, { recursive: true });
+      await writeFile(
+        path.join(managedDir, "managed-settings.json"),
+        JSON.stringify({ permissions: { deny: ["Read"] } }),
+      );
+      expect(await nativeToolsDeniedByClaudeSettings(env, "win32")).toEqual([
+        "Read",
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

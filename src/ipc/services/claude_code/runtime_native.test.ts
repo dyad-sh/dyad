@@ -288,6 +288,14 @@ describe("stale Git index locks after a hard stop", () => {
     expect(
       await removeStaleGitIndexLock(directory, created.getTime() - 1),
     ).toBe(false);
+    // Created before the turn started: another Git command's.
+    expect(
+      await removeStaleGitIndexLock(
+        directory,
+        Date.now(),
+        created.getTime() + 1,
+      ),
+    ).toBe(false);
     expect(await removeStaleGitIndexLock(directory, Date.now())).toBe(true);
     await expect(readFile(lock)).rejects.toThrow();
     // Nothing to do without a lock.

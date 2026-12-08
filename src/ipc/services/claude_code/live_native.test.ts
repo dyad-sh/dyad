@@ -222,11 +222,16 @@ it.skipIf(!live)(
     const init = events.find(
       (event) => event.type === "system" && event.subtype === "init",
     );
+    // EndConversation is a protocol control the CLI may always offer.
     const builtIn = (init?.tools ?? []).filter(
-      (name: string) => !name.startsWith("mcp__"),
+      (name: string) => !name.startsWith("mcp__") && name !== "EndConversation",
     );
-    for (const name of ["Read", "Write", "Edit", "Bash", "Task", "Skill"])
+    for (const name of ["Read", "Write", "Edit", "Bash", "Skill"])
       expect(builtIn).toContain(name);
+    // The subagent tool is named Task or Agent, depending on the CLI version.
+    expect(
+      builtIn.some((name: string) => ["Task", "Agent"].includes(name)),
+    ).toBe(true);
     for (const name of builtIn)
       expect(NATIVE_TOOL_ALLOWLIST).toContain(name as never);
   },
@@ -351,7 +356,7 @@ it.skipIf(!live)(
       "Write the file a.txt containing alpha and the file b.txt containing beta. Then spawn two subagents in parallel with your Agent tool (subagent_type Explore, run_in_background true if that option exists): one reports the content of a.txt, the other of b.txt. Then reply with both contents.",
     );
     const text = JSON.stringify(events);
-    expect(text).toContain('"name":"Agent"');
+    expect(text).toMatch(/"name":"(Agent|Task)"/);
     expect(text).not.toContain("Async agent launched");
     const result = events.at(-1);
     expect(result?.type).toBe("result");

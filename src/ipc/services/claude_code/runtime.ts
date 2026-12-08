@@ -182,23 +182,36 @@ const NATIVE_REQUIRED_RULE_TOOLS = new Set(["Read", "Write", "Edit", "Bash"]);
 /** Claude Code settings files that apply to every project: the user's own
  * and the machine's managed settings. A native turn never loads an app's
  * project settings. */
+/** An environment variable, matched case-insensitively on Windows. */
+function envValue(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  if (platform !== "win32") return env[name];
+  const key = Object.keys(env).find((k) => k.toUpperCase() === name);
+  return key === undefined ? undefined : env[key];
+}
+
 function claudeUserSettingsFiles(
   env: NodeJS.ProcessEnv,
   platform = process.platform,
 ): string[] {
-  const configDir = env.CLAUDE_CONFIG_DIR || path.join(homedir(), ".claude");
+  const configDir =
+    envValue(env, "CLAUDE_CONFIG_DIR", platform) ||
+    path.join(homedir(), ".claude");
   const managed =
     platform === "darwin"
       ? ["/Library/Application Support/ClaudeCode/managed-settings.json"]
       : platform === "win32"
         ? [
             path.join(
-              env.ProgramFiles ?? "C:\\Program Files",
+              envValue(env, "PROGRAMFILES", platform) ?? "C:\\Program Files",
               "ClaudeCode",
               "managed-settings.json",
             ),
             path.join(
-              env.ProgramData ?? "C:\\ProgramData",
+              envValue(env, "PROGRAMDATA", platform) ?? "C:\\ProgramData",
               "ClaudeCode",
               "managed-settings.json",
             ),
@@ -739,6 +752,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
   const executable = turn.command?.executable ?? (await findClaudeExecutable());
   const args = [...(turn.command?.args ?? []), ...claudeArguments(turn)];
   await new Promise<void>((resolve, reject) => {
+    const startedAt = Date.now();
     const child = spawn(executable, args, {
       cwd: turn.cwd,
       env: {
@@ -967,7 +981,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
           stopRequestedAt !== undefined
         )
           await (turn.native.withRepositoryClaim ?? ((run) => run()))(() =>
-            removeStaleGitIndexLock(turn.cwd, stopRequestedAt!),
+            removeStaleGitIndexLock(turn.cwd, stopRequestedAt!, startedAt),
           ).catch(() => false);
         if (failure) return reject(failure);
         if (
@@ -1061,15 +1075,17 @@ export function closesSteering(event: CliEvent): boolean {
 }
 
 /**
- * Remove the repository's `index.lock` if it was created before
- * `stoppedAt`, i.e. by a Git command in a process tree Dyad killed. A lock
- * created later belongs to a live Git command and is left alone. The lock is
+ * Remove the repository's `index.lock` if it was created during the turn
+ * (between `startedAt` and `stoppedAt`), i.e. by a Git command in a process
+ * tree Dyad killed. Other locks belong to other Git commands and are left
+ * alone. The lock is
  * in the real Git directory: a chat worktree's `.git` is a file pointing
  * into the app's repository, and a nested app's is in a parent folder.
  */
 export async function removeStaleGitIndexLock(
   cwd: string,
   stoppedAt: number,
+  startedAt = 0,
 ): Promise<boolean> {
   const lock = path.join(
     resolveGitDirSync(findCheckoutRootSync(cwd) ?? cwd),
@@ -1077,7 +1093,13 @@ export async function removeStaleGitIndexLock(
   );
   try {
     const info = await stat(lock);
-    if (!info.isFile() || info.mtimeMs > stoppedAt) return false;
+    if (
+      !info.isFile() ||
+      info.mtimeMs > stoppedAt ||
+      // Older than the turn: another Git command, not one Dyad killed.
+      info.mtimeMs < startedAt
+    )
+      return false;
     await unlink(lock);
     return true;
   } catch {

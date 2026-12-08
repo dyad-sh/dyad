@@ -28,6 +28,23 @@ describe("claudeToolCardText", () => {
     ).toBe("[Bash: npm test]");
   });
 
+  it("keeps a search's pattern and folder, and never cuts an emoji in half", () => {
+    expect(
+      claudeToolCardText(
+        card({
+          kind: "search",
+          tool: "Grep",
+          subject: "LoginForm",
+          path: "src/",
+        }),
+      ),
+    ).toBe("[Grep: LoginForm in src/]");
+    const text = claudeToolCardText(
+      card({ kind: "shell", tool: "Bash", subject: `${"a".repeat(199)}😀` }),
+    )!;
+    expect(text).toBe(`[Bash: ${"a".repeat(199)}…]`);
+  });
+
   it("keeps the full text of a message sent into a running turn", () => {
     expect(
       claudeToolCardText(

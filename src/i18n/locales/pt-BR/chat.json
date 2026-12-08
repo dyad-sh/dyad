@@ -544,10 +544,11 @@
     "searchingWeb": "Buscando na web {{query}}",
     "searchedWeb": "Busca na web por {{query}} concluída",
     "runningSubagent": "Subagente trabalhando em {{task}}",
-    "ranSubagent": "Subagente concluiu {{task}}",
+    "ranSubagent": "O subagente concluiu {{task}}",
     "usingTool": "Usando {{tool}}",
     "usedTool": "{{tool}} usado",
     "stopped": "Interrompido: {{what}}",
+    "failed": "Falhou: {{what}}",
     "steps": "Etapas",
     "compacted": "O Claude Code compactou a conversa",
     "steered": "Você, enquanto o Claude trabalhava"

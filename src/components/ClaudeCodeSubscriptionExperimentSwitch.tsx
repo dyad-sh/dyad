@@ -41,7 +41,10 @@ export function ClaudeCodeSubscriptionExperimentSwitch() {
             }
             disabled={!settings?.enableClaudeCodeSubscription}
             onCheckedChange={(checked) => {
-              void updateSettings({ enableClaudeCodeNativeTools: checked });
+              // A failed save already shows an error toast.
+              updateSettings({ enableClaudeCodeNativeTools: checked }).catch(
+                () => {},
+              );
             }}
           />
           <Label htmlFor="enable-claude-code-native-tools">
@@ -51,8 +54,7 @@ export function ClaudeCodeSubscriptionExperimentSwitch() {
         <p className="text-[13px] leading-relaxed text-muted-foreground">
           In Agent mode, Claude Code works with its own tools, including shell
           access, and your own Claude Code skills and plugins. Commands run on
-          your computer. Dyad&apos;s approvals and safeguards still apply, but
-          Undo only restores your app&apos;s files.
+          your computer. Dyad&apos;s approvals and safeguards still apply.
         </p>
       </div>
     </div>

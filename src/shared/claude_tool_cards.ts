@@ -45,9 +45,11 @@ const MAX_CARD_TEXT_CHARS = 200;
 
 function firstLine(value: string | undefined): string {
   const line = (value ?? "").split("\n")[0].trim();
-  return line.length > MAX_CARD_TEXT_CHARS
-    ? `${line.slice(0, MAX_CARD_TEXT_CHARS)}…`
-    : line;
+  if (line.length <= MAX_CARD_TEXT_CHARS) return line;
+  const head = line.slice(0, MAX_CARD_TEXT_CHARS);
+  // Do not cut an emoji (a surrogate pair) in half.
+  const last = head.charCodeAt(head.length - 1);
+  return `${last >= 0xd800 && last <= 0xdbff ? head.slice(0, -1) : head}…`;
 }
 
 /**
@@ -72,6 +74,12 @@ export function claudeToolCardText(json: string): string | undefined {
   if (card.tool === "steer")
     return `[sent while Claude was working] ${card.body}`;
   const name = firstLine(card.title) || card.tool || card.kind;
-  const target = firstLine(card.path) || firstLine(card.subject);
+  const path = firstLine(card.path);
+  const subject = firstLine(card.subject);
+  // A search names both what it looked for and where.
+  const target =
+    card.kind === "search" && subject && path
+      ? `${subject} in ${path}`
+      : path || subject;
   return target ? `[${name}: ${target}]` : `[${name}]`;
 }

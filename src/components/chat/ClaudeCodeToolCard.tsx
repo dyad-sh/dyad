@@ -38,7 +38,9 @@ export function ClaudeCodeToolCard({ content }: { content: string }) {
       ? runningText
       : card.state === "aborted"
         ? t("claudeNativeTool.stopped", { what })
-        : doneText;
+        : card.state === "error"
+          ? t("claudeNativeTool.failed", { what })
+          : doneText;
   const status = (title: string, details: (string | undefined)[]) => (
     <DyadStatus node={{ properties: { title, state: card.state } }}>
       {details.filter(Boolean).join("\n\n")}

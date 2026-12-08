@@ -6,6 +6,7 @@ const copy: Record<string, string> = {
   "claudeNativeTool.runningCommand": "Running {{command}}",
   "claudeNativeTool.ranCommand": "Ran {{command}}",
   "claudeNativeTool.stopped": "Stopped: {{what}}",
+  "claudeNativeTool.failed": "Failed: {{what}}",
   "claudeNativeTool.searched": "Searched for {{pattern}}",
   "claudeNativeTool.searchedWeb": "Searched the web for {{query}}",
   "claudeNativeTool.ranSubagent": "Subagent finished {{task}}",
@@ -57,6 +58,18 @@ it("says a command was stopped, not that it ran", () => {
   );
   expect(screen.getByText("Stopped: Wait a minute")).toBeTruthy();
   expect(screen.queryByText(/^Ran /)).toBeNull();
+});
+
+it("says a call failed instead of that it ran", () => {
+  render(
+    card({
+      kind: "shell",
+      state: "error",
+      subject: "npm test",
+      summary: "Run the tests",
+    }),
+  );
+  expect(screen.getByText("Failed: Run the tests")).toBeTruthy();
 });
 
 it("lists a subagent's steps", () => {

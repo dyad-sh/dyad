@@ -45,6 +45,7 @@ it("hides Send now when the running turn cannot take messages", () => {
 });
 
 it("keeps messages with attachments, components or redo for their own turn", () => {
+  const onSendNow = vi.fn();
   renderList(
     [
       {
@@ -60,7 +61,10 @@ it("keeps messages with attachments, components or redo for their own turn", () 
       { id: "c", prompt: "Retry", redo: true },
       { id: "d", prompt: "Plain" },
     ],
-    vi.fn(),
+    onSendNow,
   );
   expect(sendNowButtons()).toHaveLength(1);
+  // It is the plain message's row that offers it.
+  fireEvent.click(sendNowButtons()[0]);
+  expect(onSendNow).toHaveBeenCalledWith("d");
 });

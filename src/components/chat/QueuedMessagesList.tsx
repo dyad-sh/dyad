@@ -67,8 +67,8 @@ function QueuedMessageItemRow({
         <Paperclip size={14} className="text-muted-foreground flex-shrink-0" />
       )}
 
-      {/* Action buttons - visible on hover */}
-      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+      {/* Action buttons - visible on hover or keyboard focus */}
+      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
         {onSendNow && canSendQueuedMessageNow(message) && (
           <button
             type="button"

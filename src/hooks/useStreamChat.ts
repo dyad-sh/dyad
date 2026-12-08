@@ -226,7 +226,7 @@ export function useStreamChat({
   // "Send now": hand a queued text message to the running native Claude Code
   // turn instead of waiting for the next turn. Removing it from the queue
   // first means it can never run twice; if the turn can no longer take it,
-  // it is submitted again and runs next.
+  // it is submitted again, after any messages already queued.
   const sendQueuedMessageNow = useCallback(
     async (id: string) => {
       if (chatId === undefined) return;
@@ -238,9 +238,8 @@ export function useStreamChat({
           { type: "REMOVE_QUEUE_ENTRY", itemId: id },
           queueRevision,
         );
-      } catch (error) {
+      } catch {
         // Already dequeued (the turn ended and took it) or changed: leave it.
-        showError(error);
         return;
       }
       let delivered = false;

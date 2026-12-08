@@ -60,6 +60,7 @@ describe("native event projector", () => {
     );
     expect(previews).toHaveLength(1);
     expect(previews[0]).toContain("npm test");
+    expect(previews[0]).toContain('"state":"pending"');
     projector.onEvent(toolResult("t1", "12 passed"));
     expect(previews.at(-1)).toBe("");
     expect(cards()).toEqual([
@@ -158,10 +159,56 @@ describe("native event projector", () => {
   });
 
   it("closes tools that never reported a result as aborted", () => {
-    const { projector, cards } = setup();
+    const { projector, previews, cards } = setup();
     projector.onEvent(toolUse("b1", "Bash", { command: "sleep 100" }));
     projector.flush();
     expect(cards()[0]).toMatchObject({ kind: "shell", state: "aborted" });
+    // The live card is gone too.
+    expect(previews.at(-1)).toBe("");
+  });
+
+  it("keeps showing a tool that is still running when another finishes", () => {
+    const { projector, previews } = setup();
+    projector.onEvent(toolUse("a1", "Bash", { command: "npm run dev" }));
+    projector.onEvent(toolUse("a2", "Bash", { command: "ls" }));
+    projector.onEvent(toolResult("a2", "src"));
+    expect(previews.at(-1)).toContain("npm run dev");
+  });
+
+  it("gives the last line a Read covers, and caps a large edit card", () => {
+    const { projector, cards } = setup();
+    projector.onEvent(
+      toolUse("r1", "Read", { file_path: "a.ts", offset: 10, limit: 5 }),
+    );
+    projector.onEvent(toolResult("r1", "..."));
+    expect(cards()[0]).toMatchObject({ startLine: "10", endLine: "14" });
+    const big = "x".repeat(8_000);
+    projector.onEvent(
+      toolUse("e1", "MultiEdit", {
+        file_path: "a.ts",
+        edits: Array.from({ length: 20 }, () => ({
+          old_string: big,
+          new_string: big,
+        })),
+      }),
+    );
+    projector.onEvent(toolResult("e1", "ok"));
+    const blocks = (cards()[1] as { blocks: Record<string, string>[] }).blocks;
+    const total = blocks.reduce(
+      (sum, block) =>
+        sum + block.searchContent.length + block.replaceContent.length,
+      0,
+    );
+    expect(total).toBeLessThan(40_000);
+  });
+
+  it("leaves Dyad's hidden tools out of a subagent's steps", () => {
+    const { projector, cards } = setup();
+    projector.onEvent(toolUse("s1", "Task", { description: "Find it" }));
+    projector.onEvent(toolUse("s2", "ToolSearch", { query: "x" }, "s1"));
+    projector.onEvent(toolUse("s3", "Grep", { pattern: "Login" }, "s1"));
+    projector.onEvent(toolResult("s1", "done"));
+    expect((cards()[0] as { steps?: string[] }).steps).toEqual(["Grep: Login"]);
   });
 
   it("escapes markup in tool output so it cannot become Dyad tags", () => {

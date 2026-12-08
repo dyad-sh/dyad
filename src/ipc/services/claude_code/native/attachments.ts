@@ -4,8 +4,28 @@ import {
   listStoredAttachments,
   toAttachmentLogicalPath,
 } from "@/ipc/utils/media_path_utils";
+import { NATIVE_SHELL_TOOLS } from "./tool_policy";
+import { isInside, nativeToolPath } from "./workspace_rules";
 
 const MAX_LISTED_ATTACHMENTS = 200;
+
+/** Whether `text` names `reference` itself, not a longer name starting with
+ * it (`attachments:doc` in `attachments:document.pdf`). */
+function mentions(text: string, reference: string): boolean {
+  for (
+    let index = text.indexOf(reference);
+    index >= 0;
+    index = text.indexOf(reference, index + 1)
+  ) {
+    const next = text.slice(
+      index + reference.length,
+      index + reference.length + 2,
+    );
+    // A name continues with a word character, "-", or "." plus more name.
+    if (!/^[\w-]/.test(next) && !/^\.\w/.test(next)) return true;
+  }
+  return false;
+}
 
 /**
  * Dyad describes uploaded files with virtual `attachments:<name>` paths that
@@ -25,7 +45,7 @@ export async function nativeAttachmentReminder(
   }
   const mentioned = attachments
     .filter((attachment) =>
-      promptText.includes(toAttachmentLogicalPath(attachment.logicalName)),
+      mentions(promptText, toAttachmentLogicalPath(attachment.logicalName)),
     )
     .slice(0, MAX_LISTED_ATTACHMENTS);
   if (!mentioned.length) return "";
@@ -43,13 +63,12 @@ export function readsAttachment(
   input: Record<string, unknown>,
 ): boolean {
   const mediaDir = path.resolve(getDyadMediaDir(appPath));
-  if (typeof input.file_path === "string") {
-    const relative = path.relative(
-      mediaDir,
-      path.resolve(appPath, input.file_path),
-    );
-    return !relative.startsWith("..") && !path.isAbsolute(relative);
-  }
+  // Read takes file_path; Grep and Glob take path.
+  const target = NATIVE_SHELL_TOOLS.has(toolName)
+    ? undefined
+    : nativeToolPath(toolName, input);
+  if (target !== undefined)
+    return isInside(path.resolve(appPath, target), mediaDir);
   if (
     (toolName === "Bash" || toolName === "PowerShell") &&
     typeof input.command === "string"

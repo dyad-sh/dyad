@@ -7,6 +7,8 @@ import type { CliEvent } from "../runtime";
 const MAX_BODY_CHARS = 16_000;
 const MAX_SUBJECT_CHARS = 2_000;
 const MAX_BLOCK_CHARS = 8_000;
+/** All of an edit card's blocks together. */
+const MAX_EDIT_CHARS = 32_000;
 const MAX_STEPS = 50;
 
 /** Plumbing the user does not need to see. */
@@ -129,7 +131,7 @@ export function createNativeEventProjector({
             : {}),
           ...(typeof input.offset === "number" &&
           typeof input.limit === "number"
-            ? { endLine: String(input.offset + input.limit) }
+            ? { endLine: String(input.offset + input.limit - 1) }
             : {}),
           ...(state === "error"
             ? { summary: clip(result, MAX_SUBJECT_CHARS) }
@@ -151,15 +153,20 @@ export function createNativeEventProjector({
         const edits = Array.isArray(input.edits)
           ? (input.edits as Record<string, unknown>[])
           : [input];
+        let budget = MAX_EDIT_CHARS;
+        const take = (value: string) => {
+          const clipped = clip(value, Math.min(MAX_BLOCK_CHARS, budget));
+          budget = Math.max(0, budget - clipped.length);
+          return clipped;
+        };
         return {
           ...base,
           kind: "edit",
           path: display(text(input.file_path) || text(input.notebook_path)),
           blocks: edits.slice(0, 20).map((edit) => ({
-            searchContent: clip(text(edit.old_string), MAX_BLOCK_CHARS),
-            replaceContent: clip(
+            searchContent: take(text(edit.old_string)),
+            replaceContent: take(
               text(edit.new_string) || text(edit.new_source),
-              MAX_BLOCK_CHARS,
             ),
           })),
           ...(state === "error"
@@ -249,8 +256,11 @@ export function createNativeEventProjector({
     if (!tool) return;
     pending.delete(id);
     if (previewId === id) {
+      // Show another tool that is still running, if any.
+      const [nextId, next] = [...pending].at(-1) ?? [];
       previewId = undefined;
-      preview("");
+      if (nextId && next) showPreview(nextId, next);
+      else preview("");
     }
     const value = card(tool, state, result);
     if (value) commit(nativeCardXml(value));
@@ -276,7 +286,11 @@ export function createNativeEventProjector({
           if (parent) {
             // A subagent's own tool call: fold it into the subagent's card.
             const owner = pending.get(parent);
-            if (owner && !name.startsWith("mcp__dyad__")) {
+            if (
+              owner &&
+              !name.startsWith("mcp__dyad__") &&
+              !HIDDEN_TOOLS.has(name)
+            ) {
               owner.steps.push(describeStep(name, input, display));
               if (previewId === parent) showPreview(parent, owner);
             }

@@ -359,6 +359,8 @@ export function ChatInput({ chatId }: { chatId?: number }) {
     queryFn: () => ipc.chat.claudeCodeCanSteer({ chatId: chatId! }),
     enabled: isStreaming && nativeHarnessSelected && chatId !== undefined,
     refetchInterval: 2_000,
+    // A local IPC call: it works offline.
+    networkMode: "always",
   });
   const canSteerRunningTurn =
     isStreaming && nativeHarnessSelected && steerable.data?.steerable === true;
@@ -368,6 +370,7 @@ export function ChatInput({ chatId }: { chatId?: number }) {
     queryFn: () => ipc.chat.claudeCodeCommands(),
     enabled: nativeHarnessSelected,
     staleTime: 60_000,
+    networkMode: "always",
   });
 
   const handleTranscription = useCallback(

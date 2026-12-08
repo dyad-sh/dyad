@@ -53,6 +53,14 @@ describe("native attachment access", () => {
     expect(
       await nativeAttachmentReminder(appPath, "see attachments:other.png"),
     ).toBe("");
+    // A longer name that starts with the attachment's is another file.
+    expect(
+      await nativeAttachmentReminder(appPath, "see attachments:spec.pdf.bak"),
+    ).toBe("");
+    // Punctuation after the name still mentions it.
+    expect(
+      await nativeAttachmentReminder(appPath, "Read attachments:spec.pdf."),
+    ).toContain("attachments:spec.pdf → ");
   });
 
   it("recognizes reads of stored attachments", () => {
@@ -72,5 +80,9 @@ describe("native attachment access", () => {
       }),
     ).toBe(true);
     expect(readsAttachment(appPath, "Bash", { command: "ls" })).toBe(false);
+    expect(
+      readsAttachment(appPath, "Grep", { pattern: "x", path: media }),
+    ).toBe(true);
+    expect(readsAttachment(appPath, "Grep", { pattern: "x" })).toBe(false);
   });
 });

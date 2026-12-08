@@ -548,6 +548,7 @@
     "usingTool": "Using {{tool}}",
     "usedTool": "Used {{tool}}",
     "stopped": "Stopped: {{what}}",
+    "failed": "Failed: {{what}}",
     "steps": "Steps",
     "compacted": "Claude Code compacted the conversation",
     "steered": "You, while Claude was working"

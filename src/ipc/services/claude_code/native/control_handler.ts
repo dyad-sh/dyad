@@ -246,7 +246,9 @@ export function createNativeControlHandler({
         if (parsed.tool_use_id) shellLocks?.release(parsed.tool_use_id);
         // A failed edit changed nothing; a failed command may have.
         if (!NATIVE_SHELL_TOOLS.has(toolName)) return {};
-        const note = await mutations.afterTool(toolName, input);
+        const note = await mutations.afterTool(toolName, input, {
+          failed: true,
+        });
         return note
           ? {
               hookSpecificOutput: {

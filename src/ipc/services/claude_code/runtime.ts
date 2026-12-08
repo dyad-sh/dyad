@@ -764,6 +764,8 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     // Control requests run beside the ordered event chain: a permission
     // prompt can wait on a human while the CLI keeps streaming other events.
     const controlRequests = new Map<string, AbortController>();
+    /** Handlers still running; the turn settles only after they finish. */
+    const handlerRuns = new Set<Promise<void>>();
     const writeLine = (value: unknown): boolean => {
       if (child.stdin.destroyed || child.stdin.writableEnded) return false;
       child.stdin.write(JSON.stringify(value) + "\n");
@@ -778,7 +780,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
       const respond = (response: Record<string, unknown>) =>
         writeLine({ type: "control_response", response });
       const handler = turn.onControlRequest;
-      void (async () => {
+      const run = (async () => {
         try {
           if (!handler)
             throw new Error(`Unsupported control request: ${request.subtype}`);
@@ -803,6 +805,8 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
           controlRequests.delete(requestId);
         }
       })();
+      handlerRuns.add(run);
+      void run.finally(() => handlerRuns.delete(run));
     };
     const signalProcess = (signal: NodeJS.Signals) => {
       try {
@@ -948,6 +952,8 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
         controller.abort(new Error("Claude Code exited"));
       consume(buffer + decoder.end());
       void events.then(async () => {
+        // A hook may still be deploying or recording a card; finish it first.
+        await Promise.allSettled(handlerRuns);
         // The CLI can exit before Dyad stops it, leaving background work
         // in its process group. Nothing Claude started may keep changing
         // the app while Dyad reconciles and commits the turn.

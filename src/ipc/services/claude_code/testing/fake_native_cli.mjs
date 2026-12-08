@@ -5,6 +5,8 @@
 // long-running child process, whose pid it writes to the --fake-pid-file path (Dyad strips the CLI's
 // environment, so tests cannot pass it as a variable), so the
 // test can check that Dyad's process cleanup reaches grandchildren too.
+// It models an allowed call only: it runs the hooks and reports the
+// permission answer, but does not skip the tool when Dyad denies it.
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -27,7 +29,15 @@ const DEFAULT_TOOLS = [
   "Skill",
   "CronCreate",
 ];
-const KNOWN_TOOLS = new Set([...DEFAULT_TOOLS, "Glob", "Grep", "ToolSearch"]);
+const KNOWN_TOOLS = new Set([
+  ...DEFAULT_TOOLS,
+  "Glob",
+  "Grep",
+  "ToolSearch",
+  "NotebookEdit",
+  "Agent",
+  "WebSearch",
+]);
 const tools = args.includes("--tools")
   ? (flag("--tools") ?? "").split(",").filter((name) => KNOWN_TOOLS.has(name))
   : DEFAULT_TOOLS;

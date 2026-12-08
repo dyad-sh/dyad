@@ -9,6 +9,7 @@ function setup(
   options: { supabase?: boolean; repairRepositoryPath?: string } = {},
 ) {
   const git = { head: "c0", tree: "clean" };
+  const functionFiles: Record<string, string> = { hello: "v1" };
   const ctx = {
     appPath: "/apps/demo",
     abortSignal: new AbortController().signal,
@@ -27,12 +28,15 @@ function setup(
     scheduleSideEffects: vi.fn(async () => undefined),
     deployFunctions: vi.fn(async () => ({ success: true })),
     trackMutation: vi.fn(),
+    functionFingerprint: vi.fn(
+      async (_appPath: string, name: string) => functionFiles[name],
+    ),
   } satisfies Record<keyof NativeMutationTrackerDeps, unknown>;
   const tracker = createNativeMutationTracker(
     ctx as never,
     deps as unknown as NativeMutationTrackerDeps,
   );
-  return { git, ctx, deps, tracker };
+  return { git, ctx, deps, tracker, functionFiles };
 }
 
 describe("native change tracking", () => {
@@ -105,6 +109,76 @@ describe("native change tracking", () => {
     expect(note).toContain("deployed the Supabase function(s) hello");
     // Deployed, so the finalizer does not deploy it again.
     expect(ctx.pendingFunctionDeploys).toEqual([]);
+  });
+
+  it("deploys a function again only when its files changed since", async () => {
+    const { git, ctx, deps, tracker, functionFiles } = setup({
+      supabase: true,
+    });
+    // Like Dyad's scheduler: every check queues each function still changed
+    // since the turn began.
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      if (!ctx.pendingFunctionDeploys.includes("hello"))
+        ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    await tracker.start();
+    git.tree = "edit-1";
+    await tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    git.tree = "edit-2";
+    const note = await tracker.afterTool("Edit", { file_path: "src/App.tsx" });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(1);
+    expect(note).toBeUndefined();
+    expect(ctx.pendingFunctionDeploys).toEqual([]);
+    functionFiles.hello = "v2";
+    git.tree = "edit-3";
+    await tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
+  });
+
+  it("notices when a function deployed this turn is deleted", async () => {
+    const { git, ctx, deps, tracker } = setup({ supabase: true });
+    deps.functionEntries.mockResolvedValue(new Set(["hello"]));
+    deps.scheduleSideEffects.mockImplementationOnce(async () => {
+      ctx.pendingFunctionDeploys.push("fresh");
+      return undefined;
+    });
+    await tracker.start();
+    git.tree = "created";
+    await tracker.afterTool("Write", {
+      file_path: "supabase/functions/fresh/index.ts",
+    });
+    git.tree = "deleted";
+    await tracker.afterTool("Bash", {
+      command: "rm -r supabase/functions/fresh",
+    });
+    // The baseline the scheduler compares against now includes it.
+    const baseline = (
+      deps.scheduleSideEffects.mock.calls.at(-1) as unknown[] | undefined
+    )?.[1];
+    expect(baseline).toEqual(new Set(["hello", "fresh"]));
+  });
+
+  it("does not deploy after a failed command and says so", async () => {
+    const { git, ctx, deps, tracker } = setup({ supabase: true });
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    await tracker.start();
+    git.tree = "half-written";
+    const note = await tracker.afterTool(
+      "Bash",
+      { command: "sed -i s/a/b/ supabase/functions/hello/index.ts && false" },
+      { failed: true },
+    );
+    expect(deps.deployFunctions).not.toHaveBeenCalled();
+    expect(note).toMatch(/deploys them at the end of the turn/);
+    expect(ctx.pendingFunctionDeploys).toEqual(["hello"]);
   });
 
   it("keeps a failed deploy queued for the finalizer and shows Claude the error", async () => {

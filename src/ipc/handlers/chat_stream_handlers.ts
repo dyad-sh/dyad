@@ -2644,8 +2644,10 @@ ${componentSnippet}
           settings,
           provider: selectedModel.provider,
           agentMode: isLocalAgentMode && !isDyadIntentTurn,
+          // A chat worktree previews under its own runtime id.
           runtimeMode:
-            runningApps.get(updatedChat.app.id)?.mode ??
+            runningApps.get(turnWorkspace?.runtimeAppId ?? updatedChat.app.id)
+              ?.mode ??
             settings.runtimeMode2 ??
             "host",
           // Checked only when this turn would otherwise go native. An older
@@ -2654,6 +2656,7 @@ ${componentSnippet}
           // of failing.
           nativeUnavailable:
             selectedModel.provider !== "claude-code" ||
+            !settings.enableClaudeCodeSubscription ||
             !settings.enableClaudeCodeNativeTools ||
             !isLocalAgentMode ||
             isDyadIntentTurn

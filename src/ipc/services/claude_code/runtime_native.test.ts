@@ -198,6 +198,37 @@ describe("native Claude Code turns", () => {
     30_000,
   );
 
+  it("settles a stopped turn only after its running hook handlers finish", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
+    directories.push(directory);
+    const abort = new AbortController();
+    let handlerDone = false;
+    await runClaudeTurn({
+      cwd: directory,
+      prompt: "start a watcher",
+      model: "sonnet",
+      sessionId: "session-drain",
+      resume: false,
+      signal: abort.signal,
+      mcpConfigPath: path.join(directory, "mcp.json"),
+      native,
+      command: { executable: process.execPath, args: [fakeCli] },
+      onEvent: async () => {},
+      onControlRequest: async (request) => {
+        if (request.subtype === "can_use_tool")
+          return { behavior: "allow", updatedInput: request.input };
+        if (request.callback_id === "post") {
+          // The user stops the turn while a PostToolUse hook is still working.
+          abort.abort();
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          handlerDone = true;
+        }
+        return {};
+      },
+    });
+    expect(handlerDone).toBe(true);
+  });
+
   it("returns an error response when a control handler fails", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
     directories.push(directory);

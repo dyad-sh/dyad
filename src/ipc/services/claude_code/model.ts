@@ -97,6 +97,11 @@ async function otherDyadAppPaths(appId: number): Promise<string[]> {
   return rows.map((row) => getDyadAppPath(row.path));
 }
 
+/** A warning card for what Dyad's Supabase bookkeeping reported. */
+function supabaseWarningCard(note: string): string {
+  return `<dyad-status title="${escapeXmlAttr("Supabase functions")}" state="warning">${escapeXmlContent(note)}</dyad-status>`;
+}
+
 /** The tool calls a CLI `user` event reports results for. */
 function toolResultIds(event: CliEvent): string[] {
   const content = (event as { message?: { content?: unknown } }).message
@@ -472,8 +477,10 @@ export class ClaudeCodeModel implements LanguageModelV3 {
             // Native edits bypass Dyad's file tools. Schedule their side
             // effects (e.g. Supabase function deploys) before a Dyad tool
             // that depends on the current files runs.
-            if (mutations && WORKSPACE_DEPENDENT_DYAD_TOOLS.has(name))
-              await mutations.flush();
+            if (mutations && WORKSPACE_DEPENDENT_DYAD_TOOLS.has(name)) {
+              const note = await mutations.flush();
+              if (note) card(supabaseWarningCard(note));
+            }
             const tool = tools[name];
             // Tools read the shared context's signal (questionnaire and consent
             // parks wait on it). Bind it to this call so a CLI-abandoned call
@@ -762,10 +769,7 @@ export class ClaudeCodeModel implements LanguageModelV3 {
         // Subagents and anything the hooks missed: Git decides what changed.
         mutations.markDirty();
         const note = await mutations.flush();
-        if (note)
-          card(
-            `<dyad-status title="${escapeXmlAttr("Supabase functions")}" state="warning">${escapeXmlContent(note)}</dyad-status>`,
-          );
+        if (note) card(supabaseWarningCard(note));
       }
       this.stepsExecuted =
         typeof result?.num_turns === "number" ? result.num_turns : 1;

@@ -8,7 +8,9 @@ import {
   type HybridChatHarness,
 } from "@/testing/hybrid_chat_harness";
 import { h } from "@/testing/hybrid.setup";
-import { chats, messages } from "@/db/schema";
+import { chatWorkspaces, chats, messages } from "@/db/schema";
+import { runningApps } from "@/ipc/utils/process_manager";
+import { workspaceRuntimeId } from "../../../../shared/workspace_runtime_id";
 import { writeSettings } from "@/main/settings";
 import { ipc } from "@/ipc/types";
 import type { BackendTurn } from "./runtime";
@@ -136,6 +138,7 @@ beforeEach(() => {
     enableClaudeCodeNativeTools: true,
     selectedChatMode: "local-agent",
     defaultChatMode: "local-agent",
+    enableWorktreeIsolation: false,
   });
   calls.run.mockReset();
   calls.during.mockReset();
@@ -615,4 +618,37 @@ it("keeps the card of a command that was running when the user stopped the turn"
   expect(answer.content).toContain("sleep 90");
   expect(answer.content).toContain("aborted");
   expect(answer.content).toContain("[Response cancelled by user]");
+});
+
+it("uses Dyad's tools when a chat worktree's preview does not run on this computer", async () => {
+  const chatId = await ipc.chat.createChat({
+    appId: harness.appId,
+    initialChatMode: "local-agent",
+  });
+  writeSettings({ enableWorktreeIsolation: true });
+  await harness.streamChat("Start in a worktree", { chatId });
+  const workspace = await harness.db.query.chatWorkspaces.findFirst({
+    where: eq(chatWorkspaces.chatId, chatId),
+  });
+  expect(workspace).toBeDefined();
+  const runtimeId = workspaceRuntimeId(workspace!.id);
+  runningApps.set(runtimeId, { mode: "docker" } as never);
+  try {
+    let native: unknown = "unset";
+    calls.run.mockImplementationOnce(async (turn: BackendTurn) => {
+      native = turn.native;
+      await turn.onEvent({
+        type: "system",
+        subtype: "init",
+        session_id: turn.sessionId,
+        tools: turn.dyadTools,
+        mcp_servers: [{ name: "dyad", status: "connected" }],
+      });
+      await turn.onEvent({ type: "result", result: "Answer", modelUsage: {} });
+    });
+    await harness.streamChat("Next", { chatId });
+    expect(native).toBeUndefined();
+  } finally {
+    runningApps.delete(runtimeId);
+  }
 });

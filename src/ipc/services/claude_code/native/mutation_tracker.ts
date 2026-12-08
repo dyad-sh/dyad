@@ -1,4 +1,6 @@
 import path from "node:path";
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
 import log from "electron-log";
 import type { AgentContext } from "@/pro/main/ipc/handlers/local_agent/tools/types";
 import { trackWorkspaceMutation } from "@/pro/main/ipc/handlers/local_agent/tools/tool_invocation";
@@ -35,6 +37,32 @@ function removeAll(list: string[], done: readonly string[]) {
   list.splice(0, list.length, ...remaining);
 }
 
+/** A fingerprint of a Supabase function's own files, or `undefined` when
+ * they cannot be read. */
+async function functionFingerprint(
+  appPath: string,
+  name: string,
+): Promise<string | undefined> {
+  const root = path.join(appPath, "supabase", "functions", name);
+  const hash = createHash("sha256");
+  const visit = async (dir: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) await visit(full);
+      else if (entry.isFile())
+        hash.update(path.relative(root, full)).update(await readFile(full));
+    }
+  };
+  try {
+    await visit(root);
+    return hash.digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
 export interface NativeMutationTrackerDeps {
   readHead: typeof readHead;
   fingerprint: typeof tryGetGitStateFingerprint;
@@ -42,6 +70,7 @@ export interface NativeMutationTrackerDeps {
   scheduleSideEffects: typeof scheduleHookGeneratedFileSideEffects;
   deployFunctions: typeof deployAllFunctionsIfNeeded;
   trackMutation: typeof trackWorkspaceMutation;
+  functionFingerprint: typeof functionFingerprint;
 }
 
 const defaultDeps: NativeMutationTrackerDeps = {
@@ -51,6 +80,7 @@ const defaultDeps: NativeMutationTrackerDeps = {
   scheduleSideEffects: scheduleHookGeneratedFileSideEffects,
   deployFunctions: deployAllFunctionsIfNeeded,
   trackMutation: trackWorkspaceMutation,
+  functionFingerprint,
 };
 
 /**
@@ -82,6 +112,8 @@ export function createNativeMutationTracker(
   let countedSinceCheck = false;
   let flushing: Promise<string | undefined> | undefined;
   const notes: string[] = [];
+  /** Fingerprints of the functions this turn deployed, by name. */
+  const deployedFingerprints = new Map<string, string>();
 
   // During a merge repair, edits above a nested app (in the worktree's
   // root) count too, as Dyad's own file tools resolve them there.
@@ -155,6 +187,19 @@ export function createNativeMutationTracker(
       ctx.isSharedModulesChanged
     )
       return undefined;
+    // A function stays changed since the turn began after it is deployed, so
+    // it is queued again by every later check: skip it while its files are
+    // as deployed.
+    const fingerprints = new Map<string, string | undefined>();
+    for (const name of ctx.pendingFunctionDeploys)
+      fingerprints.set(name, await deps.functionFingerprint(ctx.appPath, name));
+    const unchanged = ctx.pendingFunctionDeploys.filter((name) => {
+      const current = fingerprints.get(name);
+      return (
+        current !== undefined && deployedFingerprints.get(name) === current
+      );
+    });
+    removeAll(ctx.pendingFunctionDeploys, unchanged);
     const deploys = [...ctx.pendingFunctionDeploys];
     const deletes = [...(ctx.pendingFunctionDeletes ?? [])];
     if (deploys.length === 0 && deletes.length === 0) return undefined;
@@ -167,13 +212,21 @@ export function createNativeMutationTracker(
       sharedServerModulePaths: [],
       onXmlComplete: (xml) => {
         messages.push(xml);
-        ctx.onXmlComplete(xml);
+        // A stopped turn's message is already saved.
+        if (!ctx.abortSignal?.aborted) ctx.onXmlComplete(xml);
       },
     });
     if (!result.success)
       return `Dyad could not deploy the changed Supabase functions (${deploys.join(", ")}): ${result.error ?? "unknown error"}. Fix the problem and save the file again; Dyad retries at the end of the turn.`;
     // Deployed: the finalizer has nothing left to do for these.
     removeAll(ctx.pendingFunctionDeploys, deploys);
+    for (const name of deploys) {
+      const fingerprint = fingerprints.get(name);
+      if (fingerprint !== undefined)
+        deployedFingerprints.set(name, fingerprint);
+      // Deleting it later in the turn must remove the deployment too.
+      startFunctionEntries?.add(name);
+    }
     if (ctx.pendingFunctionDeletes)
       removeAll(ctx.pendingFunctionDeletes, deletes);
     const deployed = deploys.length
@@ -194,13 +247,17 @@ export function createNativeMutationTracker(
         : undefined;
     },
     /**
-     * Called from the PostToolUse hook, after a tool succeeded. Checks Git and
-     * returns anything Claude should read about the side effects (a deploy
-     * result or failure), or `undefined`.
+     * Called from the PostToolUse hook after a tool succeeded, or from the
+     * PostToolUseFailure hook (`failed`). Checks Git and returns anything
+     * Claude should read about the side effects (a deploy result or failure),
+     * or `undefined`. After a failed command, changed functions are not
+     * deployed mid-turn: they may be half-written. The end of the turn
+     * deploys them.
      */
     async afterTool(
       toolName: string,
       input: Record<string, unknown>,
+      { failed = false }: { failed?: boolean } = {},
     ): Promise<string | undefined> {
       if (NATIVE_FILE_EDIT_TOOLS.has(toolName)) {
         const filePath =
@@ -220,6 +277,12 @@ export function createNativeMutationTracker(
         return undefined;
       }
       const note = await flush();
+      if (failed) {
+        const waiting = ctx.pendingFunctionDeploys.length
+          ? "The command failed, so Dyad did not deploy the changed Supabase functions yet; it deploys them at the end of the turn."
+          : undefined;
+        return [note, waiting].filter(Boolean).join("\n") || undefined;
+      }
       const deployed = await deployPending().catch((error) => {
         logger.warn("Failed to deploy native Supabase changes", error);
         return undefined;

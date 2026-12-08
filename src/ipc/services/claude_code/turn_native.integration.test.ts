@@ -187,7 +187,7 @@ it("runs Agent turns with native tools and only Dyad-specific MCP tools", async 
   expect(turn.dyadTools).not.toContain("mcp__dyad__run_shell");
   expect(turn.dyadTools).not.toContain("mcp__dyad__spawn_agent");
   expect(prompt).toContain(
-    "Background processes you start end when your turn ends",
+    "Bash commands and subagents run to completion within your turn",
   );
   expect(prompt).toContain("mcp__dyad__");
 

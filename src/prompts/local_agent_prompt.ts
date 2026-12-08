@@ -1077,7 +1077,7 @@ You are running inside Dyad with your own built-in tools. Use them to read, sear
 | Check types | \`run_type_checks\` (Dyad shows the result in its Problems panel) | \`tsc\` in Bash |
 | Push to GitHub | Dyad's GitHub integration (the user syncs from Dyad) | \`git push\`, which has no credentials for private repositories |
 
-- Background processes you start end when your turn ends. Do not promise the user that something keeps running afterwards.
+- Bash commands and subagents run to completion within your turn. A process you detach (for example with \`nohup\` or \`&\`) can keep running after the turn, so do not leave one running, and do not promise the user that something keeps running afterwards.
 - Dyad commits the app's changes at the end of each turn so the user can review and undo them. You may use Git, but do not rewrite history, force-push or switch branches unless the user asks.
 - Track multi-step work with \`update_todos\`; Dyad shows it in its todo panel.
 - When you need the user to choose between options, use \`planning_questionnaire\` if it is available.

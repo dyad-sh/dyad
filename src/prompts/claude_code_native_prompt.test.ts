@@ -37,6 +37,7 @@ describe("native Claude Code prompt", () => {
 
   it("asks for run_pre_commit and run_build only when they are available", () => {
     expect(prompt()).not.toContain("`run_pre_commit`");
+    expect(prompt()).not.toContain("`run_build`");
     expect(prompt({ preCommitHookAvailable: true })).toContain(
       "call `run_pre_commit`",
     );
@@ -46,7 +47,8 @@ describe("native Claude Code prompt", () => {
   it("uses the app blueprint step when the blueprint flow is on", () => {
     const text = prompt({ enableAppBlueprint: true });
     expect(text).not.toContain("**Clarify (when needed):**");
-    expect(text).toMatch(/blueprint/i);
+    expect(text).toContain('<app_blueprint mode="required">');
+    expect(text).toContain("write_app_blueprint");
   });
 
   it("writes tests with Claude Code's own tools", () => {
@@ -55,6 +57,9 @@ describe("native Claude Code prompt", () => {
     expect(text).toContain("`run_tests`");
     expect(text).not.toContain("`read_file`");
     expect(text).not.toContain("`write_file`");
+    // `grep` there is run_tests' argument, not the search tool.
+    expect(text).toContain("narrow the run with `grep`");
+    expect(text).not.toContain("your Read tool the specs");
   });
 
   it("keeps $ sequences in AI_RULES.md literal", () => {
@@ -68,10 +73,10 @@ describe("withNativeToolNames", () => {
   it("maps Dyad file tools to Claude Code built-ins and keeps Dyad-only tools", () => {
     expect(
       withNativeToolNames(
-        "Write it with the `write_file` tool, then `read_file` and `grep`; edit with `write_file` / `search_replace`; run `run_tests`.",
+        "Write it with the `write_file` tool, then `read_file` and `list_files`; edit with `write_file` / `search_replace`; filter with `grep`; run `run_tests`.",
       ),
     ).toBe(
-      "Write it with your Write tool, then your Read tool and your Grep tool; edit with your Write tool / your Edit tool; run `run_tests`.",
+      "Write it with your Write tool, then your Read tool and your Glob tool; edit with your Write tool / your Edit tool; filter with `grep`; run `run_tests`.",
     );
   });
 });

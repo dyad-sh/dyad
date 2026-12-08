@@ -143,8 +143,11 @@ describe("native change tracking", () => {
   it("notices when a function deployed this turn is deleted", async () => {
     const { git, ctx, deps, tracker } = setup({ supabase: true });
     deps.functionEntries.mockResolvedValue(new Set(["hello"]));
-    deps.scheduleSideEffects.mockImplementationOnce(async () => {
-      ctx.pendingFunctionDeploys.push("fresh");
+    // The tracker keeps adding to the same set, so copy it at each call.
+    const baselines: Set<string>[] = [];
+    deps.scheduleSideEffects.mockImplementation(async (...args: unknown[]) => {
+      baselines.push(new Set(args[1] as Set<string>));
+      if (baselines.length === 1) ctx.pendingFunctionDeploys.push("fresh");
       return undefined;
     });
     await tracker.start();
@@ -156,11 +159,39 @@ describe("native change tracking", () => {
     await tracker.afterTool("Bash", {
       command: "rm -r supabase/functions/fresh",
     });
-    // The baseline the scheduler compares against now includes it.
-    const baseline = (
-      deps.scheduleSideEffects.mock.calls.at(-1) as unknown[] | undefined
-    )?.[1];
-    expect(baseline).toEqual(new Set(["hello", "fresh"]));
+    // The second check compares against a baseline that includes it.
+    expect(baselines).toEqual([
+      new Set(["hello"]),
+      new Set(["hello", "fresh"]),
+    ]);
+  });
+
+  it("deploys a function again when it is deleted and recreated unchanged", async () => {
+    const { git, ctx, deps, tracker } = setup({ supabase: true });
+    let call = 0;
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      call++;
+      if (call === 2) ctx.pendingFunctionDeletes.push("hello");
+      else ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    await tracker.start();
+    git.tree = "deployed";
+    await tracker.afterTool("Write", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    git.tree = "deleted";
+    await tracker.afterTool("Bash", {
+      command: "rm -r supabase/functions/hello",
+    });
+    git.tree = "recreated";
+    await tracker.afterTool("Write", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(3);
+    expect((deps.deployFunctions.mock.calls[2] as unknown[])[0]).toMatchObject({
+      pendingFunctionDeploys: ["hello"],
+    });
   });
 
   it("does not deploy after a failed command and says so", async () => {

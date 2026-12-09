@@ -19,6 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SupabaseTokenRefreshError } from "@/supabase_admin/supabase_errors";
 
 const {
   getPnpmMinimumReleaseAgeSupportMock,
@@ -1170,6 +1171,21 @@ describe("executeApp", () => {
         );
         expect(startProxyMock).toHaveBeenCalledOnce();
       });
+
+      if (provider === "supabase") {
+        it("explains when preview registration fails because the connection could not be refreshed", async () => {
+          ensure.mockRejectedValueOnce(new SupabaseTokenRefreshError(503));
+          await ensureProxyForRunningApp(seed());
+          await runningApps.get(42)?.previewAuthRegistration?.settled;
+
+          expect(runningApps.get(42)?.previewAuth).toEqual({
+            provider: "supabase",
+            state: "error",
+            message:
+              "Dyad couldn't refresh your Supabase connection, so it couldn't register this app's preview redirect URLs. Authentication redirects may not work. Try again in a moment.",
+          });
+        });
+      }
 
       it("cancels the old provider target and ignores its late failure after switching", async () => {
         let failOld!: (error: Error) => void;

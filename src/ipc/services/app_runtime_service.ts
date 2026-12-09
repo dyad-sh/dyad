@@ -57,6 +57,7 @@ import {
   sameInvocationRef,
 } from "@/state_machines/invocation_ref";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
+import { SupabaseTokenRefreshError } from "@/supabase_admin/supabase_errors";
 import { assertAppFolderExists } from "@/ipc/utils/app_git_repository";
 import { addLog, clearLogs } from "@/lib/log_store";
 import { ProcessOutputLogLimiter } from "@/ipc/utils/process_output_log_limiter";
@@ -686,14 +687,16 @@ async function registerPreviewOrigin(
     .catch((error) => {
       if (!current()) return;
       // Provider errors may contain credentials or private data. Only publish
-      // fixed, actionable copy to the renderer.
+      // fixed copy or explicitly curated user-facing guidance to the renderer.
       appInfo.previewAuth = {
         provider: target.provider,
         state: "error",
         message:
           target.provider === "neon"
             ? "Neon could not register this app's preview address. OAuth sign-in and authentication redirects may not work. Restart and retry."
-            : "Supabase could not register this app's preview redirect URLs. Authentication redirects may not work. Check your Supabase connection, then restart and retry.",
+            : error instanceof SupabaseTokenRefreshError
+              ? `Dyad couldn't refresh your Supabase connection, so it couldn't register this app's preview redirect URLs. Authentication redirects may not work. ${error.recoverySuggestion}`
+              : "Supabase could not register this app's preview redirect URLs. Authentication redirects may not work. Check your Supabase connection, then restart and retry.",
       };
       logger.warn(
         `${target.provider} preview registration failed for app ${appId}`,

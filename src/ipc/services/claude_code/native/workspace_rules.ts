@@ -11,7 +11,7 @@ import {
 } from "@/utils/dotenv_redaction";
 import { isGitMetadataPath } from "@/ipc/utils/path_utils";
 import { getRgExecutablePath } from "@/ipc/utils/ripgrep_utils";
-import { matchedFiles, nativeGrepArgs } from "./grep_guard";
+import { matchedFiles, nativeGrepArgs, splitGlobs } from "./grep_guard";
 import {
   getDyadMediaDir,
   listStoredAttachments,
@@ -362,8 +362,8 @@ async function readDotenvRefusal(
 const DYAD_FOLDER = /(^|[\\/])\.dyad([\\/]|$)/;
 
 /**
- * Refuses a Grep that would show lines from a protected .env file or a
- * referenced app's internal files. Dyad runs the same ripgrep search first,
+ * Refuses a Grep that would show lines from a protected .env file, Git
+ * metadata or a referenced app's internal files. Dyad runs the same ripgrep search first,
  * listing only the matching files, so ripgrep itself decides which files the
  * pattern, globs and file type reach.
  */
@@ -373,21 +373,34 @@ async function grepRefusal(
   input: Record<string, unknown>,
 ): Promise<string | undefined> {
   const roots = dotenvRoots(workspace);
-  if (!roots.some((root) => isInside(target, root) || isInside(root, target)))
+  // Claude Code skips .git folders unless the call's own glob brings them
+  // back, since a later glob wins.
+  if (
+    !roots.some((root) => isInside(target, root) || isInside(root, target)) &&
+    splitGlobs(input.glob).length === 0
+  )
     return undefined;
   const result = await matchedFiles(
     getRgExecutablePath(),
     workspace.appPath,
     nativeGrepArgs(input, target),
-    (name) => isDotenvFilePath(name) || DYAD_FOLDER.test(name),
+    (name) =>
+      isDotenvFilePath(name) ||
+      DYAD_FOLDER.test(name) ||
+      isGitMetadataPath(name),
   );
   if ("unchecked" in result)
     return `Dyad keeps .env values out of the conversation and could not check which files this search matches (${result.unchecked}). Search a narrower path, or add "!**/.env*" to the glob.`;
 
+  const root = (await stat(target).catch(() => undefined))?.isDirectory()
+    ? target
+    : path.dirname(target);
   let stored: Set<string> | undefined;
   const dotenv: string[] = [];
   for (const name of result.files) {
     const file = path.resolve(workspace.appPath, name);
+    if (isGitMetadataPath(path.relative(root, file)))
+      return 'Cannot access Git metadata through file tools. This search matches files in a .git folder; add "!.git" to the end of the glob.';
     const referenced = [...workspace.referencedApps].find(([, app]) =>
       isInside(file, app),
     );
@@ -412,9 +425,6 @@ async function grepRefusal(
       dotenv.push(file);
   }
   if (!dotenv.length) return undefined;
-  const root = (await stat(target).catch(() => undefined))?.isDirectory()
-    ? target
-    : path.dirname(target);
   const shown = await Promise.all(
     dotenv.slice(0, 20).map(async (file) => {
       const redacted = (await redactedDotenv(file)) ?? "";

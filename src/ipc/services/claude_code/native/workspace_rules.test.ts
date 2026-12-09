@@ -282,11 +282,29 @@ describe("native workspace rules", () => {
       { pattern: "API_KEY", path: ".env", type: "ts" },
       // Claude Code splits globs on commas and spaces.
       { pattern: "API_KEY", glob: "*.ts,.env" },
+      { pattern: "API_KEY", glob: "{*.ts,*.js},.env" },
     ]) {
       const reason = await refusal("Grep", input);
       expect(reason).toMatch(/did not run this search/);
       expect(reason).not.toMatch(/sk_glob_1|sk_json_1/);
     }
+  });
+
+  it("keeps Git metadata out of Grep when the glob brings it back", async () => {
+    const gitDir = path.join(workspace.appPath, ".git");
+    await mkdir(gitDir, { recursive: true });
+    await writeFile(
+      path.join(gitDir, "config"),
+      "url = https://user:ghp_secret_1@github.com/a/b\n",
+    );
+    // Claude Code's "!.git" comes before the call's globs, and a later glob wins.
+    const reason = await refusal("Grep", { pattern: "ghp_", glob: "*" });
+    expect(reason).toMatch(/Git metadata/);
+    expect(reason).not.toContain("ghp_secret_1");
+    expect(
+      await refusal("Grep", { pattern: "ghp_", glob: "* !.git" }),
+    ).toBeUndefined();
+    expect(await refusal("Grep", { pattern: "ghp_" })).toBeUndefined();
   });
 
   it("keeps a referenced app's internal files out of Grep", async () => {

@@ -34,17 +34,30 @@ export function nativeGrepArgs(
   return args;
 }
 
-/** Claude Code splits its glob on spaces and commas, keeping `{a,b}` whole. */
+/**
+ * Claude Code splits its glob on spaces, and on commas outside braces, so
+ * `{*.ts,.env},*.md` is two globs.
+ */
 export function splitGlobs(glob: unknown): string[] {
   if (typeof glob !== "string") return [];
   return glob
     .split(/\s+/)
     .filter(Boolean)
-    .flatMap((part) =>
-      part.includes("{") && part.includes("}")
-        ? [part]
-        : part.split(",").filter(Boolean),
-    );
+    .flatMap((part) => {
+      const globs: string[] = [];
+      let depth = 0;
+      let start = 0;
+      for (let index = 0; index < part.length; index++) {
+        if (part[index] === "{") depth++;
+        else if (part[index] === "}") depth = Math.max(0, depth - 1);
+        else if (part[index] === "," && depth === 0) {
+          globs.push(part.slice(start, index));
+          start = index + 1;
+        }
+      }
+      globs.push(part.slice(start));
+      return globs.filter(Boolean);
+    });
 }
 
 export type GrepFilesResult = { files: string[] } | { unchecked: string };
@@ -64,6 +77,7 @@ export function matchedFiles(
   return new Promise((resolve) => {
     const files: string[] = [];
     let pending = "";
+    let listed = 0;
     let stderr = "";
     let timedOut = false;
     const rg = spawn(rgPath, args, { cwd, windowsHide: true });
@@ -71,9 +85,12 @@ export function matchedFiles(
       timedOut = true;
       rg.kill();
     }, timeoutMs);
-    rg.stdout.on("data", (chunk: Buffer) => {
-      const names = (pending + chunk.toString("utf8")).split("\0");
+    // Decoding the stream keeps a character split across chunks whole.
+    rg.stdout.setEncoding("utf8");
+    rg.stdout.on("data", (chunk: string) => {
+      const names = (pending + chunk).split("\0");
       pending = names.pop() ?? "";
+      listed += names.length;
       for (const name of names) if (keep(name)) files.push(name);
     });
     rg.stderr.on("data", (chunk: Buffer) => {
@@ -85,10 +102,16 @@ export function matchedFiles(
     });
     rg.once("close", (code) => {
       clearTimeout(timer);
-      if (pending && keep(pending)) files.push(pending);
+      if (pending) {
+        listed++;
+        if (keep(pending)) files.push(pending);
+      }
       if (timedOut) resolve({ unchecked: "the check ran out of time" });
-      // 0: matches, 1: no matches, 2: an error such as an invalid pattern.
-      else if (code === 0 || code === 1) resolve({ files });
+      // 0: matches, 1: no matches, 2: an error. Ripgrep also exits 2 when
+      // it could not read some files but searched the rest; Claude's search
+      // cannot read them either, so the listed files are what it would show.
+      else if (code === 0 || code === 1 || (code === 2 && listed > 0))
+        resolve({ files });
       else
         resolve({
           unchecked: stderr.trim().split("\n")[0] || `ripgrep exited ${code}`,

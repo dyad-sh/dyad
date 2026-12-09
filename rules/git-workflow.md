@@ -137,6 +137,14 @@ gh api graphql --paginate -F query=@threads.graphql \
 query='...'` for containing shell metacharacters — the same `@file` trick the
 "GitHub API calls with special characters" section uses for comment bodies.
 
+The hook still refused this command (`Command contains shell metacharacters
+that could allow injection`) when its `--jq` output was redirected and chained
+with `; wc -l ...; jq ... | sort | uniq -c` in the same Bash call. Run the
+`gh api graphql --paginate` call alone with no `--jq`, redirecting to a scratch
+file, then filter that file in a separate call with
+`jq -c '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)'`.
+`jq` reads the stream of per-page documents without `--slurp`.
+
 ## A contributor fork's `origin` makes bare `gh pr` commands miss the PR
 
 In a contributor's clone, `origin` is their own fork, so `gh pr view 4065`

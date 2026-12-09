@@ -79,6 +79,8 @@ RUN THE FOLLOWING CHECKS before you do a commit.
 npm run fmt
 ```
 
+A `//` comment between links of a method chain (`return x\n  // why\n  .replaceAll(...)`) makes oxfmt wrap the whole `return` expression in parentheses and re-indent every link, turning a one-line reorder into a whole-function diff. Put the comment above the `return` instead.
+
 **Linting**
 
 ```sh

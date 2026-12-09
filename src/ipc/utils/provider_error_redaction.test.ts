@@ -103,6 +103,17 @@ describe("redactProviderErrorMessage", () => {
       "postgresql://dbuser:a,b;c&d@example.com/db",
       "postgresql://[redacted]@example.com/db",
     ],
+    [
+      // The secret assignment would otherwise consume the userinfo's `@`.
+      "a connection string password holding a secret assignment",
+      "postgresql://dbuser:private&token=123@example.com/db",
+      "postgresql://[redacted]@example.com/db",
+    ],
+    [
+      "a connection string password holding a secret field",
+      "postgresql://dbuser:private,secret:abc1@example.com/db",
+      "postgresql://[redacted]@example.com/db",
+    ],
   ])("redacts %s", (_case, input, expected) => {
     expect(redactProviderErrorMessage(input)).toBe(expected);
   });
@@ -185,4 +196,20 @@ describe("redactProviderErrorMessage", () => {
     );
     expect(result).toBe(`${padding}https://example.com/callback,`);
   });
+
+  it.each([
+    ["a JSON string", '{"redirect_to":"https://example.com","details":"'],
+    ["angle brackets", "<https://example.com>;"],
+  ])(
+    "keeps a pathless URL in %s whose authority ends before the input bound",
+    (_case, head) => {
+      // The cut falls in the run after `head`; the URL's authority ends at
+      // its closing `"` or `>`, before the cut.
+      const padding = paddingOf(3940);
+      const result = redactProviderErrorMessage(
+        `${padding}${head}${"s".repeat(100)}`,
+      );
+      expect(result).toBe(`${padding}${head}`);
+    },
+  );
 });

@@ -39,16 +39,24 @@ const TOKEN_SHAPE =
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*|\b(?:sbp_|sb_secret_)[A-Za-z0-9_-]{8,}/g;
 
 /**
+ * Characters that end a URL's authority, where its `user:password@` sits.
+ * `"`, `<` and `>` count: a password cannot hold one unencoded, and a JSON
+ * body's `"url":"..."` must not run into a later `"email":"...@..."` field.
+ */
+const URL_AUTHORITY_END_CHARS = String.raw`\s/?#"<>`;
+
+const URL_AUTHORITY_END = new RegExp(`[${URL_AUTHORITY_END_CHARS}]`);
+
+/**
  * `user:password@` in any URL, including Postgres connection strings. The
  * userinfo runs to the last `@` before the authority ends, so a password
- * holding `'`, `,`, `;`, `&` or a raw `@` is redacted whole. `"` still ends
- * it: a password cannot hold one unencoded, and a JSON body's `"url":"..."`
- * must not run into a later `"email":"...@..."` field.
+ * holding `'`, `,`, `;`, `&`, a raw `@` or text shaped like another secret
+ * (`&token=123`) is redacted whole.
  */
-const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"<>]+@/gi;
-
-/** Characters that end a URL's authority, where its `user:password@` sits. */
-const URL_AUTHORITY_END = /[\s/?#]/;
+const URL_USERINFO = new RegExp(
+  String.raw`\b([a-z][a-z0-9+.-]*:\/\/)[^${URL_AUTHORITY_END_CHARS}]+@`,
+  "gi",
+);
 
 /** Characters of a URL scheme, read back from its `://`. */
 const URL_SCHEME_CHAR = /[a-z0-9+.-]/i;
@@ -67,7 +75,11 @@ const OAUTH_CODE_PARAM = /([?&]code=)[^&#\s"'<>]+/gi;
  * instead (see `rules/dyad-errors.md`).
  */
 export function redactProviderErrorMessage(text: string): string {
+  // URL userinfo goes first: a password may hold text another pattern redacts
+  // through to its end (`&token=123@host`), which would take the `@` that
+  // `URL_USERINFO` needs and leave the password's prefix behind.
   return boundProviderErrorText(text)
+    .replaceAll(URL_USERINFO, `$1${REDACTED}@`)
     .replaceAll(CREDENTIAL_HEADER, `$1$2${REDACTED}`)
     .replaceAll(
       SECRET_ASSIGNMENT,
@@ -91,7 +103,6 @@ export function redactProviderErrorMessage(text: string): string {
     )
     .replaceAll(BEARER_TOKEN, `Bearer ${REDACTED}`)
     .replaceAll(TOKEN_SHAPE, REDACTED)
-    .replaceAll(URL_USERINFO, `$1${REDACTED}@`)
     .replaceAll(OAUTH_CODE_PARAM, `$1${REDACTED}`);
 }
 

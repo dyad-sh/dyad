@@ -163,10 +163,15 @@ export function createNativeMutationTracker(
       if (note) notes.push(note);
       // A function put back as it was when the turn began no longer shows
       // as changed, but its deployment still has the discarded edit.
+      // One that still exists but cannot be read is queued too, so the
+      // deploy reports the problem.
+      let existing: Set<string> | undefined;
       for (const [name, deployed] of deployedFingerprints) {
         if (ctx.pendingFunctionDeploys.includes(name)) continue;
         const current = await deps.functionFingerprint(ctx.appPath, name);
-        if (current !== undefined && current !== deployed)
+        if (current === deployed) continue;
+        existing ??= await deps.functionEntries(ctx.appPath, "after");
+        if (current !== undefined || existing?.has(name))
           ctx.pendingFunctionDeploys.push(name);
       }
       return note;

@@ -932,4 +932,52 @@ describe("scheduleHookGeneratedFileSideEffects", () => {
     );
     expect(sinceStart.pendingFunctionDeploys).toEqual(["hello"]);
   });
+
+  it("lists changes from an app folder inside a larger repository", async () => {
+    const repo = await makeRepo();
+    const git = async (...args: string[]) => {
+      const result = await exec(
+        ["-c", "user.name=t", "-c", "user.email=t@t", ...args],
+        repo,
+      );
+      expect(result.exitCode).toBe(0);
+      return result.stdout.trim();
+    };
+    const app = path.join(repo, "packages", "web");
+    const fn = (root: string, name: string) =>
+      path.join(root, "supabase", "functions", name, "index.ts");
+    for (const file of [
+      fn(app, "edited"),
+      fn(app, "staged"),
+      fn(app, "committed"),
+      fn(repo, "outside"),
+    ]) {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, "export {};\n");
+    }
+    await git("add", "-A");
+    await git("commit", "-m", "start");
+    const start = await git("rev-parse", "HEAD");
+    await writeFile(fn(app, "committed"), "export const a = 1;\n");
+    await git("commit", "-am", "during the turn");
+    await writeFile(fn(app, "staged"), "export const a = 1;\n");
+    await git("add", "-A");
+    await writeFile(fn(app, "edited"), "export const a = 1;\n");
+    // Outside the app: not this app's function.
+    await writeFile(fn(repo, "outside"), "export const a = 1;\n");
+
+    const ctx = context(app, { supabaseProjectId: "project-id" });
+    await scheduleHookGeneratedFileSideEffects(
+      ctx,
+      new Set(["edited", "staged", "committed"]),
+      [],
+      "Test",
+      { sinceCommit: start },
+    );
+    expect([...ctx.pendingFunctionDeploys].sort()).toEqual([
+      "committed",
+      "edited",
+      "staged",
+    ]);
+  });
 });

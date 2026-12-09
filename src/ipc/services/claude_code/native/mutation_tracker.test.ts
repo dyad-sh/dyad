@@ -210,8 +210,8 @@ describe("native change tracking", () => {
     await tracker.afterTool("Edit", {
       file_path: "supabase/functions/hello/index.ts",
     });
-    functionFiles.hello = "original";
-    git.tree = "original";
+    functionFiles.hello = "v1";
+    git.tree = "clean";
     await tracker.afterTool("Edit", {
       file_path: "supabase/functions/hello/index.ts",
     });
@@ -222,6 +222,33 @@ describe("native change tracking", () => {
     // Deployed as it is now: nothing left to do.
     git.tree = "other";
     await tracker.afterTool("Edit", { file_path: "src/App.tsx" });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
+  });
+
+  it("deploys a function again when its files cannot be read", async () => {
+    const { git, ctx, deps, tracker, functionFiles } = setup({
+      supabase: true,
+    });
+    let call = 0;
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      if (++call === 1) ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    await tracker.start();
+    functionFiles.hello = "edited";
+    git.tree = "edited";
+    await tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    // Still there, but unreadable.
+    delete functionFiles.hello;
+    git.tree = "unreadable";
+    await tracker.afterTool("Bash", { command: "chmod 000 supabase" });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
+    // Gone: the deletion path handles it, not a redeploy.
+    deps.functionEntries.mockResolvedValue(new Set());
+    git.tree = "deleted";
+    await tracker.afterTool("Bash", { command: "rm -r supabase" });
     expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
   });
 

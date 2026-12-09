@@ -126,9 +126,20 @@ async function collectCurrentChangedPaths(
 ): Promise<Set<string>> {
   const paths = new Set<string>();
   let exceededPathLimit = false;
+  // `--relative` lists paths from the app's folder, which can sit inside a
+  // larger repository, and leaves out changes outside it. `ls-files` does
+  // both already.
   const commands = [
-    ["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--"],
-    ["diff", "--name-only", "-z", "--no-ext-diff", "--"],
+    [
+      "diff",
+      "--cached",
+      "--relative",
+      "--name-only",
+      "-z",
+      "--no-ext-diff",
+      "--",
+    ],
+    ["diff", "--relative", "--name-only", "-z", "--no-ext-diff", "--"],
     ["ls-files", "--others", "--exclude-standard", "-z", "--"],
     // Changes already committed since `sinceCommit` (e.g. a Claude Code turn
     // that ran git commit itself) are no longer dirty but still changed.
@@ -136,6 +147,7 @@ async function collectCurrentChangedPaths(
       ? [
           [
             "diff",
+            "--relative",
             "--name-only",
             "-z",
             "--no-ext-diff",

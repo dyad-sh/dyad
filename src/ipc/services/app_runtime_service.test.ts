@@ -20,6 +20,7 @@ import path from "node:path";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SupabaseTokenRefreshError } from "@/supabase_admin/supabase_errors";
+import { PreviewAuthStatusSchema } from "@/app_run/transport";
 
 const {
   getPnpmMinimumReleaseAgeSupportMock,
@@ -1140,7 +1141,9 @@ describe("executeApp", () => {
 
       it("keeps the preview open after failure and clears the warning on a successful retry", async () => {
         const request = seed();
-        ensure.mockRejectedValueOnce(new Error("private upstream details"));
+        ensure.mockRejectedValueOnce(
+          new Error("Failed to update Auth redirect URLs: Bad Request (400)"),
+        );
         await ensureProxyForRunningApp(request);
         await runningApps.get(42)?.previewAuthRegistration?.settled;
         expect(runningApps.get(42)?.proxyUrl).toBe(
@@ -1153,12 +1156,12 @@ describe("executeApp", () => {
             previewAuth: {
               provider,
               state: "error",
-              message: expect.stringMatching(/restart and retry/i),
+              message:
+                provider === "neon"
+                  ? "Neon could not register this app's preview address: Failed to update Auth redirect URLs: Bad Request (400)"
+                  : "Supabase could not register this app's preview redirect URLs: Failed to update Auth redirect URLs: Bad Request (400)",
             },
           }),
-        );
-        expect(JSON.stringify(safeSendMock.mock.calls)).not.toContain(
-          "private upstream details",
         );
         await reconcile(target);
         await runningApps.get(42)?.previewAuthRegistration?.settled;
@@ -1176,15 +1179,15 @@ describe("executeApp", () => {
         it.each([
           [
             404,
-            "Could not register this app's preview redirect URLs: Supabase token refresh failed. Go to Settings to disconnect Supabase and then reconnect.",
+            "Supabase could not register this app's preview redirect URLs: Supabase token refresh failed. Go to Settings to disconnect Supabase and then reconnect.",
           ],
           [
             429,
-            "Could not register this app's preview redirect URLs: Supabase token refresh failed. Supabase is receiving too many requests. Wait a moment, then try again.",
+            "Supabase could not register this app's preview redirect URLs: Supabase token refresh failed. Supabase is receiving too many requests. Wait a moment, then try again.",
           ],
           [
             503,
-            "Could not register this app's preview redirect URLs: Supabase token refresh failed. Supabase couldn't refresh your connection. Try again in a moment.",
+            "Supabase could not register this app's preview redirect URLs: Supabase token refresh failed. Supabase couldn't refresh your connection. Try again in a moment.",
           ],
         ])(
           "reports the token refresh error when preview registration fails with HTTP %i",
@@ -1201,6 +1204,41 @@ describe("executeApp", () => {
           },
         );
       }
+
+      if (provider === "neon") {
+        it("includes the Neon API's response detail in the preview warning", async () => {
+          ensure.mockRejectedValueOnce(
+            Object.assign(new Error("Request failed with status code 422"), {
+              response: { data: { message: "domain is not allowed" } },
+            }),
+          );
+          await ensureProxyForRunningApp(seed());
+          await runningApps.get(42)?.previewAuthRegistration?.settled;
+
+          expect(runningApps.get(42)?.previewAuth).toEqual({
+            provider: "neon",
+            state: "error",
+            message:
+              "Neon could not register this app's preview address: Request failed with status code 422 domain is not allowed",
+          });
+        });
+      }
+
+      it("bounds a long provider error to the preview status message limit", async () => {
+        ensure.mockRejectedValueOnce(new Error("x".repeat(5000)));
+        await ensureProxyForRunningApp(seed());
+        await runningApps.get(42)?.previewAuthRegistration?.settled;
+
+        const previewAuth = runningApps.get(42)?.previewAuth;
+        expect(previewAuth?.state).toBe("error");
+        const message =
+          previewAuth?.state === "error" ? previewAuth.message : "";
+        expect(message).toHaveLength(2000);
+        expect(message.endsWith("…")).toBe(true);
+        expect(PreviewAuthStatusSchema.safeParse(previewAuth).success).toBe(
+          true,
+        );
+      });
 
       it("cancels the old provider target and ignores its late failure after switching", async () => {
         let failOld!: (error: Error) => void;

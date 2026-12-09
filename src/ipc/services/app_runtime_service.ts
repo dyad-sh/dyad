@@ -58,6 +58,8 @@ import {
 } from "@/state_machines/invocation_ref";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import { SupabaseTokenRefreshError } from "@/supabase_admin/supabase_errors";
+import { getNeonErrorMessage } from "@/neon_admin/neon_errors";
+import { getErrorMessage } from "@/lib/errors";
 import { assertAppFolderExists } from "@/ipc/utils/app_git_repository";
 import { addLog, clearLogs } from "@/lib/log_store";
 import { ProcessOutputLogLimiter } from "@/ipc/utils/process_output_log_limiter";
@@ -597,6 +599,27 @@ async function reconcileRunningPreviewAuth(
   });
 }
 
+/** Matches the `message` bound in `PreviewAuthStatusSchema`. */
+const PREVIEW_AUTH_MESSAGE_MAX_LENGTH = 2000;
+
+/** Shows the provider's own failure so the user can act on it. */
+function previewAuthErrorMessage(
+  provider: PreviewAuthTarget["provider"],
+  error: unknown,
+): string {
+  const message =
+    provider === "neon"
+      ? `Neon could not register this app's preview address: ${getNeonErrorMessage(error)}`
+      : `Supabase could not register this app's preview redirect URLs: ${
+          error instanceof SupabaseTokenRefreshError
+            ? error.userMessage
+            : getErrorMessage(error)
+        }`;
+  return message.length > PREVIEW_AUTH_MESSAGE_MAX_LENGTH
+    ? `${message.slice(0, PREVIEW_AUTH_MESSAGE_MAX_LENGTH - 1)}…`
+    : message;
+}
+
 async function registerPreviewOrigin(
   appId: number,
   appInfo: RunningAppInfo,
@@ -686,18 +709,10 @@ async function registerPreviewOrigin(
     })
     .catch((error) => {
       if (!current()) return;
-      // Provider errors may contain credentials or private data. Only publish
-      // fixed copy to the renderer. A token refresh error's message is fixed
-      // status-specific copy, never the OAuth response text.
       appInfo.previewAuth = {
         provider: target.provider,
         state: "error",
-        message:
-          target.provider === "neon"
-            ? "Neon could not register this app's preview address. OAuth sign-in and authentication redirects may not work. Restart and retry."
-            : error instanceof SupabaseTokenRefreshError
-              ? `Could not register this app's preview redirect URLs: ${error.userMessage}`
-              : "Supabase could not register this app's preview redirect URLs. Authentication redirects may not work. Check your Supabase connection, then restart and retry.",
+        message: previewAuthErrorMessage(target.provider, error),
       };
       logger.warn(
         `${target.provider} preview registration failed for app ${appId}`,

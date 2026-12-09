@@ -190,12 +190,20 @@ export async function nativeToolRefusal(
   return (
     (await pathRefusal(workspace, toolName, file, edits)) ??
     (await pathRefusal(resolved, toolName, real, edits)) ??
-    (toolName === "Grep" ? await grepRefusal(resolved, real, input) : undefined)
+    (toolName === "Grep"
+      ? await grepRefusal(resolved, real, input, await realParent(file))
+      : undefined)
   );
 }
 
 /** The real path of `file`, or of its nearest existing ancestor followed by
  * the segments that do not exist yet. */
+/** The path with its folder resolved but its own name kept, so a symlink
+ * keeps the name it was given. */
+async function realParent(file: string): Promise<string> {
+  return path.join(await realTarget(path.dirname(file)), path.basename(file));
+}
+
 export async function realTarget(file: string): Promise<string> {
   const missing: string[] = [];
   let existing = file;
@@ -371,12 +379,21 @@ async function grepRefusal(
   workspace: NativeWorkspaceContext,
   target: string,
   input: Record<string, unknown>,
+  named: string,
 ): Promise<string | undefined> {
   const roots = dotenvRoots(workspace);
+  // A symlink named outright is searched as the file it points to, so
+  // either name can make it a .env file.
+  const names = (file: string) => (file === target ? [file, named] : [file]);
   // Claude Code skips .git folders unless the call's own glob brings them
   // back, since a later glob wins.
   if (
-    !roots.some((root) => isInside(target, root) || isInside(root, target)) &&
+    !roots.some(
+      (root) =>
+        isInside(target, root) ||
+        isInside(root, target) ||
+        isInside(named, root),
+    ) &&
     splitGlobs(input.glob).length === 0
   )
     return undefined;
@@ -385,12 +402,13 @@ async function grepRefusal(
     workspace.appPath,
     nativeGrepArgs(input, target),
     (name) =>
+      name === target ||
       isDotenvFilePath(name) ||
       DYAD_FOLDER.test(name) ||
       isGitMetadataPath(name),
   );
   if ("unchecked" in result)
-    return `Dyad keeps .env values out of the conversation and could not check which files this search matches (${result.unchecked}). Search a narrower path, or add "!**/.env*" to the glob.`;
+    return `Dyad could not check which files this search matches (${result.unchecked}), so it did not run it. Search a narrower path, or add "!**/.env*" and "!.git" to the end of the glob.`;
 
   const root = (await stat(target).catch(() => undefined))?.isDirectory()
     ? target
@@ -414,9 +432,10 @@ async function grepRefusal(
       );
       if (internal) return internal;
     }
-    if (!roots.some((root) => isInside(file, root))) continue;
+    if (!names(file).some((name) => roots.some((root) => isInside(name, root))))
+      continue;
     if (
-      isDotenvFilePath(file) ||
+      names(file).some(isDotenvFilePath) ||
       (inMediaFolder(workspace, file) &&
         (stored ??= await storedDotenvAttachments(workspace)).has(
           comparable(file),

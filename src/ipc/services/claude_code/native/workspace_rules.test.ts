@@ -211,6 +211,21 @@ describe("native workspace rules", () => {
       const env = await refusal("Read", { file_path: "notes.txt" });
       expect(env).toMatch(/redacted/);
       expect(env).not.toContain("secret-value");
+      // A .env name pointing at a file with another name.
+      await writeFile(path.join(app, "credentials"), "TOKEN=sk_linked_1\n");
+      await symlink(
+        path.join(app, "credentials"),
+        path.join(app, ".env.local"),
+      );
+      for (const target of [".env.local", "notes.txt"]) {
+        const search = await refusal("Grep", {
+          pattern: "TOKEN",
+          path: target,
+          output_mode: "content",
+        });
+        expect(search).toMatch(/did not run this search/);
+        expect(search).not.toMatch(/sk_linked_1|secret-value/);
+      }
     },
   );
 

@@ -304,7 +304,7 @@ For a single body field, `-F body=@path/to/body.md` is simpler than `--input`: i
 
 That `-F body=@...` form is specific to `gh api`. For a top-level PR comment, use `gh pr comment <number> --body-file path/to/body.md`; `gh pr comment -F body=@...` treats the value as a filename and fails with `no such file or directory`.
 
-`jq` is not installed in this environment — use `gh`'s built-in `--jq` flag for JSON extraction, or a Python script for larger parsing (see the sandbox note in `AGENTS.md`: inline `python3 -c` is blocked and scripts must live under `.claude/`).
+`jq` is not installed on every machine: check `command -v jq` first. Without it, use `gh`'s built-in `--jq` flag for JSON extraction, or a Python script for larger parsing (see the sandbox note in `AGENTS.md`: inline `python3 -c` is blocked and scripts must live under `.claude/`).
 
 ## Adding labels to PRs
 

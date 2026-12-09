@@ -191,19 +191,16 @@ export async function nativeToolRefusal(
     (await pathRefusal(workspace, toolName, file, edits)) ??
     (await pathRefusal(resolved, toolName, real, edits)) ??
     (toolName === "Grep"
-      ? await grepRefusal(resolved, real, input, await realParent(file))
+      ? await grepRefusal(resolved, real, input, {
+          file,
+          roots: dotenvRoots(workspace),
+        })
       : undefined)
   );
 }
 
 /** The real path of `file`, or of its nearest existing ancestor followed by
  * the segments that do not exist yet. */
-/** The path with its folder resolved but its own name kept, so a symlink
- * keeps the name it was given. */
-async function realParent(file: string): Promise<string> {
-  return path.join(await realTarget(path.dirname(file)), path.basename(file));
-}
-
 export async function realTarget(file: string): Promise<string> {
   const missing: string[] = [];
   let existing = file;
@@ -379,12 +376,16 @@ async function grepRefusal(
   workspace: NativeWorkspaceContext,
   target: string,
   input: Record<string, unknown>,
-  named: string,
+  written: { file: string; roots: string[] },
 ): Promise<string | undefined> {
-  const roots = dotenvRoots(workspace);
-  // A symlink named outright is searched as the file it points to, so
-  // either name can make it a .env file.
-  const names = (file: string) => (file === target ? [file, named] : [file]);
+  const roots = [...dotenvRoots(workspace), ...written.roots];
+  // Ripgrep follows a symlink Claude names outright, file or folder. A match
+  // is checked at its real path and at the path Claude wrote, so a .env
+  // file reached through a link is still caught.
+  const names = (file: string) =>
+    isInside(file, target)
+      ? [file, path.join(written.file, path.relative(target, file))]
+      : [file];
   // Claude Code skips .git folders unless the call's own glob brings them
   // back, since a later glob wins.
   if (
@@ -392,7 +393,7 @@ async function grepRefusal(
       (root) =>
         isInside(target, root) ||
         isInside(root, target) ||
-        isInside(named, root),
+        isInside(written.file, root),
     ) &&
     splitGlobs(input.glob).length === 0
   )

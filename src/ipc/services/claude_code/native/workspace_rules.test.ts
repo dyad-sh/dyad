@@ -226,6 +226,20 @@ describe("native workspace rules", () => {
         expect(search).toMatch(/did not run this search/);
         expect(search).not.toMatch(/sk_linked_1|secret-value/);
       }
+      // A .env file in a folder outside the app, reached through a link.
+      const outside = path.join(root, "outside");
+      await mkdir(outside, { recursive: true });
+      await writeFile(path.join(outside, ".env"), "TOKEN=sk_outside_1\n");
+      await symlink(outside, path.join(app, "config"));
+      for (const target of ["config/.env", "config"]) {
+        const search = await refusal("Grep", {
+          pattern: "TOKEN",
+          path: target,
+          output_mode: "content",
+        });
+        expect(search).toMatch(/did not run this search/);
+        expect(search).not.toContain("sk_outside_1");
+      }
     },
   );
 

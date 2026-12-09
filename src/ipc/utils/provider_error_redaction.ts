@@ -7,18 +7,28 @@ const MAX_PROVIDER_ERROR_INPUT_LENGTH = 4000;
 
 const REDACTED = "[redacted]";
 
+/** Characters that end an unquoted credential value. */
+const VALUE_DELIMITER = /[\s"',;&]/;
+
 /** Header lines whose whole value is a credential. */
 const CREDENTIAL_HEADER =
-  /\b((?:proxy-)?authorization|set-cookie|cookie|x-api-key|apikey)(\s*:\s*)[^\r\n]*/gi;
+  /\b((?:proxy-)?authorization|set-cookie|cookie|(?:x-)?api-?key)(\s*:\s*)[^\r\n]*/gi;
 
 /**
- * `name=value`, or a quoted `"name": value`, where the name ends in a word
- * that marks a secret. An unquoted `name: value` is left alone so prose such
- * as "Invalid token: it has expired" keeps its explanation; credential header
- * lines and token shapes are caught by the other passes.
+ * `name=value` or `name: value` where the name ends in a word that marks a
+ * secret; an unquoted `name: value` only counts when the value passes
+ * `CREDENTIAL_LIKE_VALUE`. A quoted value may lack its closing quote (cut-off
+ * provider text), so it then runs to the end of the line.
  */
 const SECRET_ASSIGNMENT =
-  /(?<![\w.-])(["']?)([\w.-]*?(?:key|token|secret|password|passwd|pwd|credentials?|cookie|authorization|signature|jwt))\1(\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|(?:Bearer|Basic|Token)\s+[^\s"',;&]+|[^\s"',;&]+)/gi;
+  /(?<![\w.-])(["']?)([\w.-]*?(?:key|token|secret|password|passwd|pwd|credentials?|cookie|authorization|signature|jwt))\1(\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|(?:Bearer|Basic|Token)\s+[^\s"',;&]+|[^\s"',;&]+)/gi;
+
+/**
+ * Whether an unquoted `name: value` holds a credential. Credentials carry a
+ * digit; prose such as "Invalid token: it has expired" or GoTrue's "Invalid
+ * Refresh Token: Refresh Token Not Found" does not, and keeps its explanation.
+ */
+const CREDENTIAL_LIKE_VALUE = /\d/;
 
 /** A bearer credential; real tokens contain a digit or punctuation. */
 const BEARER_TOKEN =
@@ -45,8 +55,7 @@ const OAUTH_CODE_PARAM = /([?&]code=)[^&#\s"'<>]+/gi;
  * instead (see `rules/dyad-errors.md`).
  */
 export function redactProviderErrorMessage(text: string): string {
-  return text
-    .slice(0, MAX_PROVIDER_ERROR_INPUT_LENGTH)
+  return boundProviderErrorText(text)
     .replaceAll(CREDENTIAL_HEADER, `$1$2${REDACTED}`)
     .replaceAll(
       SECRET_ASSIGNMENT,
@@ -57,7 +66,13 @@ export function redactProviderErrorMessage(text: string): string {
         separator: string,
         value: string,
       ) => {
-        if (!quote && !separator.includes("=")) return match;
+        if (
+          !quote &&
+          !separator.includes("=") &&
+          !CREDENTIAL_LIKE_VALUE.test(value)
+        ) {
+          return match;
+        }
         const valueQuote = value[0] === '"' || value[0] === "'" ? value[0] : "";
         return `${quote}${name}${quote}${separator}${valueQuote}${REDACTED}${valueQuote}`;
       },
@@ -66,4 +81,19 @@ export function redactProviderErrorMessage(text: string): string {
     .replaceAll(TOKEN_SHAPE, REDACTED)
     .replaceAll(URL_USERINFO, `$1${REDACTED}@`)
     .replaceAll(OAUTH_CODE_PARAM, `$1${REDACTED}`);
+}
+
+/**
+ * Cuts untrusted text to the sanitizer's input bound. A cut inside a
+ * credential leaves a prefix no pattern recognizes (a URL's `user:pass`
+ * before its `@`, a token before the digit or signature that marks it), so
+ * the partial value at the cut is dropped rather than shown.
+ */
+function boundProviderErrorText(text: string): string {
+  if (text.length <= MAX_PROVIDER_ERROR_INPUT_LENGTH) return text;
+  let end = MAX_PROVIDER_ERROR_INPUT_LENGTH;
+  if (!VALUE_DELIMITER.test(text[end])) {
+    while (end > 0 && !VALUE_DELIMITER.test(text[end - 1])) end--;
+  }
+  return text.slice(0, end);
 }

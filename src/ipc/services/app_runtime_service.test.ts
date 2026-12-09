@@ -1226,7 +1226,7 @@ describe("executeApp", () => {
       }
 
       it("bounds a long provider error to the preview status message limit", async () => {
-        ensure.mockRejectedValueOnce(new Error("x".repeat(5000)));
+        ensure.mockRejectedValueOnce(new Error("word ".repeat(1000)));
         await ensureProxyForRunningApp(seed());
         await runningApps.get(42)?.previewAuthRegistration?.settled;
 

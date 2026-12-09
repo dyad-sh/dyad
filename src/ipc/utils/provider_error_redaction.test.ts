@@ -22,6 +22,7 @@ describe("redactProviderErrorMessage", () => {
       "Cookie: [redacted]",
     ],
     ["api key header", "x-api-key: abc123", "x-api-key: [redacted]"],
+    ["api-key header", "api-key: abcdef", "api-key: [redacted]"],
     [
       "bearer token in prose",
       "sent with Bearer abc123.def456 and was rejected",
@@ -46,6 +47,21 @@ describe("redactProviderErrorMessage", () => {
       "unquoted assignments",
       "api_key=abc123 apiKey=def456 password='hunter 2' ok",
       "api_key=[redacted] apiKey=[redacted] password='[redacted]' ok",
+    ],
+    [
+      "unquoted colon fields with credential values",
+      "api_key: abc123 refresh_token:def456 ok",
+      "api_key: [redacted] refresh_token:[redacted] ok",
+    ],
+    [
+      "quoted JSON value without its closing quote",
+      '{"access_token":"secret-token-123',
+      '{"access_token":"[redacted]"',
+    ],
+    [
+      "quoted value whose closing quote is on a later line",
+      "password='hunter 2\nnext line",
+      "password='[redacted]'\nnext line",
     ],
     [
       "secret query parameters",
@@ -80,6 +96,8 @@ describe("redactProviderErrorMessage", () => {
     "Failed to update Auth redirect URLs: Bad Request (400): Redirect URL http://app-42.localhost:32100/** is not allowed",
     "Request failed with status code 422 domain is not allowed",
     "Invalid token: it has expired. Reconnect Supabase.",
+    "Invalid token: expired.",
+    "Invalid Refresh Token: Refresh Token Not Found",
     "status_code=400 error_code=invalid_redirect token_type=bearer",
     "Bearer authentication required",
     "See https://supabase.com/docs/guides/auth/redirect-urls for details",
@@ -90,6 +108,34 @@ describe("redactProviderErrorMessage", () => {
   });
 
   it("bounds untrusted input before sanitizing it", () => {
-    expect(redactProviderErrorMessage("a.".repeat(10_000)).length).toBe(4000);
+    expect(redactProviderErrorMessage("word ".repeat(10_000)).length).toBe(
+      4000,
+    );
+  });
+
+  it("drops an unbroken run the input bound cuts through", () => {
+    // No pattern can tell whether the prefix of an unbroken run is a secret.
+    expect(redactProviderErrorMessage("a.".repeat(10_000))).toBe("");
+  });
+
+  /** Text that ends `length` characters in, so what follows meets the cut. */
+  const paddingOf = (length: number) => `${"x".repeat(length - 1)} `;
+
+  it("redacts a quoted credential the input bound cuts through", () => {
+    // The cut keeps `{"access_token":"sss`, three characters of the value.
+    const padding = paddingOf(3980);
+    const result = redactProviderErrorMessage(
+      `${padding}{"access_token":"${"s".repeat(100)}"}`,
+    );
+    expect(result).toBe(`${padding}{"access_token":"[redacted]"`);
+  });
+
+  it("drops a URL credential the input bound cuts through", () => {
+    // The cut keeps `postgresql://neondb_owner:npg_sec`, before its `@`.
+    const padding = paddingOf(3967);
+    const result = redactProviderErrorMessage(
+      `${padding}postgresql://neondb_owner:npg_secret@ep-cool-1.neon.tech/neondb`,
+    );
+    expect(result).toBe(padding);
   });
 });

@@ -1045,8 +1045,10 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
         content: [{ type: "text", text: turn.prompt }, ...(turn.content ?? [])],
       },
     });
+    // A stopped turn gives no answer, so a message sent while the CLI shuts
+    // down would be lost.
     turn.onInputReady?.((text) =>
-      !steeringOpen || resultReceived
+      !steeringOpen || resultReceived || turn.signal.aborted
         ? false
         : writeLine({
             type: "user",

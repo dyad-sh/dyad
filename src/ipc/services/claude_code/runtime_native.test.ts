@@ -203,6 +203,8 @@ describe("native Claude Code turns", () => {
     directories.push(directory);
     const abort = new AbortController();
     let handlerDone = false;
+    let send: ((text: string) => boolean) | undefined;
+    let sentAfterStop: boolean | undefined;
     await runClaudeTurn({
       cwd: directory,
       prompt: "start a watcher",
@@ -214,12 +216,17 @@ describe("native Claude Code turns", () => {
       native,
       command: { executable: process.execPath, args: [fakeCli] },
       onEvent: async () => {},
+      onInputReady: (sender) => {
+        send = sender;
+      },
       onControlRequest: async (request) => {
         if (request.subtype === "can_use_tool")
           return { behavior: "allow", updatedInput: request.input };
         if (request.callback_id === "post") {
           // The user stops the turn while a PostToolUse hook is still working.
           abort.abort();
+          // A stopped turn takes no more messages, so Send now resubmits it.
+          sentAfterStop = send?.("Also add a footer");
           await new Promise((resolve) => setTimeout(resolve, 500));
           handlerDone = true;
         }
@@ -227,6 +234,7 @@ describe("native Claude Code turns", () => {
       },
     });
     expect(handlerDone).toBe(true);
+    expect(sentAfterStop).toBe(false);
   });
 
   it("ignores a permission request read after the CLI exited", async () => {

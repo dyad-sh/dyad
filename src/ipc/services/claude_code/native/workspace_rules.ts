@@ -1,12 +1,5 @@
 import path from "node:path";
-import {
-  lstat,
-  readdir,
-  readFile,
-  readlink,
-  realpath,
-  stat,
-} from "node:fs/promises";
+import { lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { isDyadError } from "@/errors/dyad_error";
 import { assertNoActiveRecording } from "@/ipc/services/recording_registry";
 import { assertAppBlueprintApproved } from "@/pro/main/ipc/handlers/local_agent/tools/tool_invocation";
@@ -17,6 +10,8 @@ import {
   redactDotenvValues,
 } from "@/utils/dotenv_redaction";
 import { isGitMetadataPath } from "@/ipc/utils/path_utils";
+import { getRgExecutablePath } from "@/ipc/utils/ripgrep_utils";
+import { matchedFiles, nativeGrepArgs } from "./grep_guard";
 import {
   getDyadMediaDir,
   listStoredAttachments,
@@ -190,15 +185,12 @@ export async function nativeToolRefusal(
   // Check the path as written and as the file system resolves it, as
   // Dyad's own tools do: a symlink inside the app must not reach another
   // app, a referenced app, Git metadata or a .env file.
+  const resolved = await resolvedWorkspace(workspace);
+  const real = await realTarget(file);
   return (
-    (await pathRefusal(workspace, toolName, file, edits, input)) ??
-    (await pathRefusal(
-      await resolvedWorkspace(workspace),
-      toolName,
-      await realTarget(file),
-      edits,
-      input,
-    ))
+    (await pathRefusal(workspace, toolName, file, edits)) ??
+    (await pathRefusal(resolved, toolName, real, edits)) ??
+    (toolName === "Grep" ? await grepRefusal(resolved, real, input) : undefined)
   );
 }
 
@@ -261,7 +253,6 @@ async function pathRefusal(
   toolName: string,
   file: string,
   edits: boolean,
-  input: Record<string, unknown>,
 ): Promise<string | undefined> {
   const referenced = [...workspace.referencedApps.entries()].find(([, app]) =>
     isInside(file, app),
@@ -277,7 +268,10 @@ async function pathRefusal(
           fullFilePath: file,
           appName: name,
         }),
-      ) ?? (await dotenvRefusal(toolName, file, input))
+      ) ??
+      (toolName === "Read"
+        ? await readDotenvRefusal(workspace, file)
+        : undefined)
     );
   }
 
@@ -303,178 +297,129 @@ async function pathRefusal(
   if (isGitMetadataPath(file))
     return "Cannot access Git metadata through file tools.";
 
-  // The app's .env files, and the copies in chat worktrees, are redacted.
-  if (
-    !edits &&
-    (own ||
-      inside(workspace.originalAppPath) ||
-      inside(workspace.chatWorkspacesRoot))
-  ) {
-    return dotenvRefusal(toolName, file, input, {
-      storedDotenv: await storedDotenvAttachments(workspace, file),
-    });
-  }
-  // A search of a parent folder still reaches those .env files.
-  if (toolName === "Grep") {
-    const reached = [
-      workspace.appPath,
-      workspace.repairRepositoryPath,
-      workspace.originalAppPath,
-      workspace.chatWorkspacesRoot,
-      ...workspace.referencedApps.values(),
-    ].filter(
-      (folder): folder is string =>
-        folder !== undefined && isInside(folder, file),
-    );
-    if (reached.length)
-      return dotenvRefusal(toolName, file, input, { walkRoots: reached });
-  }
+  // .env files in any Dyad app, or in a chat's copy of one, are redacted.
+  if (toolName === "Read" && dotenvRoots(workspace).some(inside))
+    return readDotenvRefusal(workspace, file);
   return undefined;
+}
+
+/** The folders whose .env files Dyad keeps out of the conversation. */
+function dotenvRoots(workspace: NativeWorkspaceContext): string[] {
+  return [
+    workspace.appPath,
+    workspace.repairRepositoryPath,
+    workspace.originalAppPath,
+    workspace.chatWorkspacesRoot,
+    workspace.appsRoot,
+    ...workspace.otherAppPaths,
+    ...workspace.referencedApps.values(),
+  ].filter((folder): folder is string => folder !== undefined);
 }
 
 /**
  * Uploaded files are stored under a hash, so an uploaded .env file is known
- * only from the attachment list. Returns those inside the target's folder.
+ * only from the attachment list.
  */
 async function storedDotenvAttachments(
   workspace: NativeWorkspaceContext,
-  file: string,
-): Promise<Set<string> | undefined> {
+): Promise<Set<string>> {
   const found = new Set<string>();
   for (const app of [workspace.appPath, workspace.originalAppPath]) {
-    if (!app || !isInside(file, getDyadMediaDir(app))) continue;
+    if (!app) continue;
     const attachments = await listStoredAttachments(app).catch(() => []);
     for (const attachment of attachments)
       if (isDotenvAttachment(attachment))
         found.add(comparable(attachment.filePath));
   }
-  return found.size ? found : undefined;
+  return found;
 }
 
-/** Keeps .env values out of Read and Grep results. */
-async function dotenvRefusal(
-  toolName: string,
+function inMediaFolder(workspace: NativeWorkspaceContext, file: string) {
+  return [workspace.appPath, workspace.originalAppPath].some(
+    (app) => app !== undefined && isInside(file, getDyadMediaDir(app)),
+  );
+}
+
+async function readDotenvRefusal(
+  workspace: NativeWorkspaceContext,
   file: string,
-  input: Record<string, unknown>,
-  options: DotenvSearchOptions = {},
 ): Promise<string | undefined> {
-  const isDotenv = dotenvCheck(options.storedDotenv);
-  if (toolName === "Read" && isDotenv(file)) {
-    const redacted = await redactedDotenv(file);
-    return redacted === undefined
-      ? "Dyad keeps .env values out of the conversation. Ask the user for a value you need."
-      : `Dyad keeps .env values out of the conversation, so it did not read this file directly. Its contents with values redacted:\n\n${redacted}`;
-  }
-  if (toolName !== "Grep") return undefined;
-  const found = await dotenvGrepMatches(file, input, options);
-  if (!found) return undefined;
-  if (found === "unchecked")
-    return 'Dyad keeps .env values out of the conversation and could not check every folder this search covers for .env files. Search a narrower path, or add glob "!**/.env*".';
-  return `Dyad keeps .env values out of the conversation, so it did not run this search: it matches .env files. Their contents with values redacted:\n\n${found.join("\n\n")}\n\nTo search the other files, repeat the search with glob "!**/.env*".`;
+  if (
+    !isDotenvFilePath(file) &&
+    !(
+      inMediaFolder(workspace, file) &&
+      (await storedDotenvAttachments(workspace)).has(comparable(file))
+    )
+  )
+    return undefined;
+  const redacted = await redactedDotenv(file);
+  return redacted === undefined
+    ? "Dyad keeps .env values out of the conversation. Ask the user for a value you need."
+    : `Dyad keeps .env values out of the conversation, so it did not read this file directly. Its contents with values redacted:\n\n${redacted}`;
 }
 
-const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git", ".dyad"]);
-const MAX_SEARCHED_ENTRIES = 20_000;
-
-interface DotenvSearchOptions {
-  maxEntries?: number;
-  /** Uploaded .env files, stored under a hash name. */
-  storedDotenv?: ReadonlySet<string>;
-  /** The folders to check when the search covers more than them. */
-  walkRoots?: readonly string[];
-}
-
-function dotenvCheck(stored: ReadonlySet<string> | undefined) {
-  return (file: string) =>
-    isDotenvFilePath(file) || (stored?.has(comparable(file)) ?? false);
-}
-
-/** Pattern syntax ripgrep supports but JavaScript reads differently or not at
- * all (POSIX classes, Unicode classes without the u flag, inline flags,
- * \A and \z anchors). */
-const RIPGREP_ONLY_SYNTAX = /\[\[:|\\[pP]\{|\(\?[a-zA-Z-]|\\[Az]/;
+/** A path inside a `.dyad` folder. */
+const DYAD_FOLDER = /(^|[\\/])\.dyad([\\/]|$)/;
 
 /**
- * The .env files a Claude Code Grep would show lines from, each with its
- * values redacted; "unchecked" when Dyad could not look at every folder the
- * search covers; or `undefined` when the search shows no .env line. Claude
- * Code's Grep searches hidden files, so a search of the app folder reaches
- * its .env files.
+ * Refuses a Grep that would show lines from a protected .env file or a
+ * referenced app's internal files. Dyad runs the same ripgrep search first,
+ * listing only the matching files, so ripgrep itself decides which files the
+ * pattern, globs and file type reach.
  */
-export async function dotenvGrepMatches(
+async function grepRefusal(
+  workspace: NativeWorkspaceContext,
   target: string,
   input: Record<string, unknown>,
-  {
-    maxEntries = MAX_SEARCHED_ENTRIES,
-    storedDotenv,
-    walkRoots,
-  }: DotenvSearchOptions = {},
-): Promise<string[] | "unchecked" | undefined> {
-  const isDotenv = dotenvCheck(storedDotenv);
-  // A file type (--type) never selects dotenv files.
-  if (typeof input.type === "string" && input.type) return undefined;
-  const glob = typeof input.glob === "string" ? input.glob.trim() : "";
-  const info = await stat(target).catch(() => undefined);
-  const root = info?.isDirectory() ? target : path.dirname(target);
-  const globMatches = (file: string, pattern: string) =>
-    path.matchesGlob(path.relative(root, file), pattern) ||
-    path.matchesGlob(path.basename(file), pattern);
-  const selected = (file: string) =>
-    !glob ||
-    (glob.startsWith("!")
-      ? !globMatches(file, glob.slice(1))
-      : globMatches(file, glob));
+): Promise<string | undefined> {
+  const roots = dotenvRoots(workspace);
+  if (!roots.some((root) => isInside(target, root) || isInside(root, target)))
+    return undefined;
+  const result = await matchedFiles(
+    getRgExecutablePath(),
+    workspace.appPath,
+    nativeGrepArgs(input, target),
+    (name) => isDotenvFilePath(name) || DYAD_FOLDER.test(name),
+  );
+  if ("unchecked" in result)
+    return `Dyad keeps .env values out of the conversation and could not check which files this search matches (${result.unchecked}). Search a narrower path, or add "!**/.env*" to the glob.`;
 
-  const files: string[] = [];
-  if (info?.isFile()) {
-    if (isDotenv(target)) files.push(target);
-  } else if (info?.isDirectory()) {
-    let seen = 0;
-    const walk = async (dir: string): Promise<boolean> => {
-      const entries = await readdir(dir, { withFileTypes: true }).catch(
-        () => [],
+  let stored: Set<string> | undefined;
+  const dotenv: string[] = [];
+  for (const name of result.files) {
+    const file = path.resolve(workspace.appPath, name);
+    const referenced = [...workspace.referencedApps].find(([, app]) =>
+      isInside(file, app),
+    );
+    if (referenced && !isInside(file, workspace.appPath)) {
+      const internal = refusal(() =>
+        assertDyadInternalAccessAllowed({
+          targetAppPath: referenced[1],
+          fullFilePath: file,
+          appName: referenced[0],
+        }),
       );
-      for (const entry of entries) {
-        if (++seen > maxEntries) return false;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          if (!SKIPPED_DIRECTORIES.has(entry.name) && !(await walk(full)))
-            return false;
-        } else if (entry.isFile() && isDotenv(full)) {
-          files.push(full);
-        }
-      }
-      return true;
-    };
-    for (const folder of walkRoots ?? [target])
-      if (!(await walk(folder))) return "unchecked";
-  }
-
-  const pattern = typeof input.pattern === "string" ? input.pattern : "";
-  let matches: (line: string) => boolean = () => true;
-  // A multiline search can match across lines, which a line-by-line check
-  // cannot see: assume it matches.
-  if (input.multiline !== true && !RIPGREP_ONLY_SYNTAX.test(pattern)) {
-    try {
-      const regex = new RegExp(pattern, input["-i"] === true ? "i" : "");
-      matches = (line) => regex.test(line);
-    } catch {
-      // Not a JavaScript regex: assume it could match.
+      if (internal) return internal;
     }
+    if (!roots.some((root) => isInside(file, root))) continue;
+    if (
+      isDotenvFilePath(file) ||
+      (inMediaFolder(workspace, file) &&
+        (stored ??= await storedDotenvAttachments(workspace)).has(
+          comparable(file),
+        ))
+    )
+      dotenv.push(file);
   }
-  const found: string[] = [];
-  for (const file of files.filter(selected)) {
-    const content = await readFile(file, "utf8").catch(() => "");
-    if (!content.split(/\r?\n/).some((line) => line.trim() && matches(line)))
-      continue;
-    // The whole file is redacted at once: a quoted value can span lines.
-    const redacted = redactDotenvValues(content).slice(
-      0,
-      MAX_REDACTED_DOTENV_CHARS,
-    );
-    found.push(
-      `${path.relative(root, file) || path.basename(file)}:\n${redacted.trimEnd()}`,
-    );
-  }
-  return found.length ? found.slice(0, 20) : undefined;
+  if (!dotenv.length) return undefined;
+  const root = (await stat(target).catch(() => undefined))?.isDirectory()
+    ? target
+    : path.dirname(target);
+  const shown = await Promise.all(
+    dotenv.slice(0, 20).map(async (file) => {
+      const redacted = (await redactedDotenv(file)) ?? "";
+      return `${path.relative(root, file) || path.basename(file)}:\n${redacted.trimEnd()}`;
+    }),
+  );
+  return `Dyad keeps .env values out of the conversation, so it did not run this search: it matches .env files. Their contents with values redacted:\n\n${shown.join("\n\n")}\n\nTo search the other files, add "!**/.env*" to the glob.`;
 }

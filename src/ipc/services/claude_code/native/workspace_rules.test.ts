@@ -2,7 +2,7 @@
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   appendAttachmentManifestEntries,
   getDyadMediaDir,
@@ -13,13 +13,25 @@ import {
   setAppBlueprintForChat,
 } from "@/ipc/handlers/app_blueprint_handlers";
 import {
-  dotenvGrepMatches,
   isInside,
   isPackageInstallCommand,
   isPlaywrightTestCommand,
   nativeToolRefusal,
   type NativeWorkspaceContext,
 } from "./workspace_rules";
+
+// The real ripgrep binary, as Dyad's own grep tests use.
+vi.mock("@/ipc/utils/ripgrep_utils", () => ({
+  getRgExecutablePath: () =>
+    path.join(
+      process.cwd(),
+      "node_modules",
+      "@vscode",
+      "ripgrep",
+      "bin",
+      process.platform === "win32" ? "rg.exe" : "rg",
+    ),
+}));
 
 let root: string;
 let workspace: NativeWorkspaceContext;
@@ -220,7 +232,7 @@ describe("native workspace rules", () => {
     ]) {
       const reason = await refusal("Grep", input);
       expect(reason).toMatch(/did not run this search/);
-      expect(reason).toContain('glob "!**/.env*"');
+      expect(reason).toContain('add "!**/.env*" to the glob');
       expect(reason).not.toContain("sk_secret_1");
     }
     // Searches that cannot show a .env line run as usual.
@@ -247,16 +259,60 @@ describe("native workspace rules", () => {
     expect(quoted).not.toContain("private-token-fragment");
   });
 
-  it("refuses a Grep when it cannot check every folder for .env files", async () => {
-    await mkdir(path.join(workspace.appPath, "a", "b"), { recursive: true });
-    await writeFile(path.join(workspace.appPath, "a", "b", "x.ts"), "");
+  it("refuses a Grep that ripgrep cannot run", async () => {
+    expect(await refusal("Grep", { pattern: "(" })).toMatch(
+      /could not check which files this search matches/,
+    );
+  });
+
+  it("follows ripgrep's own glob and file type rules", async () => {
+    await writeFile(
+      path.join(workspace.appPath, ".env"),
+      "API_KEY=sk_glob_1\n",
+    );
+    await writeFile(
+      path.join(workspace.appPath, ".env.json"),
+      '{"API_KEY": "sk_json_1"}\n',
+    );
+    for (const input of [
+      // ripgrep's "*" matches dotfiles; Node's glob matching does not.
+      { pattern: "API_KEY", glob: "*" },
+      { pattern: "API_KEY", type: "json" },
+      // A file named outright is searched whatever its type or glob.
+      { pattern: "API_KEY", path: ".env", type: "ts" },
+      // Claude Code splits globs on commas and spaces.
+      { pattern: "API_KEY", glob: "*.ts,.env" },
+    ]) {
+      const reason = await refusal("Grep", input);
+      expect(reason).toMatch(/did not run this search/);
+      expect(reason).not.toMatch(/sk_glob_1|sk_json_1/);
+    }
+  });
+
+  it("keeps a referenced app's internal files out of Grep", async () => {
+    const ref = path.join(root, "apps", "ref");
+    await writeFile(path.join(ref, ".dyad", "notes.md"), "private plan\n");
     expect(
-      await dotenvGrepMatches(
-        workspace.appPath,
-        { pattern: "x" },
-        { maxEntries: 2 },
-      ),
-    ).toBe("unchecked");
+      await refusal("Grep", {
+        pattern: "private",
+        path: ref,
+        glob: "**/.dyad/**",
+      }),
+    ).toMatch(/\.dyad/);
+    expect(
+      await refusal("Grep", { pattern: "nothing-matches", path: ref }),
+    ).toBeUndefined();
+  });
+
+  it("redacts other Dyad apps' .env files", async () => {
+    const other = path.join(root, "apps", "other");
+    await writeFile(path.join(other, ".env"), "OTHER_KEY=sk_other_1\n");
+    const read = await refusal("Read", { file_path: path.join(other, ".env") });
+    expect(read).toMatch(/values redacted/);
+    expect(read).not.toContain("sk_other_1");
+    const search = await refusal("Grep", { pattern: "OTHER_KEY", path: ".." });
+    expect(search).toMatch(/did not run this search/);
+    expect(search).not.toContain("sk_other_1");
   });
 
   it("checks Grep searches of a folder that contains the app", async () => {
@@ -273,7 +329,7 @@ describe("native workspace rules", () => {
     ).toBeUndefined();
   });
 
-  it("assumes a multiline Grep can match a .env file", async () => {
+  it("checks multiline Grep patterns that span .env lines", async () => {
     await writeFile(
       path.join(workspace.appPath, ".env"),
       "API_KEY=sk_multi_1\nNAME=x\n",
@@ -284,6 +340,9 @@ describe("native workspace rules", () => {
     });
     expect(result).toMatch(/did not run this search/);
     expect(result).not.toContain("sk_multi_1");
+    expect(
+      await refusal("Grep", { pattern: "NAME=.*\\nAPI_KEY", multiline: true }),
+    ).toBeUndefined();
   });
 
   it("redacts an uploaded .env file stored under a hash name", async () => {

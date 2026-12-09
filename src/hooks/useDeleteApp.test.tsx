@@ -4,6 +4,7 @@ import { createStore, Provider } from "jotai";
 import type { PropsWithChildren } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { dismissedNeonReconnectionAppIdsAtom } from "@/atoms/neonAtoms";
+import { dismissedSupabaseReconnectionAppIdsAtom } from "@/atoms/supabaseAtoms";
 import { useDeleteApp, useDeleteApps } from "./useDeleteApp";
 
 const h = vi.hoisted(() => ({ deleteApp: vi.fn(), deleteApps: vi.fn() }));
@@ -23,6 +24,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   store = createStore();
   store.set(dismissedNeonReconnectionAppIdsAtom, new Set([1, 2, 3]));
+  store.set(dismissedSupabaseReconnectionAppIdsAtom, new Set([1, 2, 3]));
   client = new QueryClient();
 });
 afterEach(() => {
@@ -53,6 +55,9 @@ it("clears only the deleted app's dismissal after deletion succeeds", async () =
   expect(store.get(dismissedNeonReconnectionAppIdsAtom)).toEqual(
     new Set([2, 3]),
   );
+  expect(store.get(dismissedSupabaseReconnectionAppIdsAtom)).toEqual(
+    new Set([2, 3]),
+  );
 });
 
 it("retains the dismissal when deletion fails", async () => {
@@ -81,6 +86,9 @@ it("clears successful bulk deletions while retaining failed and unrelated apps",
   });
   expect(h.deleteApps).toHaveBeenCalledWith({ appIds: [1, 2] });
   expect(store.get(dismissedNeonReconnectionAppIdsAtom)).toEqual(
+    new Set([2, 3]),
+  );
+  expect(store.get(dismissedSupabaseReconnectionAppIdsAtom)).toEqual(
     new Set([2, 3]),
   );
 });

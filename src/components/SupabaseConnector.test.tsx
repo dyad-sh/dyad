@@ -260,6 +260,10 @@ function renderConnector() {
   return render(<SupabaseConnector appId={7} />, { wrapper });
 }
 
+// Sign-in outcomes are claimed once in module scope, so each connection needs
+// its own operation id or only the first test's outcome would be handled.
+let connectionOperationCount = 0;
+
 function renderSuccessfulConnection() {
   connectionFlowState.current = {
     status: "connected",
@@ -268,7 +272,7 @@ function renderSuccessfulConnection() {
     invocationRef: {
       kind: "connection-flow",
       entityKey: "supabase",
-      operationId: "connection-flow:test",
+      operationId: `connection-flow:test-${++connectionOperationCount}`,
     },
   };
   return renderConnector();
@@ -564,6 +568,26 @@ it("shows recovery controls when linked organization credentials are missing", a
     {},
     "org-1",
   );
+});
+
+it("labels the recovery action as reconnect after token refresh failure", async () => {
+  hasSupabaseCredentialsForOrganizationMock.mockReturnValue(false);
+  settingsState.current = {
+    supabase: {
+      organizations: { "org-1": { reconnectRequired: true } },
+    },
+  };
+
+  renderConnector();
+
+  expect(await screen.findByTestId("supabase-reconnect-card")).toBeTruthy();
+  expect(screen.getByText("integrations.supabase.reconnect")).toBeTruthy();
+  expect(
+    screen.getByText("integrations.supabase.reconnectDescription"),
+  ).toBeTruthy();
+  expect(
+    screen.queryByText("integrations.supabase.organizationCredentialsMissing"),
+  ).toBeNull();
 });
 
 it("waits for settings before showing missing-credential recovery", () => {

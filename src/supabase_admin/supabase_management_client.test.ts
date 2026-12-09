@@ -12,7 +12,7 @@ import {
 } from "./supabase_management_client";
 import { hasSupabaseCredentialsForOrganization } from "../lib/schemas";
 import { DyadError, DyadErrorKind, isDyadError } from "@/errors/dyad_error";
-import { readSettings } from "@/main/settings";
+import { readSettings, writeSettings } from "@/main/settings";
 import { SUPABASE_PROJECT_CREATED_BUT_UNLINKED } from "@/ipc/types/supabase";
 import { SupabaseTokenRefreshError } from "./supabase_errors";
 
@@ -165,6 +165,32 @@ describe("hasSupabaseCredentialsForOrganization", () => {
   it("uses legacy credentials only for an unscoped app", () => {
     expect(hasSupabaseCredentialsForOrganization(settings, null)).toBe(true);
   });
+
+  it("treats credentials that require reconnection as unavailable", () => {
+    expect(
+      hasSupabaseCredentialsForOrganization(
+        {
+          supabase: {
+            ...settings.supabase,
+            reconnectRequired: true,
+            organizations: {
+              connected: {
+                ...settings.supabase.organizations.connected,
+                reconnectRequired: true,
+              },
+            },
+          },
+        },
+        "connected",
+      ),
+    ).toBe(false);
+    expect(
+      hasSupabaseCredentialsForOrganization(
+        { supabase: { ...settings.supabase, reconnectRequired: true } },
+        null,
+      ),
+    ).toBe(false);
+  });
 });
 
 describe("listSupabaseOrganizations", () => {
@@ -217,6 +243,7 @@ describe("listSupabaseOrganizations", () => {
 });
 
 describe("refreshSupabaseToken", () => {
+  beforeEach(() => vi.mocked(writeSettings).mockClear());
   afterEach(() => vi.unstubAllGlobals());
 
   it.each(
@@ -255,10 +282,26 @@ describe("refreshSupabaseToken", () => {
       );
       expect(error).toBeInstanceOf(SupabaseTokenRefreshError);
       expect(error.message).toContain(`HTTP ${status}`);
-      if ([400, 401, 403].includes(status)) {
+      if ([400, 401, 403, 404].includes(status)) {
         expect(error.kind).toBe(DyadErrorKind.Auth);
         expect(error.userMessage).toContain(
           "Go to Settings to disconnect Supabase and then reconnect",
+        );
+        expect(writeSettings).toHaveBeenCalledWith(
+          organizationSlug
+            ? {
+                supabase: {
+                  organizations: {
+                    [organizationSlug]: {
+                      ...credentials,
+                      reconnectRequired: true,
+                    },
+                  },
+                },
+              }
+            : {
+                supabase: { ...credentials, reconnectRequired: true },
+              },
         );
       } else {
         expect(error.kind).toBe(
@@ -266,6 +309,7 @@ describe("refreshSupabaseToken", () => {
         );
         expect(error.userMessage).toMatch(/try again/i);
         expect(error.userMessage).not.toMatch(/disconnect|reconnect/);
+        expect(writeSettings).not.toHaveBeenCalled();
       }
       expect(JSON.stringify(error)).not.toMatch(/private|expired-access-token/);
       expect(error.message).not.toContain("private");

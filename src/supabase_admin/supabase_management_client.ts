@@ -12,6 +12,7 @@ import log from "electron-log";
 import { IS_TEST_BUILD } from "../ipc/utils/test_utils";
 import { SUPABASE_PROJECT_CREATED_BUT_UNLINKED } from "../ipc/types/supabase";
 import type { SupabaseOrganizationCredentials } from "../lib/schemas";
+import { publishQueryInvalidations } from "@/ipc/utils/query_invalidation_delivery";
 import {
   fetchWithRetry,
   RateLimitError,
@@ -19,7 +20,10 @@ import {
 } from "../ipc/utils/retryWithRateLimit";
 import { DyadError, DyadErrorKind, isDyadError } from "@/errors/dyad_error";
 import { enqueueSupabaseDeploy } from "./supabase_deploy_queue";
-import { SupabaseTokenRefreshError } from "./supabase_errors";
+import {
+  isSupabaseRefreshRejected,
+  SupabaseTokenRefreshError,
+} from "./supabase_errors";
 import { abortable } from "../ipc/utils/abortable";
 import {
   getSupabaseSelfHostedInstance,
@@ -347,11 +351,16 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
   const settings = readSettings();
   const refreshToken = settings.supabase?.refreshToken?.value;
 
+  if (settings.supabase?.reconnectRequired) {
+    throw new SupabaseTokenRefreshError(401);
+  }
+
   if (!isTokenExpired(settings.supabase?.expiresIn)) {
     return;
   }
 
   if (!refreshToken) {
+    requireSupabaseReconnection();
     throw new DyadError(
       "Supabase refresh token not found. Please authenticate first.",
       DyadErrorKind.Auth,
@@ -372,6 +381,9 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
     );
 
     if (!response.ok) {
+      if (isSupabaseRefreshRejected(response.status)) {
+        requireSupabaseReconnection();
+      }
       throw new SupabaseTokenRefreshError(response.status);
     }
 
@@ -395,6 +407,7 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
         },
         expiresIn,
         tokenTimestamp: Math.floor(Date.now() / 1000), // Store current timestamp
+        reconnectRequired: false,
       },
     });
   } catch (error) {
@@ -412,6 +425,31 @@ export function refreshSupabaseToken(): Promise<void> {
   return refreshSupabaseTokenPromise;
 }
 
+function requireSupabaseReconnection(organizationSlug?: string): void {
+  const supabase = readSettings().supabase;
+  if (!supabase) return;
+
+  if (organizationSlug) {
+    const organization = supabase.organizations?.[organizationSlug];
+    if (!organization || organization.reconnectRequired) return;
+    writeSettings({
+      supabase: {
+        ...supabase,
+        organizations: {
+          ...supabase.organizations,
+          [organizationSlug]: { ...organization, reconnectRequired: true },
+        },
+      },
+    });
+  } else {
+    if (supabase.reconnectRequired) return;
+    writeSettings({ supabase: { ...supabase, reconnectRequired: true } });
+  }
+  publishQueryInvalidations([
+    { family: "provider-status", provider: "supabase" },
+  ]);
+}
+
 // Function to get the Supabase Management API client
 export async function getSupabaseClient({
   organizationSlug,
@@ -423,6 +461,10 @@ export async function getSupabaseClient({
 
   // Otherwise fall back to legacy single-account credentials
   const settings = readSettings();
+
+  if (settings.supabase?.reconnectRequired) {
+    throw new SupabaseTokenRefreshError(401);
+  }
 
   // Check if Supabase token exists in settings
   const supabaseAccessToken = settings.supabase?.accessToken?.value;
@@ -492,12 +534,17 @@ async function refreshSupabaseTokenForOrganization(
     );
   }
 
+  if (org.reconnectRequired) {
+    throw new SupabaseTokenRefreshError(401);
+  }
+
   if (!isOrganizationTokenExpired(org)) {
     return;
   }
 
   const refreshToken = org.refreshToken?.value;
   if (!refreshToken) {
+    requireSupabaseReconnection(organizationSlug);
     throw new DyadError(
       "Supabase refresh token not found. Please authenticate first.",
       DyadErrorKind.Auth,
@@ -517,6 +564,9 @@ async function refreshSupabaseTokenForOrganization(
     );
 
     if (!response.ok) {
+      if (isSupabaseRefreshRejected(response.status)) {
+        requireSupabaseReconnection(organizationSlug);
+      }
       throw new SupabaseTokenRefreshError(response.status);
     }
 
@@ -546,6 +596,7 @@ async function refreshSupabaseTokenForOrganization(
             },
             expiresIn,
             tokenTimestamp: Math.floor(Date.now() / 1000),
+            reconnectRequired: false,
           },
         },
       },
@@ -573,6 +624,10 @@ export async function getSupabaseClientForOrganization(
       `Supabase organization ${organizationSlug} not found. Please authenticate first.`,
       DyadErrorKind.Auth,
     );
+  }
+
+  if (org.reconnectRequired) {
+    throw new SupabaseTokenRefreshError(401);
   }
 
   const accessToken = org.accessToken?.value;

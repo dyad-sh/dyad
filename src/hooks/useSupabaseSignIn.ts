@@ -1,0 +1,167 @@
+import { useCallback, useEffect, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+import {
+  acknowledgeConnectionFlow,
+  cancelConnectionFlow,
+  startConnectionFlow,
+  useConnectionFlow,
+} from "@/hooks/useConnectionFlow";
+import { useSettings } from "@/hooks/useSettings";
+import { buildOAuthLoginUrl } from "@/connection_flow/oauth_deep_link";
+import { ipc } from "@/ipc/types";
+import { getErrorMessage } from "@/lib/errors";
+import { queryKeys } from "@/lib/queryKeys";
+
+interface SupabaseSignInInitiator {
+  appId?: number;
+  reconnect: boolean;
+  /** The initiating surface is mounted and will handle the outcome itself. */
+  mounted: boolean;
+}
+
+// Module scope, so a sign-in outcome is still handled and acknowledged after
+// the initiating surface unmounts. The chat banner can be dismissed, and every
+// surface unmounts on navigation while the browser OAuth step is open.
+const supabaseSignInInitiators = new Map<string, SupabaseSignInInitiator>();
+// Outcomes (operation id + revision) already claimed by a mounted surface, so
+// the connector, the chat banner and Settings never toast or acknowledge the
+// same outcome twice when several are mounted together.
+const handledSupabaseSignInOutcomes = new Set<string>();
+
+/**
+ * Starts Supabase OAuth and handles its outcome exactly once across every
+ * mounted Supabase sign-in surface. `onConnected` runs only on the surface
+ * that handles the outcome, after settings and Supabase queries refresh.
+ */
+export function useSupabaseSignIn({
+  appId,
+  reconnect = false,
+  onConnected,
+}: {
+  appId?: number;
+  reconnect?: boolean;
+  onConnected?: () => Promise<void>;
+}) {
+  const { t } = useTranslation("home");
+  const { settings } = useSettings();
+  const queryClient = useQueryClient();
+  const { flowState, isFlowActive } = useConnectionFlow("supabase");
+  const startedOperation = useRef<string | null>(null);
+  const isMounted = useRef(false);
+  const onConnectedRef = useRef(onConnected);
+  onConnectedRef.current = onConnected;
+  // A completed flow can outlive its initiating surface. Other or re-mounted
+  // surfaces must still allow another sign-in (for example to add an org).
+  const isFinishing =
+    flowState.status === "connected" &&
+    flowState.invocationRef.operationId === startedOperation.current;
+
+  useEffect(() => {
+    isMounted.current = true;
+    const operationId = startedOperation.current;
+    const initiator = operationId && supabaseSignInInitiators.get(operationId);
+    if (initiator) initiator.mounted = true;
+    return () => {
+      isMounted.current = false;
+      const operationId = startedOperation.current;
+      const initiator =
+        operationId && supabaseSignInInitiators.get(operationId);
+      if (initiator) initiator.mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (
+      flowState.status !== "connected" &&
+      flowState.status !== "failed" &&
+      flowState.status !== "cancelled"
+    ) {
+      return;
+    }
+    const { operationId } = flowState.invocationRef;
+    const initiator = supabaseSignInInitiators.get(operationId);
+    // A mounted initiator handles its own outcome. Otherwise any mounted
+    // surface handles it once, on behalf of the initiator when it is known.
+    if (operationId !== startedOperation.current && initiator?.mounted) return;
+    const outcomeKey = `${operationId}:${flowState.revision}`;
+    if (handledSupabaseSignInOutcomes.has(outcomeKey)) return;
+    handledSupabaseSignInOutcomes.add(outcomeKey);
+    supabaseSignInInitiators.delete(operationId);
+    const outcome = initiator ?? { appId, reconnect };
+
+    void (async () => {
+      try {
+        if (flowState.status === "connected") {
+          const outcomeAppId = outcome.appId;
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: queryKeys.settings.all }),
+            queryClient.invalidateQueries({ queryKey: queryKeys.supabase.all }),
+            outcomeAppId === undefined
+              ? Promise.resolve()
+              : queryClient.invalidateQueries({
+                  queryKey: queryKeys.apps.detail({ appId: outcomeAppId }),
+                }),
+          ]);
+          await onConnectedRef.current?.();
+          if (outcome.reconnect) {
+            toast.success(t("integrations.supabase.reconnectedSuccess"));
+          }
+        } else if (flowState.status === "failed") {
+          if (flowState.reason === "timeout") {
+            toast.warning(t("integrations.supabase.signInTimedOut"));
+          } else if (flowState.reason !== "user_cancelled") {
+            toast.error(
+              flowState.message ?? t("integrations.supabase.connectFailed"),
+            );
+          }
+        }
+      } finally {
+        await acknowledgeConnectionFlow("supabase", flowState.invocationRef);
+      }
+    })().catch((error) => toast.error(getErrorMessage(error)));
+  }, [appId, flowState, queryClient, t, reconnect]);
+
+  const signIn = useCallback(async () => {
+    try {
+      if (!settings || isFlowActive || isFinishing) return;
+      // Starting is a no-op while a flow is already active (double-click).
+      const { started, invocationRef } = await startConnectionFlow("supabase");
+      if (!started) return;
+      startedOperation.current = invocationRef.operationId;
+      supabaseSignInInitiators.set(invocationRef.operationId, {
+        appId,
+        reconnect,
+        mounted: isMounted.current,
+      });
+      try {
+        if (settings.isTestMode) {
+          await ipc.supabase.fakeConnectAndSetProject({
+            appId,
+            fakeProjectId: "fake-project-id",
+          });
+        } else {
+          await ipc.system.openExternalUrl(
+            buildOAuthLoginUrl("supabase", invocationRef),
+          );
+        }
+      } catch (error) {
+        await cancelConnectionFlow("supabase", invocationRef);
+        throw error;
+      }
+    } catch (error) {
+      toast.error(getErrorMessage(error));
+    }
+  }, [appId, isFinishing, isFlowActive, reconnect, settings]);
+
+  const cancel = useCallback(() => {
+    if ("invocationRef" in flowState) {
+      void cancelConnectionFlow("supabase", flowState.invocationRef).catch(
+        (error) => toast.error(getErrorMessage(error)),
+      );
+    }
+  }, [flowState]);
+
+  return { flowState, isFlowActive, isFinishing, signIn, cancel };
+}

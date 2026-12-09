@@ -257,6 +257,8 @@ export const SupabaseOrganizationCredentialsSchema = z.object({
   refreshToken: SecretSchema,
   expiresIn: z.number(),
   tokenTimestamp: z.number(),
+  // Set after the refresh grant is rejected; cleared by OAuth sign-in.
+  reconnectRequired: z.boolean().optional(),
 });
 export type SupabaseOrganizationCredentials = z.infer<
   typeof SupabaseOrganizationCredentialsSchema
@@ -366,6 +368,8 @@ export const SupabaseSchema = z.object({
   refreshToken: SecretSchema.optional(),
   expiresIn: z.number().optional(),
   tokenTimestamp: z.number().optional(),
+  // Legacy-account equivalent of the per-organization recovery flag.
+  reconnectRequired: z.boolean().optional(),
 });
 export type Supabase = z.infer<typeof SupabaseSchema>;
 
@@ -890,9 +894,13 @@ export function hasSupabaseCredentialsForOrganization(
   return organizationSlug
     ? Boolean(
         settings.supabase?.organizations?.[organizationSlug]?.accessToken
-          ?.value,
+          ?.value &&
+        !settings.supabase.organizations[organizationSlug]?.reconnectRequired,
       )
-    : Boolean(settings.supabase?.accessToken?.value);
+    : Boolean(
+        settings.supabase?.accessToken?.value &&
+        !settings.supabase.reconnectRequired,
+      );
 }
 
 export function isTurboEditsV2Enabled(settings: UserSettings): boolean {

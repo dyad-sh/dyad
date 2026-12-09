@@ -88,6 +88,21 @@ describe("redactProviderErrorMessage", () => {
       "fetch https://user:pass@example.com/path failed",
       "fetch https://[redacted]@example.com/path failed",
     ],
+    [
+      "a connection string password holding an apostrophe",
+      "postgresql://dbuser:secret'password@example.com/db",
+      "postgresql://[redacted]@example.com/db",
+    ],
+    [
+      "a connection string password holding a raw @",
+      "postgresql://dbuser:p@ss@example.com/db",
+      "postgresql://[redacted]@example.com/db",
+    ],
+    [
+      "a connection string password holding value delimiters",
+      "postgresql://dbuser:a,b;c&d@example.com/db",
+      "postgresql://[redacted]@example.com/db",
+    ],
   ])("redacts %s", (_case, input, expected) => {
     expect(redactProviderErrorMessage(input)).toBe(expected);
   });
@@ -103,6 +118,7 @@ describe("redactProviderErrorMessage", () => {
     "See https://supabase.com/docs/guides/auth/redirect-urls for details",
     "getaddrinfo ENOTFOUND api.supabase.com",
     "User owner@example.com lacks access to project abcdefghijklmnop",
+    '{"redirect_to":"https://example.com","email":"owner@example.com"}',
   ])("keeps actionable text unchanged: %s", (input) => {
     expect(redactProviderErrorMessage(input)).toBe(input);
   });
@@ -137,5 +153,36 @@ describe("redactProviderErrorMessage", () => {
       `${padding}postgresql://neondb_owner:npg_secret@ep-cool-1.neon.tech/neondb`,
     );
     expect(result).toBe(padding);
+  });
+
+  it.each([",", ";", "&", "'"])(
+    "drops a URL credential the input bound cuts after a %s in its password",
+    (delimiter) => {
+      // The cut falls in `secondpart`, so the walk back to a value delimiter
+      // stops inside the password, right after `firstpart`.
+      const padding = paddingOf(3960);
+      const result = redactProviderErrorMessage(
+        `${padding}postgresql://dbuser:firstpart${delimiter}secondpart1234567890@example.com/db`,
+      );
+      expect(result).toBe(padding);
+    },
+  );
+
+  it("drops a URL credential the input bound cuts at a delimiter in its password", () => {
+    // The character at the cut is the `,`, so nothing is walked back.
+    const padding = paddingOf(3971);
+    const result = redactProviderErrorMessage(
+      `${padding}postgresql://dbuser:firstpart,secondpart@example.com/db`,
+    );
+    expect(result).toBe(padding);
+  });
+
+  it("keeps a URL whose authority ends before the input bound", () => {
+    // The cut falls in the path, after the host the user needs to see.
+    const padding = paddingOf(3970);
+    const result = redactProviderErrorMessage(
+      `${padding}https://example.com/callback,${"s".repeat(100)}`,
+    );
+    expect(result).toBe(`${padding}https://example.com/callback,`);
   });
 });

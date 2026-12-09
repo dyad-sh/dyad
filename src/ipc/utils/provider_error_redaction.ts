@@ -38,8 +38,20 @@ const BEARER_TOKEN =
 const TOKEN_SHAPE =
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*|\b(?:sbp_|sb_secret_)[A-Za-z0-9_-]{8,}/g;
 
-/** `user:password@` in any URL, including Postgres connection strings. */
-const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@"'<>]+@/gi;
+/**
+ * `user:password@` in any URL, including Postgres connection strings. The
+ * userinfo runs to the last `@` before the authority ends, so a password
+ * holding `'`, `,`, `;`, `&` or a raw `@` is redacted whole. `"` still ends
+ * it: a password cannot hold one unencoded, and a JSON body's `"url":"..."`
+ * must not run into a later `"email":"...@..."` field.
+ */
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"<>]+@/gi;
+
+/** Characters that end a URL's authority, where its `user:password@` sits. */
+const URL_AUTHORITY_END = /[\s/?#]/;
+
+/** Characters of a URL scheme, read back from its `://`. */
+const URL_SCHEME_CHAR = /[a-z0-9+.-]/i;
 
 /** OAuth authorization codes in query strings. */
 const OAUTH_CODE_PARAM = /([?&]code=)[^&#\s"'<>]+/gi;
@@ -95,5 +107,22 @@ function boundProviderErrorText(text: string): string {
   if (!VALUE_DELIMITER.test(text[end])) {
     while (end > 0 && !VALUE_DELIMITER.test(text[end - 1])) end--;
   }
-  return text.slice(0, end);
+  return text.slice(0, startOfUrlOpenAt(text, end));
+}
+
+/**
+ * Moves a cut at `end` back to the start of a URL whose authority runs past
+ * it. The authority holds `user:password@`, and a password may contain any
+ * value delimiter, so the walk back to a delimiter can stop inside one and
+ * leave the `@` that `URL_USERINFO` needs past the cut.
+ */
+function startOfUrlOpenAt(text: string, end: number): number {
+  const separator = text.lastIndexOf("://", end - 3);
+  if (separator < 0) return end;
+  for (let i = separator + 3; i <= end && i < text.length; i++) {
+    if (URL_AUTHORITY_END.test(text[i])) return end;
+  }
+  let start = separator;
+  while (start > 0 && URL_SCHEME_CHAR.test(text[start - 1])) start--;
+  return start;
 }

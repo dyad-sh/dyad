@@ -687,7 +687,8 @@ async function registerPreviewOrigin(
     .catch((error) => {
       if (!current()) return;
       // Provider errors may contain credentials or private data. Only publish
-      // fixed copy or explicitly curated user-facing guidance to the renderer.
+      // fixed copy to the renderer. A token refresh error's message is fixed
+      // status-specific copy, never the OAuth response text.
       appInfo.previewAuth = {
         provider: target.provider,
         state: "error",
@@ -695,7 +696,7 @@ async function registerPreviewOrigin(
           target.provider === "neon"
             ? "Neon could not register this app's preview address. OAuth sign-in and authentication redirects may not work. Restart and retry."
             : error instanceof SupabaseTokenRefreshError
-              ? `Dyad couldn't refresh your Supabase connection, so it couldn't register this app's preview redirect URLs. Authentication redirects may not work. ${error.recoverySuggestion}`
+              ? `Could not register this app's preview redirect URLs: ${error.userMessage}`
               : "Supabase could not register this app's preview redirect URLs. Authentication redirects may not work. Check your Supabase connection, then restart and retry.",
       };
       logger.warn(

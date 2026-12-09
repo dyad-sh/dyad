@@ -1173,18 +1173,33 @@ describe("executeApp", () => {
       });
 
       if (provider === "supabase") {
-        it("explains when preview registration fails because the connection could not be refreshed", async () => {
-          ensure.mockRejectedValueOnce(new SupabaseTokenRefreshError(503));
-          await ensureProxyForRunningApp(seed());
-          await runningApps.get(42)?.previewAuthRegistration?.settled;
+        it.each([
+          [
+            404,
+            "Could not register this app's preview redirect URLs: Supabase token refresh failed. Go to Settings to disconnect Supabase and then reconnect.",
+          ],
+          [
+            429,
+            "Could not register this app's preview redirect URLs: Supabase token refresh failed. Supabase is receiving too many requests. Wait a moment, then try again.",
+          ],
+          [
+            503,
+            "Could not register this app's preview redirect URLs: Supabase token refresh failed. Supabase couldn't refresh your connection. Try again in a moment.",
+          ],
+        ])(
+          "reports the token refresh error when preview registration fails with HTTP %i",
+          async (status, message) => {
+            ensure.mockRejectedValueOnce(new SupabaseTokenRefreshError(status));
+            await ensureProxyForRunningApp(seed());
+            await runningApps.get(42)?.previewAuthRegistration?.settled;
 
-          expect(runningApps.get(42)?.previewAuth).toEqual({
-            provider: "supabase",
-            state: "error",
-            message:
-              "Dyad couldn't refresh your Supabase connection, so it couldn't register this app's preview redirect URLs. Authentication redirects may not work. Try again in a moment.",
-          });
-        });
+            expect(runningApps.get(42)?.previewAuth).toEqual({
+              provider: "supabase",
+              state: "error",
+              message,
+            });
+          },
+        );
       }
 
       it("cancels the old provider target and ignores its late failure after switching", async () => {

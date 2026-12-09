@@ -11,20 +11,15 @@ export function isSupabaseRefreshRejected(status: number): boolean {
 
 /** Fixed status-specific guidance, separate from untrusted OAuth response text. */
 export class SupabaseTokenRefreshError extends DyadError {
-  readonly recoverySuggestion: string;
   readonly userMessage: string;
 
   constructor(status: number) {
     const authRejected = isSupabaseRefreshRejected(status);
-    const recoverySuggestion = authRejected
+    const guidance = authRejected
       ? "Go to Settings to disconnect Supabase and then reconnect."
       : status === 429
         ? "Supabase is receiving too many requests. Wait a moment, then try again."
-        : "Try again in a moment.";
-    const guidance =
-      authRejected || status === 429
-        ? recoverySuggestion
-        : `Supabase couldn't refresh your connection. ${recoverySuggestion}`;
+        : "Supabase couldn't refresh your connection. Try again in a moment.";
     super(
       `Supabase token refresh failed (HTTP ${status}). ${guidance}`,
       authRejected
@@ -33,7 +28,6 @@ export class SupabaseTokenRefreshError extends DyadError {
           ? DyadErrorKind.RateLimited
           : DyadErrorKind.External,
     );
-    this.recoverySuggestion = recoverySuggestion;
     this.userMessage = `Supabase token refresh failed. ${guidance}`;
   }
 }

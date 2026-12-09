@@ -25,8 +25,19 @@ describe("canSendQueuedMessageNow", () => {
   });
 
   it("keeps messages that need Dyad's processing for their own turn", () => {
-    for (const prompt of ["Compare with @app:Other", "/security-review", "   "])
+    for (const prompt of [
+      "Compare with @app:Other",
+      "/security-review",
+      "Use @prompt:12",
+      "Match @media:logo.png",
+      "Please use /webapp-testing",
+      "   ",
+    ])
       expect(canSendQueuedMessageNow(message({ prompt }))).toBe(false);
+    // A path is not a skill.
+    expect(
+      canSendQueuedMessageNow(message({ prompt: "Look in src/components" })),
+    ).toBe(true);
     expect(
       canSendQueuedMessageNow(
         message({ attachments: [{}] as QueuedMessageItem["attachments"] }),

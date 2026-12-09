@@ -1,7 +1,12 @@
 import type { QueuedMessageItem } from "@/atoms/chatAtoms";
 
-/** `@app:` mentions add apps to the turn, which a running turn cannot do. */
-const APP_MENTION = /@app:/i;
+/**
+ * References Dyad expands before sending a message: `@app:` mentions,
+ * saved prompts (`@prompt:12`), media (`@media:logo.png`) and skills
+ * (`/webapp-testing`, anywhere in the text).
+ */
+const EXPANDED_REFERENCE =
+  /@app:|@prompt:\d|@media:|(?:^|\s)\/[a-zA-Z0-9-]+(?=\s|$)/i;
 
 /**
  * Whether a queued message can be handed to a running Claude Code turn
@@ -10,8 +15,7 @@ const APP_MENTION = /@app:/i;
  *
  * - plain text, without attachments, selected components or a redo;
  * - meant for Agent mode, the only mode that runs native turns;
- * - no `@app:` mentions and no leading slash command, which Dyad expands
- *   before a message is sent.
+ * - no references Dyad expands before a message is sent.
  *
  * Everything else waits for its own turn.
  */
@@ -25,8 +29,7 @@ export function canSendQueuedMessageNow(message: QueuedMessageItem): boolean {
     !message.selectedComponents?.length &&
     (message.requestedChatMode == null ||
       message.requestedChatMode === "local-agent") &&
-    !APP_MENTION.test(prompt) &&
-    !prompt.startsWith("/") &&
+    !EXPANDED_REFERENCE.test(prompt) &&
     prompt.length > 0
   );
 }

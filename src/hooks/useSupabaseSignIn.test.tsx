@@ -165,11 +165,48 @@ it("hands an outcome to another mounted surface after the initiator unmounts", a
   connector.rerender({ appId: 1, onConnected: connectorConnected });
 
   await waitFor(() => expect(h.acknowledge).toHaveBeenCalledOnce());
-  expect(connectorConnected).toHaveBeenCalledOnce();
+  // The banner's sign-in keeps project links, so the connector's own
+  // post-sign-in step does not run on its behalf.
+  expect(connectorConnected).not.toHaveBeenCalled();
   // The banner started a reconnect, so the connector reports it as one.
   expect(h.success).toHaveBeenCalledWith(
     "integrations.supabase.reconnectedSuccess",
   );
+});
+
+it("runs the unmounted initiator's post-sign-in step from another surface", async () => {
+  const invocationRef = nextInvocationRef();
+  h.start.mockResolvedValue({ started: true, invocationRef });
+  const connectorConnected = vi.fn().mockResolvedValue(undefined);
+  const bannerConnected = vi.fn().mockResolvedValue(undefined);
+  const connector = renderSurface({
+    appId: 1,
+    onConnected: connectorConnected,
+  });
+  const banner = renderSurface({
+    appId: 1,
+    reconnect: true,
+    onConnected: bannerConnected,
+  });
+
+  await act(() => connector.result.current.signIn());
+  // The user navigates away from the connector while the browser step is open.
+  connector.unmount();
+
+  h.flowState = {
+    status: "connected",
+    provider: "supabase",
+    revision: 3,
+    invocationRef,
+  };
+  banner.rerender({ appId: 1, reconnect: true, onConnected: bannerConnected });
+
+  await waitFor(() => expect(h.acknowledge).toHaveBeenCalledOnce());
+  // The connector's legacy-link recovery still runs, not the banner's step.
+  expect(connectorConnected).toHaveBeenCalledOnce();
+  expect(bannerConnected).not.toHaveBeenCalled();
+  // The connector started a plain sign-in, not a reconnect.
+  expect(h.success).not.toHaveBeenCalled();
 });
 
 it("reconnects from a surface without an app in test mode", async () => {

@@ -19,6 +19,12 @@ interface SupabaseSignInInitiator {
   reconnect: boolean;
   /** The initiating surface is mounted and will handle the outcome itself. */
   mounted: boolean;
+  /**
+   * The initiating surface's post-sign-in step, such as the connector's
+   * legacy-link recovery. Kept with the operation so it still runs when the
+   * initiator unmounts during OAuth and another surface handles the outcome.
+   */
+  onConnected: () => Promise<void>;
 }
 
 // Module scope, so a sign-in outcome is still handled and acknowledged after
@@ -32,8 +38,9 @@ const handledSupabaseSignInOutcomes = new Set<string>();
 
 /**
  * Starts Supabase OAuth and handles its outcome exactly once across every
- * mounted Supabase sign-in surface. `onConnected` runs only on the surface
- * that handles the outcome, after settings and Supabase queries refresh.
+ * mounted Supabase sign-in surface. After settings and Supabase queries
+ * refresh, the initiating surface's `onConnected` runs, whichever surface
+ * handles the outcome.
  */
 export function useSupabaseSignIn({
   appId,
@@ -89,7 +96,15 @@ export function useSupabaseSignIn({
     if (handledSupabaseSignInOutcomes.has(outcomeKey)) return;
     handledSupabaseSignInOutcomes.add(outcomeKey);
     supabaseSignInInitiators.delete(operationId);
-    const outcome = initiator ?? { appId, reconnect };
+    // With no known initiator (for example a flow started before a renderer
+    // reload), this surface handles the outcome as its own.
+    const outcome = initiator ?? {
+      appId,
+      reconnect,
+      onConnected: async () => {
+        await onConnectedRef.current?.();
+      },
+    };
 
     void (async () => {
       try {
@@ -104,7 +119,7 @@ export function useSupabaseSignIn({
                   queryKey: queryKeys.apps.detail({ appId: outcomeAppId }),
                 }),
           ]);
-          await onConnectedRef.current?.();
+          await outcome.onConnected();
           if (outcome.reconnect) {
             toast.success(t("integrations.supabase.reconnectedSuccess"));
           }
@@ -134,6 +149,11 @@ export function useSupabaseSignIn({
         appId,
         reconnect,
         mounted: isMounted.current,
+        // Reads the ref at call time, so an unmounted initiator still runs the
+        // callback from its last render.
+        onConnected: async () => {
+          await onConnectedRef.current?.();
+        },
       });
       try {
         if (settings.isTestMode) {

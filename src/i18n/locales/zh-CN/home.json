@@ -731,6 +731,7 @@
       "reconnectedSuccess": "已重新连接 Supabase。",
       "waitingForSignIn": "正在等待 Supabase 登录…",
       "completingSignIn": "请在浏览器中完成登录…",
+      "finishingSignIn": "正在完成登录…",
       "organizationCredentialsMissing": "此项目所属组织的凭据不可用。请重新连接该组织，以恢复数据库和部署操作。",
       "relinkProject": "重新连接已关联的项目",
       "errorLoadingProjects": "加载项目出错：{{message}}",

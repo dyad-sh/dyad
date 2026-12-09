@@ -360,7 +360,7 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
   }
 
   if (!refreshToken) {
-    requireSupabaseReconnection();
+    requireSupabaseReconnection({ rejectedRefreshToken: refreshToken });
     throw new DyadError(
       "Supabase refresh token not found. Please authenticate first.",
       DyadErrorKind.Auth,
@@ -382,7 +382,7 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
 
     if (!response.ok) {
       if (isSupabaseRefreshRejected(response.status)) {
-        requireSupabaseReconnection();
+        requireSupabaseReconnection({ rejectedRefreshToken: refreshToken });
       }
       throw new SupabaseTokenRefreshError(response.status);
     }
@@ -392,6 +392,14 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
       refreshToken: newRefreshToken,
       expiresIn,
     } = await response.json();
+
+    // A sign-in that landed mid-request saved newer credentials; keep them.
+    if (!hasStoredRefreshToken(refreshToken)) {
+      logger.info(
+        "Discarding a Supabase token refresh: the credentials changed while it was in flight.",
+      );
+      return;
+    }
 
     // Re-read settings right before writing to get latest state
     const freshSettings = readSettings();
@@ -425,9 +433,43 @@ export function refreshSupabaseToken(): Promise<void> {
   return refreshSupabaseTokenPromise;
 }
 
-function requireSupabaseReconnection(organizationSlug?: string): void {
+/**
+ * Whether the stored credentials still hold the refresh token a refresh
+ * request started with. OAuth sign-in or a disconnect can replace or remove
+ * them while the request is in flight, and its result must not touch the
+ * credentials that replaced them.
+ */
+function hasStoredRefreshToken(
+  refreshToken: string | undefined,
+  organizationSlug?: string,
+): boolean {
+  const supabase = readSettings().supabase;
+  const credentials = organizationSlug
+    ? supabase?.organizations?.[organizationSlug]
+    : supabase;
+  return credentials?.refreshToken?.value === refreshToken;
+}
+
+/**
+ * Latches reconnection for the credentials whose refresh token was rejected.
+ * Skipped when the stored refresh token has since changed, so a stale
+ * rejection cannot flag credentials a new sign-in just saved.
+ */
+function requireSupabaseReconnection({
+  organizationSlug,
+  rejectedRefreshToken,
+}: {
+  organizationSlug?: string;
+  rejectedRefreshToken: string | undefined;
+}): void {
   const supabase = readSettings().supabase;
   if (!supabase) return;
+  if (!hasStoredRefreshToken(rejectedRefreshToken, organizationSlug)) {
+    logger.info(
+      "Ignoring a rejected Supabase token refresh: the credentials changed while it was in flight.",
+    );
+    return;
+  }
 
   if (organizationSlug) {
     const organization = supabase.organizations?.[organizationSlug];
@@ -544,7 +586,10 @@ async function refreshSupabaseTokenForOrganization(
 
   const refreshToken = org.refreshToken?.value;
   if (!refreshToken) {
-    requireSupabaseReconnection(organizationSlug);
+    requireSupabaseReconnection({
+      organizationSlug,
+      rejectedRefreshToken: refreshToken,
+    });
     throw new DyadError(
       "Supabase refresh token not found. Please authenticate first.",
       DyadErrorKind.Auth,
@@ -565,7 +610,10 @@ async function refreshSupabaseTokenForOrganization(
 
     if (!response.ok) {
       if (isSupabaseRefreshRejected(response.status)) {
-        requireSupabaseReconnection(organizationSlug);
+        requireSupabaseReconnection({
+          organizationSlug,
+          rejectedRefreshToken: refreshToken,
+        });
       }
       throw new SupabaseTokenRefreshError(response.status);
     }
@@ -575,6 +623,15 @@ async function refreshSupabaseTokenForOrganization(
       refreshToken: newRefreshToken,
       expiresIn,
     } = await response.json();
+
+    // A sign-in that landed mid-request saved newer credentials, and a
+    // disconnect removed them; either way, do not overwrite with this result.
+    if (!hasStoredRefreshToken(refreshToken, organizationSlug)) {
+      logger.info(
+        `Discarding a Supabase token refresh for organization ${organizationSlug}: the credentials changed while it was in flight.`,
+      );
+      return;
+    }
 
     // Re-read settings right before writing to avoid stale-read race conditions.
     // The async fetch above may take time, during which other org credentials

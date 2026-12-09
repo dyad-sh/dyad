@@ -759,6 +759,7 @@
       "reconnectedSuccess": "Supabase’e yeniden bağlanıldı.",
       "waitingForSignIn": "Supabase oturumu bekleniyor…",
       "completingSignIn": "Oturum açmayı tarayıcınızda tamamlayın…",
+      "finishingSignIn": "Oturum açma tamamlanıyor…",
       "organizationCredentialsMissing": "Bu projenin kuruluşu için kimlik bilgileri kullanılamıyor. Veritabanı ve dağıtım işlemlerini geri yüklemek için kuruluşu yeniden bağlayın.",
       "relinkProject": "Bağlı Projeyi Yeniden Bağla",
       "errorLoadingProjects": "Projeler yüklenirken hata: {{message}}",

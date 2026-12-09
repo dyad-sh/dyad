@@ -11,6 +11,13 @@ export function SupabaseSignInButton({ appId }: { appId?: number }) {
   const { flowState, isFlowActive, isFinishing, signIn, cancel } =
     useSupabaseSignIn({ appId, reconnect: true });
   const isBusy = isFlowActive || isFinishing;
+  // The browser step is over once the token exchange starts.
+  const busyLabel =
+    flowState.status === "awaiting-return"
+      ? "integrations.supabase.waitingForSignIn"
+      : flowState.status === "starting"
+        ? "integrations.supabase.completingSignIn"
+        : "integrations.supabase.finishingSignIn";
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -25,11 +32,7 @@ export function SupabaseSignInButton({ appId }: { appId?: number }) {
         {isBusy ? (
           <>
             <Loader2 className="size-4 animate-spin motion-reduce:animate-none" />
-            {t(
-              flowState.status === "awaiting-return"
-                ? "integrations.supabase.waitingForSignIn"
-                : "integrations.supabase.completingSignIn",
-            )}
+            {t(busyLabel)}
           </>
         ) : (
           t("integrations.supabase.reconnect")

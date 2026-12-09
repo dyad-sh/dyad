@@ -737,6 +737,7 @@
       "reconnectedSuccess": "Supabase에 다시 연결되었습니다.",
       "waitingForSignIn": "Supabase 로그인 대기 중…",
       "completingSignIn": "브라우저에서 로그인을 완료하세요…",
+      "finishingSignIn": "로그인 마무리 중…",
       "organizationCredentialsMissing": "이 프로젝트 조직의 자격 증명을 사용할 수 없습니다. 데이터베이스 및 배포 작업을 복원하려면 조직을 다시 연결하세요.",
       "relinkProject": "연결된 프로젝트 다시 연결",
       "errorLoadingProjects": "프로젝트 불러오기 오류: {{message}}",

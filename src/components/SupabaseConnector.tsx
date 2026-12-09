@@ -279,8 +279,8 @@ function SupabaseCloudConnector({
   // browser left it silently stuck), double-start protection and
   // OAuth-return correlation are handled by the typed-ref-keyed state machine.
   // The hook handles each outcome once across this connector, the chat banner
-  // and Settings, running the legacy-link recovery above when this connector
-  // is the one handling it.
+  // and Settings. It runs the legacy-link recovery above for a sign-in this
+  // connector started, even when the connector unmounted during OAuth.
   const {
     flowState,
     isFlowActive,

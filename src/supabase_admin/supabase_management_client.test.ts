@@ -357,6 +357,68 @@ describe("refreshSupabaseToken", () => {
       undefined,
     ]);
   });
+
+  // OAuth sign-in can save new credentials while a refresh of the old ones is
+  // in flight. The old request's result must not touch the new credentials.
+  it.each(
+    [null, "org-1"].flatMap((organizationSlug) =>
+      [
+        { status: 404, outcome: "rejected" },
+        { status: 200, outcome: "succeeded" },
+      ].map((response) => ({ organizationSlug, ...response })),
+    ),
+  )(
+    "leaves credentials saved mid-refresh alone when the refresh for $organizationSlug $outcome",
+    async ({ organizationSlug, status }) => {
+      const stale = {
+        accessToken: { value: "stale-access-token" },
+        refreshToken: { value: "stale-refresh-token" },
+        expiresIn: 1,
+        tokenTimestamp: 0,
+      };
+      const signedIn = {
+        accessToken: { value: "new-access-token" },
+        refreshToken: { value: "new-refresh-token" },
+        expiresIn: 3600,
+        tokenTimestamp: Math.floor(Date.now() / 1000),
+      };
+      const settingsWith = (credentials: typeof stale) =>
+        ({
+          supabase: organizationSlug
+            ? { organizations: { [organizationSlug]: credentials } }
+            : credentials,
+        }) as ReturnType<typeof readSettings>;
+      let current = settingsWith(stale);
+      vi.mocked(readSettings).mockImplementation(() => current);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          current = settingsWith(signedIn);
+          return new Response(
+            JSON.stringify({
+              accessToken: "refreshed-access-token",
+              refreshToken: "refreshed-refresh-token",
+              expiresIn: 3600,
+            }),
+            { status },
+          );
+        }),
+      );
+
+      const result = await getSupabaseClient({ organizationSlug }).then(
+        () => "resolved",
+        (error) => error,
+      );
+
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(writeSettings).not.toHaveBeenCalled();
+      if (status === 200) {
+        expect(result).toBe("resolved");
+      } else {
+        expect(result).toBeInstanceOf(SupabaseTokenRefreshError);
+      }
+    },
+  );
 });
 
 describe("getProjectApiKeys", () => {

@@ -735,6 +735,7 @@
       "reconnectedSuccess": "Supabase se ha vuelto a conectar.",
       "waitingForSignIn": "Esperando el inicio de sesión en Supabase…",
       "completingSignIn": "Completa el inicio de sesión en tu navegador…",
+      "finishingSignIn": "Finalizando el inicio de sesión…",
       "organizationCredentialsMissing": "Las credenciales de la organización de este proyecto no están disponibles. Vuelve a conectar la organización para restaurar las operaciones de base de datos y despliegue.",
       "relinkProject": "Volver a conectar el proyecto vinculado",
       "errorLoadingProjects": "Error al cargar los proyectos: {{message}}",

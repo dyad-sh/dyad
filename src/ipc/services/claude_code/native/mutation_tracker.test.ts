@@ -194,6 +194,37 @@ describe("native change tracking", () => {
     });
   });
 
+  it("deploys a function again when it is put back as it was", async () => {
+    const { git, ctx, deps, tracker, functionFiles } = setup({
+      supabase: true,
+    });
+    let call = 0;
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      // Only the first edit shows as changed since the turn began.
+      if (++call === 1) ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    await tracker.start();
+    functionFiles.hello = "edited";
+    git.tree = "edited";
+    await tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    functionFiles.hello = "original";
+    git.tree = "original";
+    await tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
+    expect((deps.deployFunctions.mock.calls[1] as unknown[])[0]).toMatchObject({
+      pendingFunctionDeploys: ["hello"],
+    });
+    // Deployed as it is now: nothing left to do.
+    git.tree = "other";
+    await tracker.afterTool("Edit", { file_path: "src/App.tsx" });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps functions queued when some of them failed to deploy", async () => {
     const { git, ctx, deps, tracker } = setup({ supabase: true });
     deps.scheduleSideEffects.mockImplementation(async () => {

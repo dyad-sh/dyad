@@ -161,6 +161,14 @@ export function createNativeMutationTracker(
           : {},
       );
       if (note) notes.push(note);
+      // A function put back as it was when the turn began no longer shows
+      // as changed, but its deployment still has the discarded edit.
+      for (const [name, deployed] of deployedFingerprints) {
+        if (ctx.pendingFunctionDeploys.includes(name)) continue;
+        const current = await deps.functionFingerprint(ctx.appPath, name);
+        if (current !== undefined && current !== deployed)
+          ctx.pendingFunctionDeploys.push(name);
+      }
       return note;
     } catch (error) {
       logger.warn("Failed to schedule native file side effects", error);

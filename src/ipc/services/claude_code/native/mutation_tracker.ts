@@ -114,6 +114,8 @@ export function createNativeMutationTracker(
   const notes: string[] = [];
   /** Fingerprints of the functions this turn deployed, by name. */
   const deployedFingerprints = new Map<string, string>();
+  /** Functions this turn removed from Supabase. */
+  const deletedFunctions = new Set<string>();
 
   // During a merge repair, edits above a nested app (in the worktree's
   // root) count too, as Dyad's own file tools resolve them there.
@@ -162,18 +164,24 @@ export function createNativeMutationTracker(
       );
       if (note) notes.push(note);
       // A function put back as it was when the turn began no longer shows
-      // as changed, but its deployment still has the discarded edit.
-      // One that still exists but cannot be read is queued too, so the
-      // deploy reports the problem.
+      // as changed, but its deployment still has the discarded edit, or was
+      // removed. One that still exists but cannot be read is queued too, so
+      // the deploy reports the problem.
       let existing: Set<string> | undefined;
+      const exists = async (name: string) =>
+        (existing ??= await deps.functionEntries(ctx.appPath, "after"))?.has(
+          name,
+        ) ?? false;
       for (const [name, deployed] of deployedFingerprints) {
         if (ctx.pendingFunctionDeploys.includes(name)) continue;
         const current = await deps.functionFingerprint(ctx.appPath, name);
         if (current === deployed) continue;
-        existing ??= await deps.functionEntries(ctx.appPath, "after");
-        if (current !== undefined || existing?.has(name))
-          ctx.pendingFunctionDeploys.push(name);
+        if (current === undefined && !(await exists(name))) continue;
+        ctx.pendingFunctionDeploys.push(name);
       }
+      for (const name of deletedFunctions)
+        if (!ctx.pendingFunctionDeploys.includes(name) && (await exists(name)))
+          ctx.pendingFunctionDeploys.push(name);
       return note;
     } catch (error) {
       logger.warn("Failed to schedule native file side effects", error);
@@ -247,7 +255,9 @@ export function createNativeMutationTracker(
         deployedFingerprints.set(name, fingerprint);
       // Deleting it later in the turn must remove the deployment too.
       startFunctionEntries?.add(name);
+      deletedFunctions.delete(name);
     }
+    for (const name of deletes) deletedFunctions.add(name);
     if (ctx.pendingFunctionDeletes)
       removeAll(ctx.pendingFunctionDeletes, deletes);
     const deployed = deploys.length

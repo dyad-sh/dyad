@@ -225,6 +225,36 @@ describe("native change tracking", () => {
     expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
   });
 
+  it("deploys a deleted function again when it is put back as it was", async () => {
+    const { git, ctx, deps, tracker } = setup({ supabase: true });
+    let call = 0;
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      // Only the deletion shows as changed since the turn began.
+      if (++call === 1) ctx.pendingFunctionDeletes.push("hello");
+      return undefined;
+    });
+    let entries = new Set(["hello"]);
+    deps.functionEntries.mockImplementation(async () => entries);
+    await tracker.start();
+    entries = new Set();
+    git.tree = "deleted";
+    await tracker.afterTool("Bash", {
+      command: "rm -r supabase/functions/hello",
+    });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(1);
+    entries = new Set(["hello"]);
+    git.tree = "clean";
+    await tracker.afterTool("Bash", { command: "git checkout ." });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
+    expect((deps.deployFunctions.mock.calls[1] as unknown[])[0]).toMatchObject({
+      pendingFunctionDeploys: ["hello"],
+    });
+    // Deployed again: nothing left to do.
+    git.tree = "other";
+    await tracker.afterTool("Edit", { file_path: "src/App.tsx" });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
+  });
+
   it("deploys a function again when its files cannot be read", async () => {
     const { git, ctx, deps, tracker, functionFiles } = setup({
       supabase: true,

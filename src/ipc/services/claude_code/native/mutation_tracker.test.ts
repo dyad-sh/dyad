@@ -194,6 +194,31 @@ describe("native change tracking", () => {
     });
   });
 
+  it("keeps functions queued when some of them failed to deploy", async () => {
+    const { git, ctx, deps, tracker } = setup({ supabase: true });
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      if (!ctx.pendingFunctionDeploys.includes("hello"))
+        ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    deps.deployFunctions.mockResolvedValueOnce({
+      success: true,
+      warning: "Some Supabase functions failed to deploy: hello",
+      partialFailure: true,
+    } as never);
+    await tracker.start();
+    git.tree = "edit-1";
+    const note = await tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    expect(note).toMatch(/could not deploy every.*retries at the end/s);
+    expect(ctx.pendingFunctionDeploys).toEqual(["hello"]);
+    // Not recorded as deployed: the next check deploys it again.
+    git.tree = "edit-2";
+    await tracker.afterTool("Edit", { file_path: "src/App.tsx" });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
+  });
+
   it("does not deploy after a failed command and says so", async () => {
     const { git, ctx, deps, tracker } = setup({ supabase: true });
     deps.scheduleSideEffects.mockImplementation(async () => {

@@ -222,6 +222,10 @@ export function createNativeMutationTracker(
     });
     if (!result.success)
       return `Dyad could not deploy the changed Supabase functions (${deploys.join(", ")}): ${result.error ?? "unknown error"}. Fix the problem and save the file again; Dyad retries at the end of the turn.`;
+    // Some failed, without saying which in a form Dyad can use: keep them
+    // all queued so the end of the turn tries again.
+    if (result.partialFailure)
+      return `Dyad could not deploy every changed Supabase function: ${result.warning} Dyad retries at the end of the turn.`;
     // Deployed: the finalizer has nothing left to do for these.
     removeAll(ctx.pendingFunctionDeploys, deploys);
     for (const name of deploys) {

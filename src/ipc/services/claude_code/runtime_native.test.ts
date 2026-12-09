@@ -256,12 +256,15 @@ describe("native Claude Code turns", () => {
         asked++;
         return new Promise(() => {});
       },
-    }).catch(() => undefined);
-    const settled = await Promise.race([
-      turn.then(() => true),
-      new Promise((resolve) => setTimeout(() => resolve(false), 5_000)),
+    }).then(
+      () => "resolved",
+      (error: Error) => error.message,
+    );
+    const outcome = await Promise.race([
+      turn,
+      new Promise((resolve) => setTimeout(() => resolve("timed out"), 5_000)),
     ]);
-    expect(settled).toBe(true);
+    expect(outcome).toBe("resolved");
     expect(asked).toBe(0);
   }, 15_000);
 

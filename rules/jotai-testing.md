@@ -67,9 +67,9 @@ useEffect(() => {
 }, []);
 ```
 
-## No jest-dom matchers
+## jest-dom matchers are opt-in per file
 
-The vitest setup does not register `@testing-library/jest-dom`, so matchers like `toBeInTheDocument()` or `toBeDisabled()` fail with `Invalid Chai property: toBeInTheDocument`. Use plain assertions instead: `expect(screen.queryByTestId(...)).toBeNull()` / `.not.toBeNull()` for presence, and `expect((button as HTMLButtonElement).disabled).toBe(false)` for disabled state.
+The vitest setup does not register `@testing-library/jest-dom` globally, so matchers like `toBeInTheDocument()`, `toBeDisabled()` or `toHaveTextContent()` fail with `Invalid Chai property: toBeDisabled`. Either add `import "@testing-library/jest-dom/vitest";` as the test file's first import (as `SetupBanner.test.tsx` does), or use plain assertions: `expect(screen.queryByTestId(...)).toBeNull()` for presence and `expect((button as HTMLButtonElement).disabled).toBe(false)` for disabled state.
 
 ## `act()` hides passive-effect timing windows
 

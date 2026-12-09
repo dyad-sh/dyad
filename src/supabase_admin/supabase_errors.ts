@@ -1,11 +1,20 @@
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 
+/**
+ * Refresh statuses that mean the stored grant is unusable and only a new
+ * OAuth sign-in can recover. The refresh proxy answers 404 ("No such refresh
+ * token found") for a revoked or unknown refresh token.
+ */
+export function isSupabaseRefreshRejected(status: number): boolean {
+  return status === 400 || status === 401 || status === 403 || status === 404;
+}
+
 /** Fixed status-specific guidance, separate from untrusted OAuth response text. */
 export class SupabaseTokenRefreshError extends DyadError {
   readonly userMessage: string;
 
   constructor(status: number) {
-    const authRejected = status === 400 || status === 401 || status === 403;
+    const authRejected = isSupabaseRefreshRejected(status);
     const guidance = authRejected
       ? "Go to Settings to disconnect Supabase and then reconnect."
       : status === 429

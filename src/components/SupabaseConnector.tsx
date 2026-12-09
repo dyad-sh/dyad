@@ -1,12 +1,6 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  acknowledgeConnectionFlow,
-  cancelConnectionFlow,
-  startConnectionFlow,
-  useConnectionFlow,
-} from "@/hooks/useConnectionFlow";
-import { buildOAuthLoginUrl } from "@/connection_flow/oauth_deep_link";
+import { useSupabaseSignIn } from "@/hooks/useSupabaseSignIn";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 
@@ -164,6 +158,10 @@ function SupabaseCloudConnector({
         app.supabaseOrganizationSlug,
       )
     : isSupabaseConnected(settings);
+  const reconnectRequired = app?.supabaseOrganizationSlug
+    ? settings?.supabase?.organizations?.[app.supabaseOrganizationSlug]
+        ?.reconnectRequired
+    : settings?.supabase?.reconnectRequired;
 
   // Gates the update offer: true only when the app's generated client is
   // holding this project's legacy key and a publishable key exists to replace
@@ -236,12 +234,6 @@ function SupabaseCloudConnector({
 
   const linkedProjectId = app?.supabaseProjectId;
 
-  // The connection flow lives in the main process; this component only
-  // projects it. Timeouts (Supabase historically had none — a closed
-  // browser left it silently stuck), double-start protection and
-  // OAuth-return correlation are handled by the typed-ref-keyed state machine.
-  const { flowState, isFlowActive } = useConnectionFlow("supabase");
-
   const refreshAfterConnectRef = useRef<() => Promise<void>>(async () => {});
   refreshAfterConnectRef.current = async () => {
     const refreshedSettings = await refreshSettings();
@@ -282,27 +274,23 @@ function SupabaseCloudConnector({
     await refreshApp();
   };
 
-  useEffect(() => {
-    const flow = flowState;
-    if (flow.status === "connected") {
-      void (async () => {
-        try {
-          await refreshAfterConnectRef.current();
-        } finally {
-          await acknowledgeConnectionFlow("supabase", flow.invocationRef);
-        }
-      })();
-    } else if (flow.status === "failed") {
-      if (flow.reason === "timeout") {
-        toast.warning(t("integrations.supabase.signInTimedOut"));
-      } else if (flow.reason !== "user_cancelled") {
-        toast.error(flow.message ?? t("integrations.supabase.connectFailed"));
-      }
-      void acknowledgeConnectionFlow("supabase", flow.invocationRef);
-    } else if (flow.status === "cancelled") {
-      void acknowledgeConnectionFlow("supabase", flow.invocationRef);
-    }
-  }, [flowState, t]);
+  // The connection flow lives in the main process; this component only
+  // projects it. Timeouts (Supabase historically had none — a closed
+  // browser left it silently stuck), double-start protection and
+  // OAuth-return correlation are handled by the typed-ref-keyed state machine.
+  // The hook handles each outcome once across this connector, the chat banner
+  // and Settings. It runs the legacy-link recovery above for a sign-in this
+  // connector started, even when the connector unmounted during OAuth.
+  const {
+    flowState,
+    isFlowActive,
+    signIn: handleAddAccount,
+    cancel: cancelSignIn,
+  } = useSupabaseSignIn({
+    appId,
+    reconnect: !!reconnectRequired,
+    onConnected: () => refreshAfterConnectRef.current(),
+  });
 
   const handleProjectSelect = async (projectValue: string) => {
     try {
@@ -396,33 +384,6 @@ function SupabaseCloudConnector({
     },
     {} as Record<string, { orgLabel: string; projects: SupabaseProject[] }>,
   );
-
-  const handleAddAccount = async () => {
-    try {
-      // Starting is a no-op while a flow is already active (double-click).
-      const { started, invocationRef } = await startConnectionFlow("supabase");
-      if (!started) {
-        return;
-      }
-      try {
-        if (settings?.isTestMode) {
-          await ipc.supabase.fakeConnectAndSetProject({
-            appId,
-            fakeProjectId: "fake-project-id",
-          });
-        } else {
-          await ipc.system.openExternalUrl(
-            buildOAuthLoginUrl("supabase", invocationRef),
-          );
-        }
-      } catch (error) {
-        await cancelConnectionFlow("supabase", invocationRef);
-        throw error;
-      }
-    } catch (error) {
-      toast.error(getErrorMessage(error));
-    }
-  };
 
   const handleUpdateApiKey = async () => {
     try {
@@ -582,7 +543,11 @@ function SupabaseCloudConnector({
           <Alert>
             <Info className="h-4 w-4" />
             <AlertDescription>
-              {t("integrations.supabase.organizationCredentialsMissing")}
+              {t(
+                reconnectRequired
+                  ? "integrations.supabase.reconnectDescription"
+                  : "integrations.supabase.organizationCredentialsMissing",
+              )}
             </AlertDescription>
           </Alert>
           {(organizationsError || projectsError) && (
@@ -624,7 +589,11 @@ function SupabaseCloudConnector({
               disabled={isFlowActive}
               data-testid="reconnect-supabase-button"
             >
-              {t("integrations.supabase.addOrganization")}
+              {t(
+                reconnectRequired
+                  ? "integrations.supabase.reconnect"
+                  : "integrations.supabase.addOrganization",
+              )}
             </Button>
             <Button variant="destructive" onClick={handleUnsetProject}>
               {t("integrations.supabase.disconnectProject")}
@@ -632,9 +601,7 @@ function SupabaseCloudConnector({
             {isFlowActive && "invocationRef" in flowState && (
               <Button
                 variant="ghost"
-                onClick={() =>
-                  void cancelConnectionFlow("supabase", flowState.invocationRef)
-                }
+                onClick={cancelSignIn}
                 data-testid="cancel-supabase-flow-button"
               >
                 {t("integrations.supabase.cancelSignIn")}
@@ -867,14 +834,7 @@ function SupabaseCloudConnector({
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => {
-                      if ("invocationRef" in flowState) {
-                        void cancelConnectionFlow(
-                          "supabase",
-                          flowState.invocationRef,
-                        );
-                      }
-                    }}
+                    onClick={cancelSignIn}
                     data-testid="cancel-supabase-flow-button"
                   >
                     {t("integrations.supabase.cancelSignIn")}
@@ -1114,11 +1074,7 @@ function SupabaseCloudConnector({
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => {
-              if ("invocationRef" in flowState) {
-                void cancelConnectionFlow("supabase", flowState.invocationRef);
-              }
-            }}
+            onClick={cancelSignIn}
             data-testid="cancel-supabase-flow-button"
           >
             {t("integrations.supabase.cancelSignIn")}

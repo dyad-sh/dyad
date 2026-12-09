@@ -12,6 +12,7 @@ import log from "electron-log";
 import { IS_TEST_BUILD } from "../ipc/utils/test_utils";
 import { SUPABASE_PROJECT_CREATED_BUT_UNLINKED } from "../ipc/types/supabase";
 import type { SupabaseOrganizationCredentials } from "../lib/schemas";
+import { publishQueryInvalidations } from "@/ipc/utils/query_invalidation_delivery";
 import {
   fetchWithRetry,
   RateLimitError,
@@ -19,7 +20,10 @@ import {
 } from "../ipc/utils/retryWithRateLimit";
 import { DyadError, DyadErrorKind, isDyadError } from "@/errors/dyad_error";
 import { enqueueSupabaseDeploy } from "./supabase_deploy_queue";
-import { SupabaseTokenRefreshError } from "./supabase_errors";
+import {
+  isSupabaseRefreshRejected,
+  SupabaseTokenRefreshError,
+} from "./supabase_errors";
 import { abortable } from "../ipc/utils/abortable";
 import {
   getSupabaseSelfHostedInstance,
@@ -347,11 +351,16 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
   const settings = readSettings();
   const refreshToken = settings.supabase?.refreshToken?.value;
 
+  if (settings.supabase?.reconnectRequired) {
+    throw new SupabaseTokenRefreshError(401);
+  }
+
   if (!isTokenExpired(settings.supabase?.expiresIn)) {
     return;
   }
 
   if (!refreshToken) {
+    requireSupabaseReconnection({ rejectedRefreshToken: refreshToken });
     throw new DyadError(
       "Supabase refresh token not found. Please authenticate first.",
       DyadErrorKind.Auth,
@@ -372,6 +381,9 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
     );
 
     if (!response.ok) {
+      if (isSupabaseRefreshRejected(response.status)) {
+        requireSupabaseReconnection({ rejectedRefreshToken: refreshToken });
+      }
       throw new SupabaseTokenRefreshError(response.status);
     }
 
@@ -380,6 +392,14 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
       refreshToken: newRefreshToken,
       expiresIn,
     } = await response.json();
+
+    // A sign-in that landed mid-request saved newer credentials; keep them.
+    if (!hasStoredRefreshToken(refreshToken)) {
+      logger.info(
+        "Discarding a Supabase token refresh: the credentials changed while it was in flight.",
+      );
+      return;
+    }
 
     // Re-read settings right before writing to get latest state
     const freshSettings = readSettings();
@@ -395,6 +415,7 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
         },
         expiresIn,
         tokenTimestamp: Math.floor(Date.now() / 1000), // Store current timestamp
+        reconnectRequired: false,
       },
     });
   } catch (error) {
@@ -412,6 +433,65 @@ export function refreshSupabaseToken(): Promise<void> {
   return refreshSupabaseTokenPromise;
 }
 
+/**
+ * Whether the stored credentials still hold the refresh token a refresh
+ * request started with. OAuth sign-in or a disconnect can replace or remove
+ * them while the request is in flight, and its result must not touch the
+ * credentials that replaced them.
+ */
+function hasStoredRefreshToken(
+  refreshToken: string | undefined,
+  organizationSlug?: string,
+): boolean {
+  const supabase = readSettings().supabase;
+  const credentials = organizationSlug
+    ? supabase?.organizations?.[organizationSlug]
+    : supabase;
+  return credentials?.refreshToken?.value === refreshToken;
+}
+
+/**
+ * Latches reconnection for the credentials whose refresh token was rejected.
+ * Skipped when the stored refresh token has since changed, so a stale
+ * rejection cannot flag credentials a new sign-in just saved.
+ */
+function requireSupabaseReconnection({
+  organizationSlug,
+  rejectedRefreshToken,
+}: {
+  organizationSlug?: string;
+  rejectedRefreshToken: string | undefined;
+}): void {
+  const supabase = readSettings().supabase;
+  if (!supabase) return;
+  if (!hasStoredRefreshToken(rejectedRefreshToken, organizationSlug)) {
+    logger.info(
+      "Ignoring a rejected Supabase token refresh: the credentials changed while it was in flight.",
+    );
+    return;
+  }
+
+  if (organizationSlug) {
+    const organization = supabase.organizations?.[organizationSlug];
+    if (!organization || organization.reconnectRequired) return;
+    writeSettings({
+      supabase: {
+        ...supabase,
+        organizations: {
+          ...supabase.organizations,
+          [organizationSlug]: { ...organization, reconnectRequired: true },
+        },
+      },
+    });
+  } else {
+    if (supabase.reconnectRequired) return;
+    writeSettings({ supabase: { ...supabase, reconnectRequired: true } });
+  }
+  publishQueryInvalidations([
+    { family: "provider-status", provider: "supabase" },
+  ]);
+}
+
 // Function to get the Supabase Management API client
 export async function getSupabaseClient({
   organizationSlug,
@@ -423,6 +503,10 @@ export async function getSupabaseClient({
 
   // Otherwise fall back to legacy single-account credentials
   const settings = readSettings();
+
+  if (settings.supabase?.reconnectRequired) {
+    throw new SupabaseTokenRefreshError(401);
+  }
 
   // Check if Supabase token exists in settings
   const supabaseAccessToken = settings.supabase?.accessToken?.value;
@@ -492,12 +576,20 @@ async function refreshSupabaseTokenForOrganization(
     );
   }
 
+  if (org.reconnectRequired) {
+    throw new SupabaseTokenRefreshError(401);
+  }
+
   if (!isOrganizationTokenExpired(org)) {
     return;
   }
 
   const refreshToken = org.refreshToken?.value;
   if (!refreshToken) {
+    requireSupabaseReconnection({
+      organizationSlug,
+      rejectedRefreshToken: refreshToken,
+    });
     throw new DyadError(
       "Supabase refresh token not found. Please authenticate first.",
       DyadErrorKind.Auth,
@@ -517,6 +609,12 @@ async function refreshSupabaseTokenForOrganization(
     );
 
     if (!response.ok) {
+      if (isSupabaseRefreshRejected(response.status)) {
+        requireSupabaseReconnection({
+          organizationSlug,
+          rejectedRefreshToken: refreshToken,
+        });
+      }
       throw new SupabaseTokenRefreshError(response.status);
     }
 
@@ -525,6 +623,15 @@ async function refreshSupabaseTokenForOrganization(
       refreshToken: newRefreshToken,
       expiresIn,
     } = await response.json();
+
+    // A sign-in that landed mid-request saved newer credentials, and a
+    // disconnect removed them; either way, do not overwrite with this result.
+    if (!hasStoredRefreshToken(refreshToken, organizationSlug)) {
+      logger.info(
+        `Discarding a Supabase token refresh for organization ${organizationSlug}: the credentials changed while it was in flight.`,
+      );
+      return;
+    }
 
     // Re-read settings right before writing to avoid stale-read race conditions.
     // The async fetch above may take time, during which other org credentials
@@ -546,6 +653,7 @@ async function refreshSupabaseTokenForOrganization(
             },
             expiresIn,
             tokenTimestamp: Math.floor(Date.now() / 1000),
+            reconnectRequired: false,
           },
         },
       },
@@ -573,6 +681,10 @@ export async function getSupabaseClientForOrganization(
       `Supabase organization ${organizationSlug} not found. Please authenticate first.`,
       DyadErrorKind.Auth,
     );
+  }
+
+  if (org.reconnectRequired) {
+    throw new SupabaseTokenRefreshError(401);
   }
 
   const accessToken = org.accessToken?.value;

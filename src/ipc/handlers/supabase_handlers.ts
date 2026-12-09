@@ -853,7 +853,7 @@ export function registerSupabaseHandlers() {
     "supabase:fake-connect-and-set-project",
     async (
       event,
-      { appId, fakeProjectId }: { appId: number; fakeProjectId: string },
+      { appId, fakeProjectId }: { appId?: number; fakeProjectId: string },
     ) => {
       const fakeOrgId = "fake-org-id";
 
@@ -897,6 +897,8 @@ export function registerSupabaseHandlers() {
       logger.info(
         `Stored fake Supabase credentials for organization ${fakeOrgId} for app ${appId} during testing.`,
       );
+
+      if (appId === undefined) return;
 
       // Set the supabase project for the currently selected app
       await db

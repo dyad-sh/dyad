@@ -38,6 +38,9 @@ export interface RunErrorInfo {
   kind?: DyadErrorKind;
 }
 
+/** Longest preview-auth warning the transport schema accepts. */
+export const PREVIEW_AUTH_MESSAGE_MAX_LENGTH = 2000;
+
 export type PreviewAuthStatus =
   | { provider: "neon" | "supabase"; state: "pending" }
   | { provider: "neon" | "supabase"; state: "error"; message: string };

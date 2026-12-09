@@ -1,0 +1,69 @@
+/**
+ * Longest provider text this module sanitizes. Renderer messages are bounded
+ * well below this, so the cut only drops text the caller would truncate
+ * anyway, and it keeps the regex passes over untrusted text cheap.
+ */
+const MAX_PROVIDER_ERROR_INPUT_LENGTH = 4000;
+
+const REDACTED = "[redacted]";
+
+/** Header lines whose whole value is a credential. */
+const CREDENTIAL_HEADER =
+  /\b((?:proxy-)?authorization|set-cookie|cookie|x-api-key|apikey)(\s*:\s*)[^\r\n]*/gi;
+
+/**
+ * `name=value`, or a quoted `"name": value`, where the name ends in a word
+ * that marks a secret. An unquoted `name: value` is left alone so prose such
+ * as "Invalid token: it has expired" keeps its explanation; credential header
+ * lines and token shapes are caught by the other passes.
+ */
+const SECRET_ASSIGNMENT =
+  /(?<![\w.-])(["']?)([\w.-]*?(?:key|token|secret|password|passwd|pwd|credentials?|cookie|authorization|signature|jwt))\1(\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|(?:Bearer|Basic|Token)\s+[^\s"',;&]+|[^\s"',;&]+)/gi;
+
+/** A bearer credential; real tokens contain a digit or punctuation. */
+const BEARER_TOKEN =
+  /\bBearer\s+(?=[A-Za-z0-9._~+/-]*[0-9._~+/-])[A-Za-z0-9._~+/-]+=*/gi;
+
+/** JWTs (Supabase API keys, OAuth tokens) and Supabase secret key prefixes. */
+const TOKEN_SHAPE =
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*|\b(?:sbp_|sb_secret_)[A-Za-z0-9_-]{8,}/g;
+
+/** `user:password@` in any URL, including Postgres connection strings. */
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@"'<>]+@/gi;
+
+/** OAuth authorization codes in query strings. */
+const OAUTH_CODE_PARAM = /([?&]code=)[^&#\s"'<>]+/gi;
+
+/**
+ * Removes credentials from a provider's (Supabase, Neon) error text before it
+ * is shown in the renderer, while keeping the explanation, status, URLs and
+ * hostnames the user needs to act on the failure.
+ *
+ * This is a denylist of known credential shapes, so it cannot guarantee that
+ * every identifier is gone. Only use it for text shown to the user who owns
+ * the connection; send third-party telemetry fixed classification fields
+ * instead (see `rules/dyad-errors.md`).
+ */
+export function redactProviderErrorMessage(text: string): string {
+  return text
+    .slice(0, MAX_PROVIDER_ERROR_INPUT_LENGTH)
+    .replaceAll(CREDENTIAL_HEADER, `$1$2${REDACTED}`)
+    .replaceAll(
+      SECRET_ASSIGNMENT,
+      (
+        match,
+        quote: string,
+        name: string,
+        separator: string,
+        value: string,
+      ) => {
+        if (!quote && !separator.includes("=")) return match;
+        const valueQuote = value[0] === '"' || value[0] === "'" ? value[0] : "";
+        return `${quote}${name}${quote}${separator}${valueQuote}${REDACTED}${valueQuote}`;
+      },
+    )
+    .replaceAll(BEARER_TOKEN, `Bearer ${REDACTED}`)
+    .replaceAll(TOKEN_SHAPE, REDACTED)
+    .replaceAll(URL_USERINFO, `$1${REDACTED}@`)
+    .replaceAll(OAUTH_CODE_PARAM, `$1${REDACTED}`);
+}

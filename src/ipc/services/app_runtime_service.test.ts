@@ -21,6 +21,7 @@ import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SupabaseTokenRefreshError } from "@/supabase_admin/supabase_errors";
 import { PreviewAuthStatusSchema } from "@/app_run/transport";
+import { PREVIEW_AUTH_MESSAGE_MAX_LENGTH } from "@/app_run/state";
 
 const {
   getPnpmMinimumReleaseAgeSupportMock,
@@ -1233,11 +1234,33 @@ describe("executeApp", () => {
         expect(previewAuth?.state).toBe("error");
         const message =
           previewAuth?.state === "error" ? previewAuth.message : "";
-        expect(message).toHaveLength(2000);
+        expect(message).toHaveLength(PREVIEW_AUTH_MESSAGE_MAX_LENGTH);
         expect(message.endsWith("…")).toBe(true);
         expect(PreviewAuthStatusSchema.safeParse(previewAuth).success).toBe(
           true,
         );
+      });
+
+      it("redacts credentials in the provider error before publishing it", async () => {
+        const request = seed();
+        ensure.mockRejectedValueOnce(
+          new Error(
+            'Failed to update Auth redirect URLs: Unauthorized (401): {"access_token":"secret-token-123"} sent with Bearer abc123.def456',
+          ),
+        );
+        await ensureProxyForRunningApp(request);
+        await runningApps.get(42)?.previewAuthRegistration?.settled;
+
+        const previewAuth = runningApps.get(42)?.previewAuth;
+        const message =
+          previewAuth?.state === "error" ? previewAuth.message : "";
+        expect(message).toContain(
+          'Failed to update Auth redirect URLs: Unauthorized (401): {"access_token":"[redacted]"} sent with Bearer [redacted]',
+        );
+        const published = JSON.stringify(safeSendMock.mock.calls);
+        expect(published).toContain("[redacted]");
+        expect(published).not.toContain("secret-token-123");
+        expect(published).not.toContain("abc123.def456");
       });
 
       it("cancels the old provider target and ignores its late failure after switching", async () => {

@@ -1,7 +1,19 @@
 import { atom } from "jotai";
+import type { EdgeLogPollCursor } from "@/lib/supabase_edge_log_poll";
 
-// Define atom for tracking the last log timestamp per project (for incremental log loading)
-export const lastLogTimestampAtom = atom<Record<string, number>>({});
+/**
+ * Background Edge Function log polling progress, keyed by
+ * `edgeLogPollKey({ appId, projectId, organizationSlug })`. Lives in an atom
+ * so the preview console does not receive the same logs again when the
+ * preview panel remounts.
+ */
+export const edgeLogPollCursorsAtom = atom<Record<string, EdgeLogPollCursor>>(
+  {},
+);
+
+// The polling preference is global. Dismiss its explanatory hint throughout
+// this renderer session, including after the console or selected app changes.
+export const supabaseEdgeLogPollingHintDismissedAtom = atom(false);
 
 /**
  * Apps whose legacy-Supabase-key banner the user has dismissed, by app id.
@@ -14,4 +26,22 @@ export const lastLogTimestampAtom = atom<Record<string, number>>({});
  */
 export const dismissedLegacySupabaseKeyAppIdsAtom = atom<ReadonlySet<number>>(
   new Set<number>(),
+);
+
+// Dismissal is per app and lasts for this renderer session. Reconnection remains
+// available outside chat, and restarting Dyad shows the reminder again.
+export const dismissedSupabaseReconnectionAppIdsAtom = atom<
+  ReadonlySet<number>
+>(new Set<number>());
+
+export const removeSupabaseReconnectionDismissalsAtom = atom(
+  null,
+  (get, set, appIds: readonly number[]) => {
+    const current = get(dismissedSupabaseReconnectionAppIdsAtom);
+    const remaining = new Set(current);
+    for (const appId of appIds) remaining.delete(appId);
+    if (remaining.size !== current.size) {
+      set(dismissedSupabaseReconnectionAppIdsAtom, remaining);
+    }
+  },
 );

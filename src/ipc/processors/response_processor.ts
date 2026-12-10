@@ -5,10 +5,13 @@ import fs from "node:fs";
 import { getDyadAppPath } from "../../paths/paths";
 import path from "node:path";
 import {
+  assertMutationPathAllowed,
   assertNotProjectRootPath,
+  isGitMetadataPath,
   lstatIfExists,
   prepareDeletePath,
   PreparedDeletePath,
+  resolveRepairScopedPath,
   safeJoin,
 } from "../utils/path_utils";
 
@@ -29,7 +32,10 @@ import {
   deployAffectedSupabaseFunctions,
   extractFunctionNameFromPath,
 } from "../../supabase_admin/supabase_utils";
-import { isSupabaseFunctionSyncDeferred } from "../../supabase_admin/supabase_recording_deferred_sync";
+import {
+  isSupabaseFunctionSyncSkipped,
+  SupabaseFunctionsUnsupportedError,
+} from "../../supabase_admin/supabase_function_sync_skip";
 import { UserSettings } from "../../lib/schemas";
 import {
   gitCommit,
@@ -39,6 +45,7 @@ import {
   getGitUncommittedFiles,
   hasStagedChanges,
 } from "../utils/git_utils";
+import { isMergeInProgress } from "../utils/git_worktree_utils";
 import { readSettings } from "@/main/settings";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import { writeMigrationFile } from "../utils/file_utils";
@@ -105,15 +112,23 @@ function formatSkippedActionSummary(fullResponse: string): string {
 export async function dryRunSearchReplace({
   fullResponse,
   appPath,
+  repairRepositoryPath,
 }: {
   fullResponse: string;
   appPath: string;
+  /** See `processFullResponseActions`. */
+  repairRepositoryPath?: string;
 }) {
   const issues: { filePath: string; error: string }[] = [];
   const dyadSearchReplaceTags = getDyadSearchReplaceTags(fullResponse);
   for (const tag of dyadSearchReplaceTags) {
     const filePath = tag.path;
-    const fullFilePath = safeJoin(appPath, filePath);
+    const { root, relativePath } = resolveRepairScopedPath(
+      appPath,
+      repairRepositoryPath,
+      filePath,
+    );
+    const fullFilePath = safeJoin(root, relativePath);
     try {
       if (!fs.existsSync(fullFilePath)) {
         issues.push({
@@ -153,10 +168,27 @@ export async function processFullResponseActions(
     chatSummary,
     messageId,
     signal,
+    workspaceAppPath,
+    workspaceCoordinationKey,
+    repairRepositoryPath,
   }: {
     chatSummary: string | undefined;
     messageId: number;
     signal?: AbortSignal;
+    /**
+     * The chat's isolated workspace when the changes belong there. Omitted,
+     * they apply to the app's original folder.
+     */
+    workspaceAppPath?: string;
+    /** Coordination key of that workspace (for file copies into it). */
+    workspaceCoordinationKey?: number;
+    /**
+     * The worktree root during the integration queue's conflict repair. A
+     * conflict can lie above a nested app folder (`../package-lock.json`):
+     * edits, renames, and file deletes may then reach that root, never past
+     * it and never its Git metadata (`resolveRepairScopedPath`).
+     */
+    repairRepositoryPath?: string;
   },
 ): Promise<{
   updatedFiles?: boolean;
@@ -178,20 +210,96 @@ export async function processFullResponseActions(
     return {};
   }
 
-  const appPath = getDyadAppPath(chatWithApp.app.path);
+  const appPath = workspaceAppPath ?? getDyadAppPath(chatWithApp.app.path);
+  // Edge-function deploys capture the worktree's files, not the app folder's.
+  const supabaseWorkspaceKey =
+    workspaceAppPath === undefined ? undefined : workspaceCoordinationKey;
+  // Links an isolated workspace's commits to their chat and turn; the
+  // workspace's work reaches the target branch as one squash.
+  const withCommitTrailers = (subject: string) =>
+    workspaceAppPath
+      ? `${subject}\n\nDyad-Chat: ${chatId}\nDyad-Turn: ${messageId}`
+      : subject;
+  // A repair's path above the app's folder lands in its worktree root;
+  // anything else in the app's folder, as always.
+  const resolveRoot = (filePath: string) =>
+    resolveRepairScopedPath(appPath, repairRepositoryPath, filePath);
+  const refuseRepairGitMetadata = (relativePath: string) => {
+    if (isGitMetadataPath(relativePath)) {
+      throw new DyadError(
+        `Cannot edit Git metadata: ${relativePath}`,
+        DyadErrorKind.Validation,
+      );
+    }
+  };
+  /** The canonical target of an edit, write, or rename. */
+  const resolveEditPath = async (
+    filePath: string,
+    followFinalSymlink = true,
+  ) => {
+    const { root, relativePath } = resolveRoot(filePath);
+    if (!repairRepositoryPath) {
+      return { root, relativePath, fullPath: safeJoin(appPath, filePath) };
+    }
+    // Symlinks resolved, so no repair edit reaches past the worktree root or
+    // into its `.git` through a link: not above a nested app, and not inside
+    // a root-level app, whose folder is the worktree root.
+    const canonical = await assertMutationPathAllowed({
+      appPath: root,
+      relativePath,
+      followFinalSymlink,
+    });
+    refuseRepairGitMetadata(canonical);
+    return {
+      root,
+      relativePath: canonical,
+      fullPath: safeJoin(root, canonical),
+    };
+  };
   const dyadDeletePaths = getDyadDeleteTags(fullResponse);
-  let preparedDeletePaths: PreparedDeletePath[];
+  const dyadRenameTags = getDyadRenameTags(fullResponse);
+  const dyadSearchReplaceTags = getDyadSearchReplaceTags(fullResponse);
+  const dyadWriteTags = getDyadWriteTags(fullResponse);
+  let preparedDeletePaths: (PreparedDeletePath & { root: string })[];
   try {
+    const deleteTargets = dyadDeletePaths.map(resolveRoot);
     // Perform the lexical pass across the entire batch first so a later root
     // alias cannot cause even read-only filesystem work for an earlier path.
-    for (const filePath of dyadDeletePaths) {
-      assertNotProjectRootPath(appPath, filePath);
+    for (const { root, relativePath } of deleteTargets) {
+      assertNotProjectRootPath(root, relativePath);
     }
     preparedDeletePaths = await Promise.all(
-      dyadDeletePaths.map((filePath) => prepareDeletePath(appPath, filePath)),
+      deleteTargets.map(async ({ root, relativePath }) => {
+        const prepared = await prepareDeletePath(root, relativePath);
+        if (repairRepositoryPath) {
+          refuseRepairGitMetadata(prepared.relativePath);
+        }
+        // Conflicts are files; a directory above the app may contain it.
+        if (
+          root !== appPath &&
+          lstatIfExists(prepared.fullPath)?.isDirectory()
+        ) {
+          throw new DyadError(
+            `Only files can be deleted outside the app's folder: ${relativePath}`,
+            DyadErrorKind.Validation,
+          );
+        }
+        return { ...prepared, root };
+      }),
     );
+    // Refuse an unsafe edit target before anything applies, as for deletes;
+    // each edit resolves its target again when it runs.
+    await Promise.all([
+      ...dyadRenameTags.flatMap((tag) => [
+        resolveEditPath(tag.from, false),
+        resolveEditPath(tag.to, false),
+      ]),
+      ...[...dyadSearchReplaceTags, ...dyadWriteTags].map((tag) =>
+        resolveEditPath(tag.path),
+      ),
+    ]);
   } catch (error) {
-    logger.error("Refusing unsafe delete response:", error);
+    logger.error("Refusing unsafe response:", error);
     reportFsFailure("apply_edits", error, { appPath });
     const message = error instanceof Error ? error.message : String(error);
     const skippedActions = formatSkippedActionSummary(fullResponse);
@@ -208,6 +316,7 @@ export async function processFullResponseActions(
     try {
       await storeDbTimestampAtCurrentVersion({
         appId: chatWithApp.app.id,
+        appPath,
       });
     } catch (error) {
       logger.error("Error creating Neon branch at current version:", error);
@@ -232,21 +341,24 @@ export async function processFullResponseActions(
 
   const warnings: Output[] = [];
   const errors: Output[] = [];
-  // A deploy/delete deferred until an active recording ends is not a failure;
-  // report it once as a warning instead.
-  let reportedDeferredSupabaseSync = false;
+  // A deploy/delete that was deferred until a recording ends, or that this
+  // project does not support, is not a failure; report it once as a warning.
+  let reportedSkippedSupabaseSync = false;
   const reportSupabaseFailure = (
     output: Output,
     severity: "error" | "warning" = "error",
   ) => {
-    if (!isSupabaseFunctionSyncDeferred(output.error)) {
+    if (!isSupabaseFunctionSyncSkipped(output.error)) {
       (severity === "error" ? errors : warnings).push(output);
       return;
     }
-    if (reportedDeferredSupabaseSync) return;
-    reportedDeferredSupabaseSync = true;
+    if (reportedSkippedSupabaseSync) return;
+    reportedSkippedSupabaseSync = true;
     warnings.push({
-      message: "Supabase function changes will deploy after the recording ends",
+      message:
+        output.error instanceof SupabaseFunctionsUnsupportedError
+          ? "Supabase function changes were not deployed"
+          : "Supabase function changes will deploy after the recording ends",
       error: output.error,
     });
   };
@@ -254,8 +366,6 @@ export async function processFullResponseActions(
 
   try {
     // Extract all tags
-    const dyadWriteTags = getDyadWriteTags(fullResponse);
-    const dyadRenameTags = getDyadRenameTags(fullResponse);
     const dyadAddDependencyPackages = getDyadAddDependencyTags(fullResponse);
     let installedOrUpdatedDependencyPackages: string[] = [];
     const hasDbProvider =
@@ -415,10 +525,30 @@ export async function processFullResponseActions(
 
     // Process all file deletions
     for (const preparedDeletePath of preparedDeletePaths) {
+      const deleteRoot = preparedDeletePath.root;
+      const inApp = deleteRoot === appPath;
       // Revalidate as a best-effort check after the batch preflight. A narrow
       // TOCTOU window remains before the userspace unlink/rmdir call.
       const { relativePath: filePath, fullPath: fullFilePath } =
-        await prepareDeletePath(appPath, preparedDeletePath.relativePath);
+        await prepareDeletePath(deleteRoot, preparedDeletePath.relativePath);
+      if (!inApp) {
+        // A repair's file above the app: Git only, no app side effects.
+        if (lstatIfExists(fullFilePath)) {
+          fs.unlinkSync(fullFilePath);
+          deletedFiles.push(filePath);
+          try {
+            await gitRemove({ path: deleteRoot, filepath: filePath });
+          } catch (error) {
+            logger.warn(
+              `Failed to git remove deleted file ${filePath}:`,
+              error,
+            );
+          }
+        } else {
+          logger.warn(`File to delete does not exist: ${fullFilePath}`);
+        }
+        continue;
+      }
       processedDeletePaths.push(filePath);
 
       // Track if this is a shared module
@@ -456,6 +586,8 @@ export async function processFullResponseActions(
             signal,
             supabaseProjectId: chatWithApp.app.supabaseProjectId!,
             functionName: extractFunctionNameFromPath(filePath),
+            appPath,
+            workspaceKey: supabaseWorkspaceKey,
             organizationSlug: chatWithApp.app.supabaseOrganizationSlug ?? null,
           });
         } catch (error) {
@@ -469,8 +601,21 @@ export async function processFullResponseActions(
 
     // Process all file renames
     for (const tag of dyadRenameTags) {
-      const fromPath = safeJoin(appPath, tag.from);
-      const toPath = safeJoin(appPath, tag.to);
+      const from = await resolveEditPath(tag.from, false);
+      const to = await resolveEditPath(tag.to, false);
+      const fromPath = from.fullPath;
+      const toPath = to.fullPath;
+      if (
+        (from.root !== appPath || to.root !== appPath) &&
+        lstatIfExists(fromPath)?.isDirectory()
+      ) {
+        // Conflicts are files; a directory above the app may contain it.
+        errors.push({
+          message: `Only files can be renamed outside the app's folder: ${tag.from}`,
+          error: `${tag.from} is a directory`,
+        });
+        continue;
+      }
 
       // Track if this involves shared modules
       if (isSharedServerModule(tag.from) || isSharedServerModule(tag.to)) {
@@ -494,9 +639,9 @@ export async function processFullResponseActions(
         renamedFiles.push(tag.to);
 
         // Add the new file and remove the old one from git
-        await gitAdd({ path: appPath, filepath: tag.to });
+        await gitAdd({ path: to.root, filepath: to.relativePath });
         try {
-          await gitRemove({ path: appPath, filepath: tag.from });
+          await gitRemove({ path: from.root, filepath: from.relativePath });
         } catch (error) {
           logger.warn(`Failed to git remove old file ${tag.from}:`, error);
           // Continue even if remove fails as the file was still renamed
@@ -512,6 +657,8 @@ export async function processFullResponseActions(
             signal,
             supabaseProjectId: chatWithApp.app.supabaseProjectId!,
             functionName: extractFunctionNameFromPath(tag.from),
+            appPath,
+            workspaceKey: supabaseWorkspaceKey,
             organizationSlug: chatWithApp.app.supabaseOrganizationSlug ?? null,
           });
         } catch (error) {
@@ -535,6 +682,7 @@ export async function processFullResponseActions(
               supabaseProjectId: chatWithApp.app.supabaseProjectId!,
               functionName,
               appPath,
+              workspaceKey: supabaseWorkspaceKey,
               organizationSlug:
                 chatWithApp.app.supabaseOrganizationSlug ?? null,
             });
@@ -551,10 +699,9 @@ export async function processFullResponseActions(
     }
 
     // Process all search-replace edits
-    const dyadSearchReplaceTags = getDyadSearchReplaceTags(fullResponse);
     for (const tag of dyadSearchReplaceTags) {
       const filePath = tag.path;
-      const fullFilePath = safeJoin(appPath, filePath);
+      const { fullPath: fullFilePath } = await resolveEditPath(filePath);
 
       // Track if this is a shared module
       if (isSharedServerModule(filePath)) {
@@ -592,6 +739,7 @@ export async function processFullResponseActions(
                 supabaseProjectId: chatWithApp.app.supabaseProjectId!,
                 functionName,
                 appPath,
+                workspaceKey: supabaseWorkspaceKey,
                 organizationSlug:
                   chatWithApp.app.supabaseOrganizationSlug ?? null,
               });
@@ -622,6 +770,15 @@ export async function processFullResponseActions(
           from: tag.from,
           to: tag.to,
           appId: chatWithApp.app.id,
+          // Into the chat's workspace; media stays in the app's own folder.
+          workspace:
+            workspaceAppPath && workspaceCoordinationKey !== undefined
+              ? {
+                  appPath: workspaceAppPath,
+                  mediaAppPath: getDyadAppPath(chatWithApp.app.path),
+                  coordinationKey: workspaceCoordinationKey,
+                }
+              : undefined,
           signal,
           isSharedModulesChanged: sharedModulesChanged,
         });
@@ -656,7 +813,7 @@ export async function processFullResponseActions(
     for (const tag of dyadWriteTags) {
       const filePath = tag.path;
       const content = tag.content;
-      const fullFilePath = safeJoin(appPath, filePath);
+      const { fullPath: fullFilePath } = await resolveEditPath(filePath);
 
       // Track if this is a shared module
       if (isSharedServerModule(filePath)) {
@@ -687,6 +844,7 @@ export async function processFullResponseActions(
               supabaseProjectId: chatWithApp.app.supabaseProjectId!,
               functionName,
               appPath,
+              workspaceKey: supabaseWorkspaceKey,
               organizationSlug:
                 chatWithApp.app.supabaseOrganizationSlug ?? null,
             });
@@ -713,6 +871,7 @@ export async function processFullResponseActions(
           appId: chatWithApp.app.id,
           signal,
           appPath,
+          workspaceKey: supabaseWorkspaceKey,
           supabaseProjectId: chatWithApp.app.supabaseProjectId,
           supabaseOrganizationSlug:
             chatWithApp.app.supabaseOrganizationSlug ?? null,
@@ -753,7 +912,8 @@ export async function processFullResponseActions(
     if (hasChanges) {
       // Stage all written files
       for (const file of writtenFiles) {
-        await gitAdd({ path: appPath, filepath: file });
+        const { root, relativePath } = resolveRoot(file);
+        await gitAdd({ path: root, filepath: relativePath });
       }
       if (fs.existsSync(safeJoin(appPath, "pnpm-workspace.yaml"))) {
         await gitAdd({ path: appPath, filepath: "pnpm-workspace.yaml" });
@@ -793,11 +953,18 @@ export async function processFullResponseActions(
           "No actual git changes detected after staging (files may have been rewritten with identical content), skipping commit",
         );
         hasChanges = false;
+      } else if (workspaceAppPath && isMergeInProgress(appPath)) {
+        // The response resolves a merge of the target branch into the chat's
+        // workspace. Dyad checks for leftover conflicts and completes the
+        // merge after the turn, so the resolution stays staged.
+        logger.log(
+          "Merge in progress in the chat's workspace; leaving changes staged",
+        );
       } else {
         // Use chat summary, if provided, or default for commit message
         let commitHash = await gitCommit({
           path: appPath,
-          message,
+          message: withCommitTrailers(message),
         });
         logger.log(`Successfully committed changes: ${changes.join(", ")}`);
 
@@ -810,7 +977,9 @@ export async function processFullResponseActions(
           try {
             commitHash = await gitCommit({
               path: appPath,
-              message: message + " + extra files edited outside of Dyad",
+              message: withCommitTrailers(
+                message + " + extra files edited outside of Dyad",
+              ),
               amend: true,
             });
             logger.log(
@@ -844,7 +1013,8 @@ export async function processFullResponseActions(
       })
       .where(eq(messages.id, messageId));
 
-    if (hasChanges) {
+    // A workspace's changes reach the app's sandbox once they are merged.
+    if (hasChanges && !workspaceAppPath) {
       queueCloudSandboxSnapshotSync({
         appId: chatWithApp.app.id,
         changedPaths: [...writtenFiles, ...renamedFiles],

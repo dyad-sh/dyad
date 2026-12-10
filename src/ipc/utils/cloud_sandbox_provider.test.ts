@@ -267,6 +267,9 @@ describe("cloud_sandbox_provider incremental sync", () => {
       path.join(appPath, "symlink-target.ts"),
       path.join(appPath, "linked.ts"),
     );
+    // Dyad's metadata, which only the repository's `info/exclude` may ignore.
+    await fs.mkdir(path.join(appPath, ".dyad", "plans"), { recursive: true });
+    await fs.writeFile(path.join(appPath, ".dyad", "plans", "plan.md"), "plan");
     await fs.writeFile(
       path.join(appPath, ".gitignore"),
       ".env\n.env.local\nignored.ts\nignored-dir/\nnested/.env.local\n",

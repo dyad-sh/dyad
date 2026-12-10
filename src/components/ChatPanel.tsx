@@ -7,6 +7,9 @@ import {
   useCallback,
   useMemo,
 } from "react";
+import { ConcurrentChatBanner } from "./chat/ConcurrentChatBanner";
+import { ClaudeCodeWorktreeBanner } from "./chat/ClaudeCodeWorktreeBanner";
+import { NpmWorktreeDiskBanner } from "./chat/NpmWorktreeDiskBanner";
 import { useTranslation } from "react-i18next";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { selectAtom } from "jotai/utils";
@@ -27,6 +30,8 @@ import { NotificationBanner } from "./chat/NotificationBanner";
 import { SupabaseLegacyKeyBanner } from "./chat/SupabaseLegacyKeyBanner";
 import { NeonBranchLimitBanner } from "./chat/NeonBranchLimitBanner";
 import { NeonTestingBanner } from "./chat/NeonTestingBanner";
+import { NeonReconnectionBanner } from "./chat/NeonReconnectionBanner";
+import { SupabaseReconnectionBanner } from "./chat/SupabaseReconnectionBanner";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -103,7 +108,12 @@ export function ChatPanel({
   const streamState = useChatStreamState(chatId) ?? { type: "idle" };
   const chatStreamManager = useChatStreamManager();
   const { settings } = useSettings();
-  const { selectedMode, selectedModel, setChatMode } = useChatMode(chatId);
+  const {
+    selectedMode,
+    selectedModel,
+    setChatMode,
+    isLoading: isChatLoading,
+  } = useChatMode(chatId);
   const { isQuotaExceeded } = useFreeAgentQuota();
   const showFreeAgentQuotaBanner =
     settings &&
@@ -281,6 +291,8 @@ export function ChatPanel({
                   transition={chatLayerTransition}
                 >
                   <NeonBranchLimitBanner appId={selectedAppId} />
+                  <NeonReconnectionBanner appId={selectedAppId} />
+                  <SupabaseReconnectionBanner appId={selectedAppId} />
                   <div className="flex-1 relative overflow-hidden">
                     <MessagesList
                       chatId={chatId ?? null}
@@ -331,6 +343,17 @@ export function ChatPanel({
                     }}
                   />
                   <NotificationBanner />
+                  <ConcurrentChatBanner appId={selectedAppId} chatId={chatId} />
+                  <ClaudeCodeWorktreeBanner
+                    usesClaudeCode={
+                      !isChatLoading &&
+                      selectedModel?.provider === "claude-code"
+                    }
+                  />
+                  <NpmWorktreeDiskBanner
+                    appId={selectedAppId}
+                    chatId={chatId}
+                  />
                   <TestRunQueueCard
                     key={selectedAppId}
                     appId={selectedAppId}

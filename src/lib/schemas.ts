@@ -257,6 +257,8 @@ export const SupabaseOrganizationCredentialsSchema = z.object({
   refreshToken: SecretSchema,
   expiresIn: z.number(),
   tokenTimestamp: z.number(),
+  // Set after the refresh grant is rejected; cleared by OAuth sign-in.
+  reconnectRequired: z.boolean().optional(),
 });
 export type SupabaseOrganizationCredentials = z.infer<
   typeof SupabaseOrganizationCredentialsSchema
@@ -366,6 +368,8 @@ export const SupabaseSchema = z.object({
   refreshToken: SecretSchema.optional(),
   expiresIn: z.number().optional(),
   tokenTimestamp: z.number().optional(),
+  // Legacy-account equivalent of the per-organization recovery flag.
+  reconnectRequired: z.boolean().optional(),
 });
 export type Supabase = z.infer<typeof SupabaseSchema>;
 
@@ -374,6 +378,8 @@ export const NeonSchema = z.object({
   refreshToken: SecretSchema.optional(),
   expiresIn: z.number().optional(),
   tokenTimestamp: z.number().optional(),
+  // Set only after a definitive credential rejection; cleared by OAuth sign-in.
+  reconnectRequired: z.boolean().optional(),
 });
 export type Neon = z.infer<typeof NeonSchema>;
 
@@ -541,6 +547,24 @@ export const LastKnownPerformanceSchema = z.object({
   devServerMaxMB: z.number().optional(),
   devServerMaxProcessCount: z.number().optional(),
   devServerSampledAt: z.number().optional(),
+  // Logical CPUs on the machine. Per-process CPU below is in percent of one
+  // core, so dividing by this gives the share of the whole machine.
+  logicalCpuCount: z.number().optional(),
+  // CPU per Electron process type (browser, tab, gpu, utility), in percent
+  // of one core averaged since the previous heartbeat. Unlike
+  // cpuUsagePercent, this covers every Electron process, not just main.
+  processCpuPercent: z.record(z.string(), z.number()).optional(),
+  // The "tab" CPU above, split into Dyad's own UI and app previews.
+  uiRendererCpuPercent: z.number().optional(),
+  previewRendererCpuPercent: z.number().optional(),
+  // Session CPU highs, each with when it was reached. Keyed by process
+  // type, plus ui_renderer and preview_renderer for the split of "tab".
+  peakProcessCpu: z
+    .record(
+      z.string(),
+      z.object({ percent: z.number(), timestamp: z.number() }),
+    )
+    .optional(),
 });
 
 /**
@@ -603,6 +627,10 @@ const BaseUserSettingsFields = {
   enableShellTool: z.boolean().optional(),
   autoApproveSafeMcpTools: z.boolean().optional(),
   skipPruneEdgeFunctions: z.boolean().optional(),
+  // Background polling of Supabase Edge Function logs while a linked app's
+  // preview is open. Off by default; the agent's read_logs tool still fetches
+  // logs on demand either way.
+  autoFetchSupabaseEdgeFunctionLogs: z.boolean().optional(),
   acceptedCommunityCode: z.boolean().optional(),
   zoomLevel: ZoomLevelSchema.optional(),
   language: LanguageSchema.optional(),
@@ -658,11 +686,18 @@ const BaseUserSettingsFields = {
   // unless explicitly turned on: the integration is early, undocumented and
   // still changing, and with it off the Publish panel has no tab for it.
   enableOwnServerDeployment: z.boolean().optional(),
+  // Connecting apps to self-hosted Supabase instances. Off unless explicitly
+  // turned on while the integration is experimental.
+  enableSupabaseSelfHosted: z.boolean().optional(),
   // Publishing to GitLab (gitlab.com or a self-hosted instance). Off unless
   // explicitly turned on; it gates new GitLab connections only, so an app
   // already linked to GitLab keeps its GitLab card when this is off again.
   enableGitlabPublishing: z.boolean().optional(),
   enableTestRunInPreview: z.boolean().optional(),
+  // Gives every writable chat its own Git worktree, including an app's first
+  // chat, then merges the finished work back automatically.
+  // Off by default while the feature is new.
+  enableWorktreeIsolation: z.boolean().optional(),
   enableAutoUpdate: z.boolean(),
   releaseChannel: ReleaseChannelSchema,
   runtimeMode2: RuntimeMode2Schema.optional(),
@@ -859,9 +894,13 @@ export function hasSupabaseCredentialsForOrganization(
   return organizationSlug
     ? Boolean(
         settings.supabase?.organizations?.[organizationSlug]?.accessToken
-          ?.value,
+          ?.value &&
+        !settings.supabase.organizations[organizationSlug]?.reconnectRequired,
       )
-    : Boolean(settings.supabase?.accessToken?.value);
+    : Boolean(
+        settings.supabase?.accessToken?.value &&
+        !settings.supabase.reconnectRequired,
+      );
 }
 
 export function isTurboEditsV2Enabled(settings: UserSettings): boolean {

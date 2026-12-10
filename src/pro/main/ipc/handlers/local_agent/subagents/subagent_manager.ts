@@ -24,10 +24,7 @@ import { withLock } from "@/ipc/utils/lock_utils";
 import { fastTextOutput } from "@/ipc/utils/stream_text_utils";
 import { getBuiltinLanguageModelCatalog } from "@/ipc/shared/remote_language_model_catalog";
 import { SMALL_MODEL_NAME } from "@/ipc/shared/language_model_constants";
-import {
-  appOperationCoordinator,
-  readAppResource,
-} from "@/ipc/services/app_operation_coordinator";
+import { readAppResource } from "@/ipc/services/app_operation_coordinator";
 import type {
   SubagentActivity,
   SubagentMessage,
@@ -39,6 +36,14 @@ import { isDyadProEnabled, type UserSettings } from "@/lib/schemas";
 import { getChatInferenceSettings } from "@/ipc/services/chat_inference_settings";
 import { readSettings } from "@/main/settings";
 import { getDyadAppPath } from "@/paths/paths";
+import {
+  getActiveWorkspaceForChat,
+  getWorkspaceAppPath,
+  getWorkspaceForChat,
+  type ChatWorkspaceRow,
+} from "@/ipc/services/chat_workspace_store";
+import { runWorkspaceScopedOperation } from "@/ipc/services/workspace_coordination";
+import { workspaceRuntimeId } from "../../../../../../../shared/workspace_runtime_id";
 import { sanitizeStepMessages } from "../prepare_step_utils";
 import type { AgentContext } from "../tools/types";
 import { runExploreCodeSubagent } from "../tools/explore_code_subagent";
@@ -2221,6 +2226,9 @@ async function reconstructReviewerRunner(
     target = coordinated.target;
     appPath = coordinated.appPath;
   } catch (error) {
+    // A transient worktree state: keep the thread's status and say to try
+    // again, rather than asking for a new review.
+    if (error instanceof ReviewWorkspaceUnavailableError) throw error;
     await markReviewOutdated(
       thread,
       `The persisted review target could not be reconstructed: ${errorMessage(error)}`,
@@ -2261,6 +2269,39 @@ async function reconstructReviewerRunner(
   return run;
 }
 
+/**
+ * A chat working in an isolated workspace is reviewed there: its commits and
+ * uncommitted edits are not in the app's original folder. Returns undefined
+ * for a chat without a worktree, and refuses one whose worktree is being
+ * created or deleted, is unavailable, or is missing on disk: the app's folder
+ * is not that chat's work, so it is never reviewed instead.
+ */
+export function resolveReviewWorkspace(
+  chatId: number,
+): ChatWorkspaceRow | undefined {
+  const workspace = getActiveWorkspaceForChat(chatId);
+  if (workspace) return workspace;
+  const record = getWorkspaceForChat(chatId);
+  if (!record) return undefined;
+  throw new ReviewWorkspaceUnavailableError(
+    record.status === "unavailable" && record.integrationDetail
+      ? `Reviewer cannot read this chat's worktree. ${record.integrationDetail}`
+      : "Reviewer cannot read this chat's worktree right now. Try again once it is ready, or delete the worktree from the chat.",
+  );
+}
+
+/**
+ * The chat's worktree cannot be read right now (being created or deleted,
+ * unavailable, missing). The review itself is still intact, so a follow-up
+ * refused for this reason must not mark it outdated.
+ */
+export class ReviewWorkspaceUnavailableError extends DyadError {
+  constructor(message: string) {
+    super(message, DyadErrorKind.Precondition);
+    this.name = "ReviewWorkspaceUnavailableError";
+  }
+}
+
 async function buildCoordinatedReviewTarget(params: {
   chatId: number;
   baseCommit?: string | null;
@@ -2273,12 +2314,15 @@ async function buildCoordinatedReviewTarget(params: {
   if (!initial?.app) {
     throw new DyadError("Chat app not found.", DyadErrorKind.NotFound);
   }
-  return appOperationCoordinator.run(
+  const workspace = resolveReviewWorkspace(params.chatId);
+  return runWorkspaceScopedOperation(
     {
       appId: initial.app.id,
+      workspaceKey: workspace ? workspaceRuntimeId(workspace.id) : undefined,
       operation: "build sub-agent review target",
-      resources: [readAppResource("app-path"), readAppResource("repository")],
-      refuseWhenRecording: "review these changes",
+      appResources: [readAppResource("app-path")],
+      workspaceResources: [readAppResource("repository")],
+      refuseWhenRecording: workspace ? undefined : "review these changes",
     },
     async () => {
       const current = await db.query.chats.findFirst({
@@ -2288,7 +2332,9 @@ async function buildCoordinatedReviewTarget(params: {
       if (!current?.app || current.app.id !== initial.app.id) {
         throw new DyadError("Chat app not found.", DyadErrorKind.NotFound);
       }
-      const appPath = getDyadAppPath(current.app.path);
+      const appPath = workspace
+        ? getWorkspaceAppPath(workspace)
+        : getDyadAppPath(current.app.path);
       return {
         appId: current.app.id,
         appPath,

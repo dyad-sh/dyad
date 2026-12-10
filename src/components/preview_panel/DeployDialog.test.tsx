@@ -11,7 +11,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { App } from "@/ipc/types";
-import type { ConnectionFlowState } from "@/connection_flow/state";
+import type {
+  ConnectionFlowInvocationRef,
+  ConnectionFlowState,
+} from "@/connection_flow/state";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import type { GithubOpsProjection } from "@/github_ops/projection";
 import { projectGithubOps } from "@/github_ops/projection";
@@ -25,6 +28,7 @@ const h = vi.hoisted(() => ({
   isTestMode: false,
   fakeConnect: vi.fn(),
   projection: {} as GithubOpsProjection,
+  githubRevision: 0,
   getProject: vi.fn(),
   setBranch: vi.fn(),
   preview: vi.fn(),
@@ -111,6 +115,11 @@ vi.mock("@/hooks/useNeon", () => ({
       { branchId: "prod", branchName: "main", type: "production" },
       { branchId: "dev", branchName: "development", type: "development" },
     ],
+    // MigrationPanel defers its automatic preview until access is resolved.
+    isAccessResolved: true,
+    requiresReconnection: false,
+    projectAccessDenied: false,
+    projectNotFound: false,
   }),
 }));
 vi.mock("@/github_ops/useGithubOps", () => ({
@@ -118,6 +127,7 @@ vi.mock("@/github_ops/useGithubOps", () => ({
     projection: h.projection,
     connection: "ready",
     dispatch: h.dispatch,
+    revision: h.githubRevision,
   }),
   isAppliedGithubOpsReceipt: (receipt: { kind: string }) =>
     receipt?.kind === "applied",
@@ -150,11 +160,10 @@ const plan = {
   warningReasons: [],
   destructiveStatements: [],
 };
-const neonInvocation = {
-  kind: "connection-flow",
-  entityKey: "neon",
-  operationId: "neon-sign-in",
-} as const;
+// NeonSignInButton remembers handled outcomes by operation id and revision at
+// module scope, so each test needs its own operation id.
+let operationCount = 0;
+let neonInvocation: ConnectionFlowInvocationRef;
 let client: QueryClient;
 let onClose: ReturnType<typeof vi.fn>;
 function mount() {
@@ -222,6 +231,11 @@ async function refetchDeployments() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  neonInvocation = {
+    kind: "connection-flow",
+    entityKey: "neon",
+    operationId: `neon-sign-in-${++operationCount}`,
+  };
   client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -258,6 +272,7 @@ beforeEach(() => {
   h.acknowledgeConnection.mockResolvedValue(undefined);
   h.openExternalUrl.mockResolvedValue(undefined);
   h.projection = projectGithubOps({ type: "idle", banner: null });
+  h.githubRevision = 0;
   h.getProject.mockResolvedValue({
     branches: [
       { branchId: "prod", type: "production" },
@@ -270,7 +285,7 @@ beforeEach(() => {
   h.preview.mockResolvedValue(plan);
   h.migrate.mockResolvedValue({ success: true });
   h.verify.mockResolvedValue({ owner: "acme", repo: "demo", branch: "main" });
-  h.dispatch.mockResolvedValue({ kind: "applied" });
+  h.dispatch.mockResolvedValue({ kind: "applied", revision: 0 });
   h.files.mockResolvedValue([]);
   h.commit.mockResolvedValue("commit-sha");
   h.sync.mockResolvedValue({ envPushed: true, domainsAdded: [], skipped: [] });
@@ -378,7 +393,7 @@ describe.each([false, true])("Neon sign-in (hosted: %s)", (hosted) => {
     await waitFor(() => {
       expect(h.startConnection).toHaveBeenCalledWith("neon");
       expect(h.openExternalUrl).toHaveBeenCalledWith(
-        "https://oauth.dyad.sh/api/integrations/neon/login?state=neon-sign-in",
+        `https://oauth.dyad.sh/api/integrations/neon/login?state=${neonInvocation.operationId}`,
       );
     });
     setFlow(view, {
@@ -388,7 +403,7 @@ describe.each([false, true])("Neon sign-in (hosted: %s)", (hosted) => {
       invocationRef: neonInvocation,
     });
     expect(button(connectLabel).disabled).toBe(true);
-    expect(screen.getByText("integrations.neon.completingSignIn")).toBeTruthy();
+    expect(screen.getByText("integrations.neon.waitingForSignIn")).toBeTruthy();
     expect(button("integrations.neon.cancelSignIn")).toBeTruthy();
     expect(screen.getByText(missingToken)).toBeTruthy();
     expect(h.getProject).toHaveBeenCalledOnce();
@@ -1473,7 +1488,7 @@ describe("already hosted", () => {
       );
       h.dispatch.mockImplementation(async (event) => {
         if (event.type === "OP_REQUESTED") return new Promise(() => {});
-        return { kind: "applied" };
+        return { kind: "applied", revision: 0 };
       });
       mount();
       const review = await screen.findByRole("button", {
@@ -1590,6 +1605,123 @@ describe("already hosted", () => {
     );
   });
 
+  it("requests the push only after the banner dismissal reaches the dialog", async () => {
+    // The host rejects a push requested against an older snapshot, so the
+    // push must wait until the dismissal's revision has been observed.
+    h.app.neonActiveBranchId = "prod";
+    h.dispatch.mockImplementation(async (event) =>
+      event.type === "BANNER_DISMISSED"
+        ? { kind: "applied", revision: 1 }
+        : { kind: "applied", revision: 2 },
+    );
+    const view = mount();
+    const confirm = await screen.findByRole("button", {
+      name: "Review and deploy",
+    });
+    await waitFor(() =>
+      expect((confirm as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(h.dispatch).toHaveBeenCalledWith({ type: "BANNER_DISMISSED" }),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(
+      h.dispatch.mock.calls.filter(([event]) => event.type === "OP_REQUESTED"),
+    ).toHaveLength(0);
+
+    h.githubRevision = 1;
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <DeployDialog appId={1} onClose={onClose} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(h.dispatch).toHaveBeenCalledWith({
+        type: "OP_REQUESTED",
+        op: { type: "push", mode: "normal", provider: "github" },
+      }),
+    );
+    expect(screen.queryByText(/GitHub could not start the push/)).toBeNull();
+  });
+
+  it("waits for the host revision when the banner was already dismissed elsewhere", async () => {
+    h.app.neonActiveBranchId = "prod";
+    h.dispatch.mockImplementation(async (event) =>
+      event.type === "BANNER_DISMISSED"
+        ? { kind: "ignored", revision: 1, reason: "no-change" }
+        : { kind: "applied", revision: 2 },
+    );
+    const view = mount();
+    const confirm = await screen.findByRole("button", {
+      name: "Review and deploy",
+    });
+    await waitFor(() =>
+      expect((confirm as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(h.dispatch).toHaveBeenCalledWith({ type: "BANNER_DISMISSED" }),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(
+      h.dispatch.mock.calls.filter(([event]) => event.type === "OP_REQUESTED"),
+    ).toHaveLength(0);
+
+    h.githubRevision = 1;
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <DeployDialog appId={1} onClose={onClose} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(h.dispatch).toHaveBeenCalledWith({
+        type: "OP_REQUESTED",
+        op: { type: "push", mode: "normal", provider: "github" },
+      }),
+    );
+  });
+
+  it("requests the push anyway when the dismissal never reaches the dialog", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      h.app.neonActiveBranchId = "prod";
+      h.dispatch.mockImplementation(async (event) =>
+        event.type === "BANNER_DISMISSED"
+          ? { kind: "applied", revision: 1 }
+          : { kind: "applied", revision: 2 },
+      );
+      mount();
+      const confirm = await screen.findByRole("button", {
+        name: "Review and deploy",
+      });
+      await waitFor(() =>
+        expect((confirm as HTMLButtonElement).disabled).toBe(false),
+      );
+      fireEvent.click(confirm);
+      await waitFor(() =>
+        expect(h.dispatch).toHaveBeenCalledWith({ type: "BANNER_DISMISSED" }),
+      );
+      expect(
+        h.dispatch.mock.calls.filter(
+          ([event]) => event.type === "OP_REQUESTED",
+        ),
+      ).toHaveLength(0);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await waitFor(() =>
+        expect(h.dispatch).toHaveBeenCalledWith({
+          type: "OP_REQUESTED",
+          op: { type: "push", mode: "normal", provider: "github" },
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("ends the push spinner on failure and allows one explicit retry", async () => {
     h.app.neonActiveBranchId = "prod";
     let rejectPush!: (error: Error) => void;
@@ -1599,7 +1731,7 @@ describe("already hosted", () => {
           rejectPush = reject;
         });
       }
-      return { kind: "applied" };
+      return { kind: "applied", revision: 0 };
     });
     const view = mount();
     const confirm = await screen.findByRole("button", {
@@ -1619,7 +1751,7 @@ describe("already hosted", () => {
       h.dispatch.mock.calls.filter(([event]) => event.type === "OP_REQUESTED"),
     ).toHaveLength(1);
 
-    h.dispatch.mockResolvedValue({ kind: "applied" });
+    h.dispatch.mockResolvedValue({ kind: "applied", revision: 0 });
     fireEvent.click(button("Retry deployment push"));
     await waitFor(() =>
       expect(

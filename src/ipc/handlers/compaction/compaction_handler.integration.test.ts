@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 
@@ -15,7 +18,8 @@ const {
 } = vi.hoisted(() => ({
   mockSafeSend: vi.fn(),
   mockStorePreCompactionMessages: vi.fn(
-    async () => ".dyad/chats/1/compaction-test.md",
+    async (_appPath: string, ..._rest: unknown[]) =>
+      ".dyad/chats/1/compaction-test.md",
   ),
   mockStreamText: vi.fn(),
   mockGetModelClient: vi.fn(async () => ({
@@ -260,6 +264,83 @@ describe("performCompaction", () => {
         backupPath: ".dyad/chats/1/compaction-test.md",
       },
     );
+  });
+
+  describe("with a worktree's appPath and the app's durableAppPath", () => {
+    let root: string;
+    let worktreePath: string;
+    const backupPath = ".dyad/chats/1/compaction-test.md";
+
+    beforeEach(async () => {
+      root = await fs.promises.mkdtemp(
+        path.join(os.tmpdir(), "dyad-compaction-durable-"),
+      );
+      worktreePath = path.join(root, "worktree");
+      mockStorePreCompactionMessages.mockImplementationOnce(
+        async (appPath: string) => {
+          const file = path.join(appPath, backupPath);
+          await fs.promises.mkdir(path.dirname(file), { recursive: true });
+          await fs.promises.writeFile(file, "test transcript");
+          return backupPath;
+        },
+      );
+    });
+
+    afterEach(async () => {
+      if (root) await fs.promises.rm(root, { recursive: true, force: true });
+    });
+
+    it("keeps the backup in both folders", async () => {
+      const appFolder = path.join(root, "app");
+      mockStreamText.mockReturnValue({
+        textStream: textStream(["Complete summary"]),
+      });
+
+      const result = await performCompaction(
+        { sender: {} } as never,
+        chatId,
+        worktreePath,
+        "request-id",
+        undefined,
+        { durableAppPath: appFolder },
+      );
+
+      expect(result).toMatchObject({ success: true, backupPath });
+      for (const folder of [worktreePath, appFolder]) {
+        await expect(
+          fs.promises.readFile(path.join(folder, backupPath), "utf8"),
+        ).resolves.toBe("test transcript");
+      }
+      await expect(loadChat()).resolves.toMatchObject({
+        pendingCompaction: false,
+        compactionBackupPath: backupPath,
+      });
+    });
+
+    it("stays pending without a summary when the app's copy fails", async () => {
+      // A file where the app's folder should be makes the copy fail.
+      const appFolder = path.join(root, "not-a-folder");
+      await fs.promises.writeFile(appFolder, "");
+
+      const result = await performCompaction(
+        { sender: {} } as never,
+        chatId,
+        worktreePath,
+        "request-id",
+        undefined,
+        { durableAppPath: appFolder },
+      );
+
+      expect(result.success).toBe(false);
+      expect(mockStreamText).not.toHaveBeenCalled();
+      await expect(loadSummaryMessages()).resolves.toEqual([]);
+      await expect(loadChat()).resolves.toMatchObject({
+        pendingCompaction: true,
+        compactedAt: null,
+        compactionBackupPath: null,
+      });
+      expect(mockSafeSend).not.toHaveBeenCalled();
+    });
   });
 
   it("summarizes with the user's selected model for non-Pro users", async () => {

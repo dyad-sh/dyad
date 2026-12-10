@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineContract, createClient } from "../contracts/core";
 import { APP_FRAMEWORK_TYPES } from "../../lib/framework_constants";
 import { ChatModeSchema } from "../../lib/schemas";
+import { SupabaseSelfHostedInstanceSchema } from "./supabase";
 import type { AppRunInvocationRef } from "@/app_run/state";
 import type { LinkedRemoteColumns } from "@/shared/linked_remote";
 
@@ -85,6 +86,8 @@ export const AppSchema = AppBaseSchema.extend({
   files: z.array(z.string()),
   frameworkType: z.enum(APP_FRAMEWORK_TYPES).nullable().optional(),
   supabaseProjectName: z.string().nullable(),
+  /** Set when supabaseProjectId names a self-hosted instance. Never has keys. */
+  supabaseSelfHosted: SupabaseSelfHostedInstanceSchema.nullable().optional(),
   vercelTeamSlug: z.string().nullable(),
   resolvedPath: z.string().optional(),
   deploymentProvidersInUse: DeploymentProvidersInUseSchema,
@@ -464,6 +467,8 @@ export const appContracts = {
       { family: "chats" },
       { family: "app-collections" },
       { family: "app-name" },
+      // A deleted app leaves its plugins' "Used by" lists.
+      { family: "mcp-servers" },
     ],
     originHandles: () => [{ family: "apps" }, { family: "app-collections" }],
   }),
@@ -479,6 +484,7 @@ export const appContracts = {
             { family: "chats" },
             { family: "app-collections" },
             { family: "app-name" },
+            { family: "mcp-servers" },
           ]
         : [],
     originHandles: (_input, output) =>
@@ -495,6 +501,8 @@ export const appContracts = {
       { family: "apps" },
       { family: "chats" },
       { family: "app-name" },
+      // The copy joins its source's plugin configurations.
+      { family: "mcp-servers" },
     ],
   }),
 

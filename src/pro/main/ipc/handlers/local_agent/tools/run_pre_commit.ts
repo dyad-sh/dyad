@@ -1,4 +1,6 @@
 import { promises as fsPromises, type Dirent } from "node:fs";
+import { readAppResource } from "@/ipc/services/app_operation_coordinator";
+import { runWorkspaceScopedOperation } from "@/ipc/services/workspace_coordination";
 import path from "node:path";
 import log from "electron-log";
 import { z } from "zod";
@@ -11,7 +13,6 @@ import {
   runBufferedProcess,
   type BufferedProcessResult,
 } from "@/ipc/utils/buffered_process";
-import { appOperationCoordinator } from "@/ipc/services/app_operation_coordinator";
 import {
   formatPreCommitOutput,
   isPreCommitHookAvailable,
@@ -35,7 +36,7 @@ import {
 import { trackWorkspaceMutation } from "./tool_invocation";
 import { deleteSupabaseFunction } from "@/supabase_admin/supabase_management_client";
 import { isSupabaseFunctionNotFoundError } from "../processors/file_operations";
-import { isSupabaseFunctionSyncDeferred } from "@/supabase_admin/supabase_recording_deferred_sync";
+import { isSupabaseFunctionSyncSkipped } from "@/supabase_admin/supabase_function_sync_skip";
 import { MAX_PRE_COMMIT_RUNS_PER_TURN } from "./turn_tool_budgets";
 
 export { isPreCommitHookAvailable } from "@/ipc/services/pre_commit_service";
@@ -185,7 +186,11 @@ export async function scheduleHookGeneratedFileSideEffects(
   removedFunctionNamesOut: string[],
   operation = "Pre-commit",
 ): Promise<string | undefined> {
-  queueCloudSandboxSnapshotSync({ appId: ctx.appId, fullSync: true });
+  // Isolated workspace edits reach the app's sandbox once merged.
+  queueCloudSandboxSnapshotSync({
+    appId: ctx.runtimeAppId ?? ctx.appId,
+    fullSync: true,
+  });
   if (!ctx.supabaseProjectId) {
     return;
   }
@@ -316,13 +321,19 @@ export const runPreCommitTool: ToolDefinition<
 
   execute: async (_args, ctx) => {
     const hookRemovedFunctionNames: string[] = [];
-    const result = await appOperationCoordinator.run(
+    const result = await runWorkspaceScopedOperation(
       {
         appId: ctx.appId,
+        workspaceKey: ctx.workspaceCoordinationKey,
         operation: "run-local-agent-pre-commit",
-        resources: ctx.supabaseProjectId
-          ? ["provider", "repository"]
-          : ["repository"],
+        // A hook can update refs, which every worktree of the repository
+        // shares, so an isolated run also claims them on the app and never
+        // overlaps the integration fast-forward.
+        appResources: [
+          readAppResource("repository-ref"),
+          ...(ctx.supabaseProjectId ? (["provider"] as const) : []),
+        ],
+        workspaceResources: ["repository"],
         refuseWhenRecording: "run pre-commit checks",
       },
       async () => {
@@ -645,13 +656,15 @@ export async function deleteHookRemovedFunctions(
         appId: ctx.appId,
         supabaseProjectId,
         functionName,
+        appPath: ctx.appPath,
+        workspaceKey: ctx.workspaceCoordinationKey,
         organizationSlug: ctx.supabaseOrganizationSlug ?? null,
         signal: ctx.abortSignal,
       });
     } catch (error) {
-      // Deferred until a recording ends, or already gone: nothing left to do.
+      // Deferred, unsupported for this project, or already gone: nothing to do.
       if (
-        !isSupabaseFunctionSyncDeferred(error) &&
+        !isSupabaseFunctionSyncSkipped(error) &&
         !isSupabaseFunctionNotFoundError(error)
       ) {
         logger.warn(

@@ -15,6 +15,7 @@ import { useSettings } from "@/hooks/useSettings";
 import { useSupabase } from "@/hooks/useSupabase";
 import { showSuccess, showError } from "@/lib/toast";
 import { isSupabaseConnected } from "@/lib/schemas";
+import { SupabaseReconnectionNotice } from "./SupabaseReconnectionNotice";
 
 export function SupabaseIntegration() {
   const { t } = useTranslation(["home", "common"]);
@@ -26,6 +27,12 @@ export function SupabaseIntegration() {
 
   const { organizations, refetchOrganizations, deleteOrganization } =
     useSupabase();
+  const organizationCredentials = settings?.supabase?.organizations ?? {};
+  const needsReconnection = (organizationSlug: string) =>
+    !!organizationCredentials[organizationSlug]?.reconnectRequired;
+  const anyNeedsReconnection = Object.keys(organizationCredentials).some(
+    needsReconnection,
+  );
 
   const handleDisconnectAllFromSupabase = async () => {
     setIsDisconnecting(true);
@@ -113,6 +120,12 @@ export function SupabaseIntegration() {
         </Button>
       </div>
 
+      {anyNeedsReconnection && (
+        <div className="mt-3">
+          <SupabaseReconnectionNotice />
+        </div>
+      )}
+
       {/* Connected organizations list */}
       <div className="mt-3 space-y-1">
         {organizations.map((org) => (
@@ -127,6 +140,14 @@ export function SupabaseIntegration() {
               {org.ownerEmail && (
                 <span className="text-xs text-gray-500 dark:text-gray-400 truncate">
                   {org.ownerEmail}
+                </span>
+              )}
+              {needsReconnection(org.organizationSlug) && (
+                <span
+                  className="text-xs text-amber-700 dark:text-amber-400"
+                  data-testid="supabase-organization-reconnect-required"
+                >
+                  {t("integrations.supabase.reconnectRequired")}
                 </span>
               )}
             </div>

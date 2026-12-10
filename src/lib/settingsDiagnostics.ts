@@ -32,6 +32,7 @@ export function getSharedSettingsDiagnostics(settings: UserSettings) {
     enableSuggestedPrompts: settings.enableSuggestedPrompts ?? null,
     enableMultiWindow: settings.enableMultiWindow ?? null,
     enableOwnServerDeployment: settings.enableOwnServerDeployment ?? null,
+    enableSupabaseSelfHosted: settings.enableSupabaseSelfHosted ?? null,
     enableGitlabPublishing: settings.enableGitlabPublishing ?? null,
     enableTestRunInPreview: settings.enableTestRunInPreview ?? null,
     disableSandboxedE2eTests: settings.disableSandboxedE2eTests ?? null,
@@ -47,6 +48,8 @@ export function getSharedSettingsDiagnostics(settings: UserSettings) {
       settings.disablePreviewNodeAutoInstall ?? null,
     previewIdleTimeoutPolicy: settings.previewIdleTimeoutPolicy ?? null,
     maxToolCallSteps: settings.maxToolCallSteps ?? null,
+    autoFetchSupabaseEdgeFunctionLogs:
+      settings.autoFetchSupabaseEdgeFunctionLogs ?? null,
     // Whether a credential is stored, never the credential or its account.
     githubConnected: !!settings.githubAccessToken?.value,
     gitlabConnected: !!settings.gitlab?.accessToken?.value,

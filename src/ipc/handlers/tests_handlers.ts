@@ -59,6 +59,16 @@ import {
   readAppResource,
   type AppOperationRequest,
 } from "../services/app_operation_coordinator";
+import {
+  blockConflictingWorkspaceScopedOperations,
+  runWorkspaceScopedOperation,
+} from "../services/workspace_coordination";
+import { workspaceRuntimeId } from "../../../shared/workspace_runtime_id";
+import {
+  resolveTestRunAppPath,
+  WORKTREE_TEST_SANDBOX_REQUIRED,
+  type TestRunSourceWorkspace,
+} from "../services/test_run_workspace";
 import { broadcastToRegisteredWindows } from "@/ipc/utils/window_broadcast";
 import { windowRegistry } from "@/window_infrastructure/main/window_registry";
 import { spawnStreaming } from "../utils/spawn_streaming";
@@ -67,6 +77,7 @@ import {
   configSetsTimeout,
   ensurePlaywrightBootstrap,
   DYAD_CONFIG_FILENAME,
+  PLAYWRIGHT_BOOTSTRAP_FILES,
   PREVIEW_CDP_ENDPOINT_ENV,
   PREVIEW_CDP_TOKEN_ENV,
   SLOW_MO_DELAY_MS,
@@ -74,6 +85,11 @@ import {
   TEST_BASE_URL_ENV,
   TEST_SLOW_MO_ENV,
 } from "../utils/playwright_bootstrap";
+import {
+  commitDyadSetupWhenFree,
+  readDyadSetupBaseline,
+  type DyadSetupBaseline,
+} from "../services/app_folder_setup_commit";
 import {
   aggregateTestResults,
   parsePlaywrightReport,
@@ -114,6 +130,7 @@ import {
   rewriteE2eArtifactPath,
   type E2eTestWorkspace,
 } from "../services/e2e_test_workspace";
+import { settleE2eTestCleanupsForApp } from "../services/e2e_test_cleanup_queue";
 import {
   hasCustomE2eStartCommand,
   startE2eTestRuntime,
@@ -344,6 +361,14 @@ export async function endTestsForApp(appId: number): Promise<void> {
     clearTimeout(timer);
     drain.abort();
   }
+  // Runs publish results before their sandbox is deleted, and removing a
+  // sandbox withdraws its worktree registration with Git running inside the
+  // app's repository. Wait for that before the app directory goes, as when
+  // deletion was part of the run. Outside the run-drain deadline: failing here
+  // would not stop the deletion, only make the user retry while it finishes,
+  // and the jobs always settle. This app's jobs start immediately rather than
+  // queueing behind other apps'.
+  await settleE2eTestCleanupsForApp(appId);
 }
 
 async function getApp(appId: number) {
@@ -1017,6 +1042,40 @@ async function runPreviewTestBatch({
 }
 
 /**
+ * The test runner's setup (its dev dependency, `test` script, config, and
+ * fixture shim) was written into the app's folder. When chats work in
+ * worktrees nothing commits it there, and a chat that adds a package then
+ * waits to merge on the uncommitted package.json: commit it once the run's
+ * claims are released.
+ */
+function commitPlaywrightSetupForChats(
+  appId: number,
+  baseline: DyadSetupBaseline | null,
+): void {
+  void commitDyadSetupWhenFree({
+    appId,
+    paths: PLAYWRIGHT_BOOTSTRAP_FILES,
+    message: "Set up Playwright tests",
+    baseline,
+  });
+}
+
+/**
+ * Read before the bootstrap writes, so its commit leaves out files that
+ * already held the user's own edits.
+ */
+function readPlaywrightSetupBaseline(
+  appId: number,
+  appPath: string,
+): Promise<DyadSetupBaseline | null> {
+  return readDyadSetupBaseline({
+    appId,
+    appPath,
+    paths: PLAYWRIGHT_BOOTSTRAP_FILES,
+  });
+}
+
+/**
  * Bootstrap Playwright when requested, run against an explicit sandbox server
  * (or the legacy preview URL for direct callers), and parse the JSON report.
  */
@@ -1168,6 +1227,11 @@ async function runAppTestsCoreUnredacted({
     }
   } else {
     try {
+      // Only a run in the app's own folder commits the setup.
+      const setupBaseline =
+        explicitAppPath === undefined
+          ? await readPlaywrightSetupBaseline(appId, appPath)
+          : null;
       const result = await measureTestRunStep(
         timing,
         "playwright_bootstrap",
@@ -1183,6 +1247,10 @@ async function runAppTestsCoreUnredacted({
       );
       installed = result.installed;
       fixtureRouted = result.previewRouted;
+      if (explicitAppPath === undefined) {
+        // This bootstrapped the app's own folder.
+        commitPlaywrightSetupForChats(appId, setupBaseline);
+      }
       if (previewEndpoint && !result.previewRouted) {
         // The specs import the real @playwright/test and will launch their own
         // browser. Keeping the endpoint would suppress `--headed` and leave the
@@ -2183,12 +2251,15 @@ type E2eTestPrepareResult =
     }
   | { setupError: string };
 // INVARIANT: the two arms are exclusive — a `setupError` never carries a
-// workspace. `createE2eTestWorkspace` disposes its own partial worktree
-// before it throws, which is what makes the caller's early return safe to take
-// without a dispose of its own. A future variant that returned both would leak
-// a sandbox directory silently, so it must dispose before returning instead.
+// workspace. `createE2eTestWorkspace` queues its own partial worktree for
+// disposal before it throws, which is what makes the caller's early return
+// safe to take without a dispose of its own. A future variant that returned
+// both would leak a sandbox directory silently, so it must dispose before
+// returning instead.
 
 export interface RunTestsWithIsolationOptions {
+  /** Main-only source owned by the invoking agent turn, including queue waits. */
+  sourceWorkspace?: TestRunSourceWorkspace;
   /** Shared with the agent's queue admission; omitted by panel callers. */
   timing?: TestRunTiming;
   /**
@@ -2270,6 +2341,7 @@ async function executeAppTestsWithIsolation(
     event,
     appId,
     chatId,
+    sourceWorkspace,
     testFile,
     testFiles,
     testLine,
@@ -2283,6 +2355,9 @@ async function executeAppTestsWithIsolation(
   }: RunTestsWithIsolationOptions,
   { runId, signal, parallelRunsEnabled }: AppTestRunExecution,
 ): Promise<RunAppTestsResult> {
+  const workspaceKey = sourceWorkspace
+    ? workspaceRuntimeId(sourceWorkspace.workspaceId)
+    : undefined;
   if (signal.aborted)
     return { appId, results: [], infraError: testRunStoppedInfraError(signal) };
   // Concurrent runs use their own browsers. One native preview surface cannot
@@ -2486,8 +2561,24 @@ async function executeAppTestsWithIsolation(
     // Install the fence before the current coordinator callback releases its
     // claims. Throwing or merely skipping teardown would still admit queued
     // work while a browser could be using its already-issued Supabase session.
-    appOperationCoordinator.blockConflictingOperations(
-      { appId, operation: "unsettled-app-tests", resources },
+    const workspaceResources: AppOperationRequest["resources"] = sourceWorkspace
+      ? resources.filter(
+          (resource) =>
+            resource === "test-files" || resource === "repository-worktree",
+        )
+      : [];
+    blockConflictingWorkspaceScopedOperations(
+      {
+        appId,
+        workspaceKey,
+        operation: "unsettled-app-tests",
+        // Bootstrap can leave a process touching the source checkout too.
+        // Keep its file fence on that workspace and shared claims on the app.
+        appResources: resources.filter(
+          (resource) => !workspaceResources.includes(resource),
+        ),
+        workspaceResources,
+      },
       PROCESS_SETTLEMENT_FAILED_MESSAGE,
     );
     // The scheduler keeps this run's global slot while its owner is unsettled.
@@ -2602,6 +2693,17 @@ async function executeAppTestsWithIsolation(
               "Isolated test servers are turned off in Settings, and Dyad won't run Neon tests against your real database. Turn them back on to run tests for this app.",
           };
     if (sandboxUnavailable) {
+      // The legacy preview route resolves paths and runtime by app id. It
+      // cannot represent unmerged work in a chat's workspace.
+      if (sourceWorkspace) {
+        finalResult = {
+          appId,
+          results: [],
+          preflightRefused: true,
+          infraError: { message: WORKTREE_TEST_SANDBOX_REQUIRED },
+        };
+        return finalResult;
+      }
       finalResult = withIsolationCleanupWarning(
         await runTestsAgainstNormalPreview({
           timing,
@@ -2674,21 +2776,21 @@ async function executeAppTestsWithIsolation(
       }
     }
 
-    // Bootstrap and snapshot under the real working-tree claim, then release it
+    // Bootstrap and snapshot under the source working-tree claim, then release it
     // before Playwright runs so ordinary app editing can continue against the
     // normal preview while this run uses its captured filesystem state.
     const workspaceLockWait = timing?.startStep("workspace_lock_wait");
-    const preparation = appOperationCoordinator.run(
+    const preparation = runWorkspaceScopedOperation(
       {
         appId,
+        workspaceKey,
         operation: "prepare-e2e-test-workspace",
         signal,
-        resources: [
+        appResources: [
           readAppResource("app-path"),
           readAppResource("repository-ref"),
-          "repository-worktree",
-          "test-files",
         ],
+        workspaceResources: ["repository-worktree", "test-files"],
         // Same as the run stage below: while this waits behind, say, a git
         // operation holding `repository-worktree`, an unrelated operation that
         // only conflicts with this one on `test-files` should still proceed
@@ -2708,19 +2810,24 @@ async function executeAppTestsWithIsolation(
               "The previous test environment could not be restored. Restart the app to recover its database settings before running more tests.",
           };
         }
-        const realAppPath = getDyadAppPath(claimedApp.path);
         try {
+          const sourceAppPath = sourceWorkspace
+            ? await resolveTestRunAppPath(claimedApp.path, sourceWorkspace)
+            : getDyadAppPath(claimedApp.path);
           await validateTestRunInputs(runId);
-          // Written into the REAL app, before the capture, so the snapshot
+          // Written into the source checkout before capture, so the snapshot
           // carries it: a sandboxed preview run executes from the workspace,
           // and the shim has to already be in what was copied.
+          const setupBaseline = sourceWorkspace
+            ? null
+            : await readPlaywrightSetupBaseline(appId, sourceAppPath);
           const { installed, previewRouted } = await measureTestRunStep(
             timing,
             "playwright_bootstrap",
             () =>
               ensurePlaywrightBootstrap({
                 timing,
-                appPath: realAppPath,
+                appPath: sourceAppPath,
                 signal,
                 onOutput: (chunk) => emit(chunk, "setup"),
                 ensurePreviewShim: !!previewWindow,
@@ -2729,6 +2836,10 @@ async function executeAppTestsWithIsolation(
                 ),
               }),
           );
+          // A chat worktree's run leaves the setup to that chat's turn.
+          if (!sourceWorkspace) {
+            commitPlaywrightSetupForChats(appId, setupBaseline);
+          }
           // Read BEFORE the capture, not after. A disconnect that lands *during*
           // the copy leaves the snapshot holding the old credentials while a
           // post-copy read would record the new association — and the run
@@ -2747,7 +2858,7 @@ async function executeAppTestsWithIsolation(
           // Read alongside the row, before the copy, for the same reason: the
           // credentials the run isolates from and the ones the sandbox will
           // hold have to be the same ones.
-          const capturedEnv = await readEnvFile(realAppPath);
+          const capturedEnv = await readEnvFile(sourceAppPath);
           emit("Capturing the app in an isolated Git workspace…\n", "setup");
           const workspace = await measureTestRunStep(
             timing,
@@ -2755,7 +2866,7 @@ async function executeAppTestsWithIsolation(
             () =>
               createE2eTestWorkspace({
                 appId,
-                appPath: realAppPath,
+                appPath: sourceAppPath,
                 hasCustomCommands: hasCustomE2eStartCommand(claimedApp),
                 signal,
               }),
@@ -2785,7 +2896,7 @@ async function executeAppTestsWithIsolation(
               // Comparing the copy against the live file is the direct check,
               // and it covers writers this code has never heard of.
               !(await sandboxEnvMatchesCapture(
-                realAppPath,
+                sourceAppPath,
                 workspace,
                 capturedEnv,
               ))
@@ -2796,13 +2907,9 @@ async function executeAppTestsWithIsolation(
               );
             }
           } catch (error) {
-            await measureTestRunStep(timing, "workspace_disposal", () =>
-              workspace.dispose(),
-            ).catch((disposeError) => {
-              logger.warn(
-                `Failed to remove a captured E2E workspace after a setup failure: ${disposeError}`,
-              );
-            });
+            // Nothing has run in the copy yet. Queued so the setup failure is
+            // reported without waiting on the deletion.
+            void workspace.dispose();
             throw error;
           }
           return { installed, previewRouted, workspace, provider: captured };
@@ -2859,12 +2966,24 @@ async function executeAppTestsWithIsolation(
     // artifact retention. Parallel runs use captured inputs and independent
     // artifacts. Neither path claims the normal runtime or runtime-config:
     // its process is run-scoped and never registered in runningApps.
-    const testRunResources = [
+    const testRunAppResources = [
       readAppResource("app-path"),
       readAppResource("provider"),
-      ...(!parallelRunsEnabled ? (["test-files"] as const) : []),
     ] as const;
-    if (appOperationCoordinator.isBusy(appId, testRunResources)) {
+    const testRunWorkspaceResources = !parallelRunsEnabled
+      ? (["test-files"] as const)
+      : [];
+    const testRunResources = [
+      ...testRunAppResources,
+      ...testRunWorkspaceResources,
+    ];
+    if (
+      appOperationCoordinator.isBusy(appId, testRunAppResources) ||
+      appOperationCoordinator.isBusy(
+        workspaceKey ?? appId,
+        testRunWorkspaceResources,
+      )
+    ) {
       logger.info(
         `Test run for app ${appId} is waiting for another app operation to finish before isolation setup`,
       );
@@ -2874,11 +2993,13 @@ async function executeAppTestsWithIsolation(
       );
     }
     const runLockWait = timing?.startStep("run_lock_wait");
-    const execution = appOperationCoordinator.run(
+    const execution = runWorkspaceScopedOperation(
       {
         appId,
+        workspaceKey,
         operation: "run-app-tests",
-        resources: testRunResources,
+        appResources: testRunAppResources,
+        workspaceResources: testRunWorkspaceResources,
         allowCompatibleQueueBypass: true,
         signal,
         // Recheck recording admission atomically with the resource claim.
@@ -3321,7 +3442,9 @@ async function executeAppTestsWithIsolation(
     // Also cover exits before that callback was admitted, and preserve a failed
     // settlement verdict so survivors' workspaces are kept for startup cleanup.
     const runProcessesSettled = workspace ? await settleRunProcesses() : true;
-    if (workspace && (!serverStopped || !runProcessesSettled)) {
+    const disposableWorkspace =
+      workspace && serverStopped && runProcessesSettled ? workspace : undefined;
+    if (workspace && !disposableWorkspace) {
       // Something still has this directory as its cwd. Deleting it would leave
       // that survivor running against a deleted tree — serving the app under a
       // port a later run may allocate, or writing artifacts into nothing — and
@@ -3335,40 +3458,35 @@ async function executeAppTestsWithIsolation(
             : "its server did not stop"
         }, so the startup sweep will remove it.`,
       );
-    } else if (workspace) {
-      // Deleting an installed node_modules tree is tens of thousands of
-      // unlinks. The results are
-      // already computed but the panel still has Run/Record/Delete disabled
-      // until `finished`, so label the wait for every isolation mode instead of
-      // leaving it unexplained (the provider teardown above only announces
-      // itself when there was provider state to remove).
-      emitProgress("cleaning-up", finalResult.isolation);
-      try {
-        await measureTestRunStep(timing, "workspace_disposal", () =>
-          workspace!.dispose(),
-        );
-      } catch (error) {
-        logger.error(
-          `Failed to remove isolated test workspace for app ${appId}: ${error}`,
-        );
-      }
     }
     signal.removeEventListener("abort", onAbort);
-    emitRunState(event, {
-      appId,
-      runId,
-      source,
-      chatId,
-      state: "finished",
-      testFile: normalizedTestFile,
-      testFiles: testFile === undefined ? normalizedTestFiles : undefined,
-      testLine,
-      grep,
-      results: finalResult.results,
-      infraError: finalResult.infraError,
-      isolation: finalResult.isolation,
-      sandboxed,
-    });
+    // The result is final here: processes are stopped, artifacts retained out
+    // of the sandbox, and provider isolation torn down. Nothing in it points
+    // into the sandbox, so its deletion — tens of thousands of unlinks for an
+    // installed dependency tree — is not part of the run. Publishing first
+    // releases the panel and the queue slot without waiting on the disk.
+    try {
+      emitRunState(event, {
+        appId,
+        runId,
+        source,
+        chatId,
+        state: "finished",
+        testFile: normalizedTestFile,
+        testFiles: testFile === undefined ? normalizedTestFiles : undefined,
+        testLine,
+        grep,
+        results: finalResult.results,
+        infraError: finalResult.infraError,
+        isolation: finalResult.isolation,
+        sandboxed,
+      });
+    } finally {
+      // Never rejects; failures are logged by the cleanup queue. App deletion
+      // and moves wait for this app's queued deletions
+      // (`settleE2eTestCleanupsForApp`).
+      void disposableWorkspace?.dispose();
+    }
   }
 }
 

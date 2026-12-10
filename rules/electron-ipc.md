@@ -24,7 +24,7 @@ This project uses a **contract-driven IPC architecture**. Contracts in `src/ipc/
 1. Define contracts in the relevant `src/ipc/types/<domain>.ts` file using `defineContract()`.
 2. Export the client via `createClient(contracts)` from the same file.
 3. Re-export the contract, client, and types from `src/ipc/types/index.ts`.
-4. The preload allowlist is auto-derived from contracts — no manual channel registration needed.
+4. Within an existing domain, the preload allowlist picks up new contracts automatically. A **new domain's** contract object must be imported in `src/ipc/preload/channels.ts`, spread into `VALID_INVOKE_CHANNELS` with `getInvokeChannels(...)`, and added to `channels.test.ts`. The renderer+IPC bridge enforces the allowlist by default (`validateChannels ?? true`), including in the chat-flow harness. Only bridge tests that pass `validateChannels: false` bypass it, so a missing domain can pass those and fail only in the packaged app as `Invalid channel` (a failing React Query lookup that keeps refetching can then loop effects that depend on it).
 5. Register the handler in `src/ipc/handlers/<domain>_handlers.ts` using `createTypedHandler(contract, handler)`.
 6. Import and call the registration function in `src/ipc/ipc_host.ts`.
 
@@ -402,9 +402,25 @@ When creating hooks/components that call IPC handlers:
   of that contract performs the matching local cache update/invalidation.
 - A tab-scoped event subscription must refresh its IPC snapshot on remount (`staleTime: 0`), since events may be missed while the tab is closed. Apply complete event snapshots directly and prevent an older in-flight bootstrap from overwriting them.
 - Wrap reads in `useQuery`, using keys from `queryKeys` factory (see above), async `queryFn` that calls the relevant domain client (e.g., `appClient.getApp(...)`) or unified `ipc` namespace, and conditionally use `enabled`/`initialData`/`meta` as needed.
+- For a first-fetch loading indicator, use `isLoading` (pending and
+  fetching), not `isPending`: a query disabled by `enabled: false` stays
+  `isPending` forever, so UI gated on it never settles. `isLoading` is also
+  `false` while the query is disabled and after its first fetch fails, so it
+  does not keep a control disabled until the query answers: a control that
+  must not act on unknown data gates on `isSuccess` (or the data itself) and
+  offers a retry when `isError`. A `select` that filters the result out
+  by returning `undefined` (an entity of another app during navigation)
+  leaves `data` undefined with `isSuccess` true, so check `isSuccess` before
+  treating missing data as "not loaded yet". (A `select` that throws puts the
+  query in the error state instead.) Settings-dependent UI must also treat `settings === null`
+  as unknown, never as `false`.
 - Wrap writes in `useMutation`; validate inputs locally, call the domain client, and invalidate related queries on success. Use shared utilities (e.g., toast helpers) in `onError`.
 - When a mutation changes fields exposed by both `apps.detail(...)` and `apps.all` (for example linking or unlinking a GitHub repository), invalidate both query families. Refreshing only the detail query can leave parent pages that derive conditional UI from the apps list stale.
 - To require a fresh read before enabling an action, gate on `query.isFetchedAfterMount`, not `!query.isFetching`. `isFetching` flips on every background refetch (window focus with `staleTime: 0`), so UI gated on it unmounts mid-flow — e.g. it unmounted `MigrationPanelBody` mid-migration in the deploy dialog.
+- A query turned off by `enabled: false` keeps its last cached `error`. Gate UI flags derived from that error on the same precondition that enables the query; otherwise unlinking a Neon project left `projectAccessDenied` true and hid the project picker behind a stale sign-in prompt.
+- Background Neon panels should use `useNeon(appId)` (with `{ projectOnly: true }` when they only show the linked project) so missing credentials or `reconnectRequired` disable their automatic queries, and render `NeonReconnectionNotice` for recovery.
+  A separate query enabled only by `neonProjectId` bypasses those guards and can repeatedly fail on refocus/remount; `DyadErrorKind.Auth` filters telemetry, not `meta.showErrorToast` notifications.
+  Render reconnect guidance directly from the classified request error too: its IPC reply can arrive before refreshed settings, briefly exposing a generic error. Keep query eligibility settings-based so cached errors cannot block refetch after sign-in; test the interval before settings update on both initial load and background refresh.
 - When a mutation's result picks an item out of a query whose key does not change (e.g. a new deployment uid in `vercel.deployments`), invalidate that query in the mutation's `onSuccess`. A fast mutation can settle before React renders its pending state, so an `enabled: !!result` toggle never happens and the stale cache hides the new item until the next poll.
 - Callbacks passed to `useMutation(...)` are bound when `mutate()` runs, so they see that render's state. Read a ref for anything that can change while the request is in flight (such as the user cancelling the dialog that started it).
 - Synchronize TanStack Query data with any global state (like Jotai atoms) via `useEffect` only if required.
@@ -417,6 +433,8 @@ When creating hooks/components that call IPC handlers:
   mutation post-effect must inspect IPC-backed data to decide correctness-critical
   work (such as restarting a runtime), use `fetchQuery`/`ensureQueryData` with
   the canonical query key and query function so cache eviction cannot skip it.
+- After Neon sign-in, use `fetchQuery` for the required app lookup and inspect its returned project link; propagate lookup failures instead of reading stale cached data.
+  Refresh the external project with `prefetchQuery` after the success toast, keeping access errors in the cache for inline UI. During a retry, hide the cached reconnect error and show loading until the access check settles.
 - For renderer launch telemetry that needs first-run state, do not infer it from `settings.hasRunBefore` after startup. `onFirstRunMaybe` flips that setting before `createWindow()`, so expose the pre-write value through an IPC/query context instead.
 - Renderer-side `isProviderSetup()` env-var detection only sees env vars whitelisted by the `get-env-vars` handler in `src/ipc/handlers/app_handlers.ts`, which returns one `envVarName` per provider. Providers needing extra env vars (e.g. Azure's `AZURE_RESOURCE_NAME`) must have those keys added to the handler explicitly, or the renderer reports the provider as not set up even though the main process can use it.
 

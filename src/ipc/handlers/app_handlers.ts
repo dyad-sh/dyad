@@ -1,4 +1,9 @@
 import { deleteChatJournals } from "@/ipc/services/chat_journal_cleanup";
+import { chatWorkspaceService } from "@/ipc/services/chat_workspace_service";
+import {
+  listWorkspacesForApp,
+  type ChatWorkspaceRow,
+} from "@/ipc/services/chat_workspace_store";
 import { initialChatExecution } from "@/ipc/utils/chat_execution_selection";
 import { app, dialog } from "electron";
 import { closeDatabase, db, getDatabaseFilePaths } from "../../db";
@@ -120,6 +125,7 @@ import {
   deploySupabaseFunction,
   getSupabaseProjectName,
 } from "../../supabase_admin/supabase_management_client";
+import { getSupabaseSelfHostedInstanceSummary } from "../../supabase_admin/supabase_self_hosted_store";
 import { createLoggedHandler } from "./safe_handle";
 import { registerTrustedIpcHandler } from "./trusted_handle";
 import { getLanguageModelProviders } from "../shared/language_model_helpers";
@@ -146,7 +152,7 @@ import {
   deployAllSupabaseFunctions,
   extractFunctionNameFromPath,
 } from "@/supabase_admin/supabase_utils";
-import { isSupabaseFunctionSyncDeferred } from "@/supabase_admin/supabase_recording_deferred_sync";
+import { isSupabaseFunctionSyncSkipped } from "@/supabase_admin/supabase_function_sync_skip";
 import { getVercelTeamSlug } from "../utils/vercel_utils";
 import { storeDbTimestampAtCurrentVersion } from "../utils/neon_timestamp_utils";
 import {
@@ -159,6 +165,7 @@ import type { AppSearchResult } from "@/lib/schemas";
 import { searchApps } from "../utils/app_search";
 import { endTestsForApp } from "./tests_handlers";
 import { removeE2eTestArtifactsForApp } from "../services/e2e_test_workspace";
+import { settleE2eTestCleanupsForApp } from "../services/e2e_test_cleanup_queue";
 import { clearPreviewNamespacedCookies } from "../services/preview_storage";
 
 import {
@@ -166,6 +173,7 @@ import {
   MAX_FILE_SEARCH_SIZE,
   RIPGREP_EXCLUDED_GLOBS,
 } from "../utils/ripgrep_utils";
+import { copyPluginAssignments } from "../utils/mcp_app_configs";
 import { DyadError, DyadErrorKind, isDyadError } from "@/errors/dyad_error";
 import { detectFrameworkType } from "../utils/framework_utils";
 import { readAppFileForEditor } from "../utils/bounded_text_file";
@@ -520,6 +528,7 @@ async function deleteAppById(
     throw error;
   }
   let deletedRow: typeof apps.$inferSelect | null = null;
+  let deletionCommitted = false;
   const testDeletion = beginAppTestDeletion(appId);
   try {
     await endTestsForApp(appId);
@@ -555,6 +564,7 @@ async function deleteAppById(
           commit: () => {
             appRunDeletion.commit();
             appRunDeletionCommitted = true;
+            deletionCommitted = true;
           },
         }),
       );
@@ -568,6 +578,11 @@ async function deleteAppById(
   } finally {
     testDeletion.release();
     appOperationDeletion.release();
+    // The deletion stopped the app's integration attempts; if it did not go
+    // through, pick them back up. Only now: while the fence above was held,
+    // a resumed attempt would be refused and recorded as failed.
+    // Only this app's: another app's deletion may be stopping its own.
+    if (!deletionCommitted) chatWorkspaceService.resumeIntegrationForApp(appId);
   }
 
   // The app row is gone, so nothing will ever ask for its parked draft or its
@@ -658,6 +673,7 @@ async function deleteAppByIdExclusive(
   let imageGenerationCleanupFailed = false;
   let imageGenerationCleanupError: unknown;
   let deletedRow: typeof apps.$inferSelect | null = null;
+  let appWorkspaces: ChatWorkspaceRow[] = [];
   try {
     versionPreviewActorService.beginAppDeletion(appId);
     versionPreviewDeletionStarted = true;
@@ -677,6 +693,9 @@ async function deleteAppByIdExclusive(
     await imageGenerationActorService.prepareAppDeletion(
       imageGenerationDeletion,
     );
+    // An integration attempt can hold the app's claims for many minutes
+    // (validation), so stop it rather than wait for it.
+    chatWorkspaceService.stopIntegrationForApp(appId);
     await appOperationDeletion.drain();
     // Actor cancellation can wait for an in-flight stream to finish writes.
     // Coordinator and actor admission are closed before either snapshot, so a
@@ -738,6 +757,9 @@ async function deleteAppByIdExclusive(
             // Continue with deletion even if stopping fails
           }
         }
+        // Captured before the row delete cascades to them.
+        appWorkspaces = listWorkspacesForApp(appId);
+        await chatWorkspaceService.stopRuntimesForDeletedApp(appWorkspaces);
 
         await appRunDeletion.seal();
         // Re-read rather than reuse `app` from the top of this lock: the stop
@@ -802,6 +824,11 @@ async function deleteAppByIdExclusive(
       }
     }
 
+    await chatWorkspaceService
+      .cleanUpAfterAppDeletion(appWorkspaces)
+      .catch((error) =>
+        logger.warn(`Failed to clean up workspaces of app ${appId}`, error),
+      );
     // Clear logs for this app to prevent memory leak
     appRuntimeService.clearRuntimeLogs(appId);
     getPtySessionManager().killForApp(appId);
@@ -1111,6 +1138,12 @@ export function registerAppHandlers() {
               if (!withHistory && path.basename(source) === ".git") {
                 return false;
               }
+              // Isolated chat workspaces stay with the original app. Copying
+              // their registrations would leave the copy's branches "checked
+              // out" in another app's worktrees.
+              if (source === path.join(originalAppPath, ".git", "worktrees")) {
+                return false;
+              }
               return true;
             },
             { excludeNodeModules: true },
@@ -1145,6 +1178,18 @@ export function registerAppHandlers() {
             startCommand: originalApp.startCommand,
           })
           .returning();
+
+        // The copy uses the same plugin configurations as the original.
+        // Best-effort: the copy already exists, and a missing assignment
+        // only means the user picks configurations for it again.
+        try {
+          db.transaction((tx) => copyPluginAssignments(tx, appId, newDbApp.id));
+        } catch (error) {
+          logger.warn(
+            `App ${appId}: failed to copy plugin configurations to app ${newDbApp.id}`,
+            error,
+          );
+        }
 
         if (withHistory) {
           const originalVersionMetadata = await db.query.versions.findMany({
@@ -1197,13 +1242,18 @@ export function registerAppHandlers() {
 
     let supabaseProjectName: string | null = null;
     const settings = readSettings();
+    const supabaseSelfHosted = getSupabaseSelfHostedInstanceSummary(
+      app.supabaseProjectId,
+    );
     // Check for multi-organization credentials or legacy single account
     const hasSupabaseCredentials =
       (app.supabaseOrganizationSlug &&
         settings.supabase?.organizations?.[app.supabaseOrganizationSlug]
           ?.accessToken?.value) ||
       settings.supabase?.accessToken?.value;
-    if (app.supabaseProjectId && hasSupabaseCredentials) {
+    if (supabaseSelfHosted) {
+      supabaseProjectName = supabaseSelfHosted.name;
+    } else if (app.supabaseProjectId && hasSupabaseCredentials) {
       try {
         supabaseProjectName = await getSupabaseProjectName(
           app.supabaseParentProjectId || app.supabaseProjectId,
@@ -1241,6 +1291,7 @@ export function registerAppHandlers() {
       frameworkType: detectFrameworkType(appPath),
       resolvedPath: appPath,
       supabaseProjectName,
+      supabaseSelfHosted,
       vercelTeamSlug,
       deploymentProvidersInUse: {
         vercel: Boolean(app.vercelProjectId),
@@ -1541,7 +1592,7 @@ export function registerAppHandlers() {
             };
           }
         } catch (error) {
-          if (isSupabaseFunctionSyncDeferred(error)) {
+          if (isSupabaseFunctionSyncSkipped(error)) {
             return { warning: `File saved. ${error.message}` };
           }
           logger.error(
@@ -1564,7 +1615,7 @@ export function registerAppHandlers() {
             organizationSlug: app.supabaseOrganizationSlug ?? null,
           });
         } catch (error) {
-          if (isSupabaseFunctionSyncDeferred(error)) {
+          if (isSupabaseFunctionSyncSkipped(error)) {
             return { warning: `File saved. ${error.message}` };
           }
           logger.error(`Error deploying Supabase function ${filePath}:`, error);
@@ -1809,6 +1860,10 @@ export function registerAppHandlers() {
         }
 
         const oldAppPath = currentResolvedPath;
+        if (newAppPath !== oldAppPath) {
+          // Before the repository moves: see `settleE2eTestCleanupsForApp`.
+          await settleE2eTestCleanupsForApp(appId);
+        }
         // A case-only rename (e.g. `MyApp` -> `myapp`) targets the same
         // physical directory on case-insensitive filesystems (macOS/Windows
         // defaults), so copy-then-delete would destroy the app. fs.rename
@@ -1907,6 +1962,9 @@ export function registerAppHandlers() {
             .where(eq(apps.id, appId))
             .returning();
 
+          if (newAppPath !== oldAppPath) {
+            await chatWorkspaceService.reconnectAfterAppMove(appId);
+          }
           return { name: appName, path: pathToStore };
         } catch (error: any) {
           // Attempt to rollback the file move
@@ -2139,6 +2197,11 @@ export function registerAppHandlers() {
 
           await gitRenameBranch({
             path: appPath,
+            oldBranch: oldBranchName,
+            newBranch: newBranchName,
+          });
+          chatWorkspaceService.onBranchRenamed({
+            appId,
             oldBranch: oldBranchName,
             newBranch: newBranchName,
           });
@@ -2407,6 +2470,8 @@ export function registerAppHandlers() {
         }
 
         await fsPromises.mkdir(normalizedParentDir, { recursive: true });
+        // Before the repository moves: see `settleE2eTestCleanupsForApp`.
+        await settleE2eTestCleanupsForApp(appId);
 
         try {
           // Copy the directory without node_modules
@@ -2432,6 +2497,7 @@ export function registerAppHandlers() {
             );
           }
 
+          await chatWorkspaceService.reconnectAfterAppMove(appId);
           return {
             resolvedPath: nextResolvedPath,
           };

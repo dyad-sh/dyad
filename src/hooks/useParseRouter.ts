@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useLoadApp } from "@/hooks/useLoadApp";
 import { ipc } from "@/ipc/types";
 import { queryKeys } from "@/lib/queryKeys";
@@ -350,59 +350,96 @@ export function isTanStackStartAppFile(filePath: string): boolean {
 
 /**
  * Loads the app router file and parses available routes for quick navigation.
+ * With `workspaceChatId`, reads the folder that chat's preview serves (its
+ * worktree) instead of the app's own folder, so an isolated chat's preview
+ * suggests the routes it actually has.
  */
-export function useParseRouter(appId: number | null) {
+export function useParseRouter(
+  appId: number | null,
+  workspaceChatId: number | null = null,
+) {
+  const fromWorkspace = appId !== null && workspaceChatId !== null;
   // Load app to access the file list
   const {
     app,
     loading: appLoading,
     error: appError,
     refreshApp,
-  } = useLoadApp(appId);
+  } = useLoadApp(fromWorkspace ? null : appId);
+  const workspaceFiles = useQuery({
+    queryKey: queryKeys.workspaces.previewFiles({
+      appId,
+      chatId: workspaceChatId,
+    }),
+    queryFn: () =>
+      ipc.workspace.listChatPreviewFiles({ chatId: workspaceChatId! }),
+    enabled: fromWorkspace,
+    // Local IPC (rules/electron-ipc.md).
+    networkMode: "always",
+  });
+  const files = fromWorkspace ? workspaceFiles.data : app?.files;
+  const filesLoading = fromWorkspace ? workspaceFiles.isLoading : appLoading;
+  const filesError = fromWorkspace ? workspaceFiles.error : appError;
 
   // Detect Next.js app by presence of next.config.* in file list
   const isNextApp = useMemo(() => {
-    if (!app?.files) return false;
-    return app.files.some((f) => f.toLowerCase().includes("next.config"));
-  }, [app?.files]);
+    if (!files) return false;
+    return files.some((f) => f.toLowerCase().includes("next.config"));
+  }, [files]);
 
   const isAstroApp = useMemo(() => {
-    if (!app?.files) return false;
-    return app.files.some((f) => /^astro\.config\./i.test(f));
-  }, [app?.files]);
+    if (!files) return false;
+    return files.some((f) => /^astro\.config\./i.test(f));
+  }, [files]);
 
   const isTanStackStartApp = useMemo(() => {
-    if (!app?.files) return false;
-    return app.files.some(isTanStackStartAppFile);
-  }, [app?.files]);
+    if (!files) return false;
+    return files.some(isTanStackStartAppFile);
+  }, [files]);
 
   const candidateRouterFiles = useMemo(() => {
-    if (!app?.files || isNextApp || isAstroApp || isTanStackStartApp) {
+    if (!files || isNextApp || isAstroApp || isTanStackStartApp) {
       return [];
     }
 
-    return getReactRouterCandidateFiles(app.files);
-  }, [app?.files, isAstroApp, isNextApp, isTanStackStartApp]);
+    return getReactRouterCandidateFiles(files);
+  }, [files, isAstroApp, isNextApp, isTanStackStartApp]);
 
   const routerFileQueries = useQueries({
-    queries: candidateRouterFiles.map((filePath) => ({
-      queryKey: queryKeys.appFiles.content({ appId, filePath }),
-      queryFn: async () => {
-        return ipc.app.readAppFile({ appId: appId!, filePath });
-      },
-      enabled: appId !== null,
-    })),
+    queries: candidateRouterFiles.map((filePath) =>
+      fromWorkspace
+        ? {
+            queryKey: queryKeys.workspaces.previewFile({
+              appId,
+              chatId: workspaceChatId,
+              filePath,
+            }),
+            queryFn: () =>
+              ipc.workspace.readChatPreviewFile({
+                chatId: workspaceChatId!,
+                filePath,
+              }),
+            networkMode: "always" as const,
+          }
+        : {
+            queryKey: queryKeys.appFiles.content({ appId, filePath }),
+            queryFn: async () => {
+              return ipc.app.readAppFile({ appId: appId!, filePath });
+            },
+            enabled: appId !== null,
+          },
+    ),
   });
 
   // Prefer more specific file-based routers before falling back to generic
   // React Router parsing when multiple framework signals are present.
   const routes =
-    isNextApp && app?.files
-      ? parseRoutesFromNextFiles(app.files)
-      : isAstroApp && app?.files
-        ? parseRoutesFromAstroFiles(app.files)
-        : isTanStackStartApp && app?.files
-          ? parseRoutesFromTanStackStartFiles(app.files)
+    isNextApp && files
+      ? parseRoutesFromNextFiles(files)
+      : isAstroApp && files
+        ? parseRoutesFromAstroFiles(files)
+        : isTanStackStartApp && files
+          ? parseRoutesFromTanStackStartFiles(files)
           : parseRoutesFromRouterFiles(
               routerFileQueries.map((query) => query.data ?? null),
             );
@@ -417,11 +454,11 @@ export function useParseRouter(appId: number | null) {
     !isNextApp && !isAstroApp && !isTanStackStartApp
       ? (routerFileQueries.find((query) => query.error)?.error ?? null)
       : null;
-  const combinedLoading = appLoading || routerFileLoading;
-  const combinedError = appError || routerFileError || null;
+  const combinedLoading = filesLoading || routerFileLoading;
+  const combinedError = filesError || routerFileError || null;
   const refresh = async () => {
     await Promise.allSettled([
-      refreshApp(),
+      fromWorkspace ? workspaceFiles.refetch() : refreshApp(),
       ...routerFileQueries.map(async (query) => {
         await query.refetch();
       }),

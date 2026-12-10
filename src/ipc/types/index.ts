@@ -182,6 +182,13 @@ export {
   recordingEventClient,
   recordingEvents,
 } from "./recording";
+export { workspaceClient, workspaceContracts } from "./workspace";
+export type {
+  AppWorkspaceOverview,
+  ChatWorkspaceStatus,
+  WorkspaceIntegrationPhase,
+  WorkspaceValidationCheckDto,
+} from "./workspace";
 
 // =============================================================================
 // Type Exports
@@ -274,9 +281,12 @@ export type {
 // MCP types
 export type {
   McpServer,
+  McpAppConfig,
+  McpConnectionConfig,
   McpTransport,
   CreateMcpServer,
   McpServerUpdate,
+  McpAppConfigUpdate,
   McpTool,
   McpListToolsResult,
   McpToolConsent,
@@ -321,6 +331,8 @@ export type {
   SupabaseRedeployProgress,
   CreateSupabaseProjectParams,
   SupabaseRegionId,
+  SupabaseSelfHostedInstance,
+  AddSupabaseSelfHostedInstanceParams,
 } from "./supabase";
 export {
   SUPABASE_REGIONS,
@@ -371,6 +383,8 @@ export type {
   CheckoutVersionResponse,
   RestoreToMessageParams,
   RestoreToMessageResponse,
+  RestoreToMessageEligibility,
+  IsolatedRestoreTargetKeyDto,
   VersionCommandResult,
 } from "./version";
 
@@ -582,6 +596,7 @@ import { appCollectionClient } from "./app_collections";
 import { terminalClient } from "./terminal";
 import { testsClient, testsEventClient } from "./tests";
 import { recordingClient, recordingEventClient } from "./recording";
+import { workspaceClient } from "./workspace";
 import { userInputClient, userInputEventClient } from "./user_input";
 import { firstPromptClient } from "./first_prompt";
 import {
@@ -666,6 +681,7 @@ export const ipc = {
   terminal: terminalClient,
   tests: testsClient,
   recording: recordingClient,
+  workspace: workspaceClient,
   userInput: userInputClient,
   firstPrompt: firstPromptClient,
   windowInfrastructure: windowInfrastructureClient,

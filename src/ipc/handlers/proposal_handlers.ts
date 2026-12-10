@@ -11,6 +11,14 @@ import path from "node:path"; // Import path for basename
 // Import tag parsers
 import { processFullResponseActions } from "../processors/response_processor";
 import {
+  chatWorkspaceService,
+  type TurnWorkspace,
+  WAITING_FOR_BRANCH_MESSAGE,
+} from "../services/chat_workspace_service";
+import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
+import { claudeStatus } from "@/ipc/services/claude_code/runtime";
+import { canClaudeResumeFromAnotherDirectory } from "@/shared/claude_code_cli";
+import {
   getDyadWriteTags,
   getDyadRenameTags,
   getDyadDeleteTags,
@@ -361,6 +369,9 @@ const getProposalHandler = async (
   });
 };
 
+/** How long approval waits for the chat's workspace before giving up. */
+const APPROVAL_WORKSPACE_WAIT_MS = 2 * 60 * 1000;
+
 // Handler to approve a proposal (process actions and update message)
 const approveProposalHandler = async (
   _event: IpcMainInvokeEvent,
@@ -369,7 +380,13 @@ const approveProposalHandler = async (
   const storedSettings = readSettings();
   const chat = await db.query.chats.findFirst({
     where: eq(chats.id, chatId),
-    columns: { chatMode: true, modelSelection: true },
+    columns: {
+      appId: true,
+      chatMode: true,
+      executionBackend: true,
+      modelSelection: true,
+    },
+    with: { app: { columns: { path: true } } },
   });
   const selectedModel = chat?.modelSelection
     ? await normalizeModelSelection(chat.modelSelection)
@@ -402,16 +419,90 @@ const approveProposalHandler = async (
     );
   }
 
-  // 2. Process the actions defined in the message content
+  if (!chat?.app) {
+    throw new DyadError("App not found", DyadErrorKind.NotFound);
+  }
+  // 2. Approving writes like a turn does: it reserves the chat's isolated
+  // workspace (a new one if it has none, or the app's folder when isolation
+  // is off), and what it commits is merged like a turn's work. The
+  // workspace is not synchronized first: the changes were written against
+  // its current code.
+  // The renderer shows only a pending Approve while this waits, so a wait
+  // that fails says what it was waiting for, and one only the user can end
+  // (the app is showing an earlier version) fails at once.
+  const needsUser = new AbortController();
+  const signal = AbortSignal.any([
+    AbortSignal.timeout(APPROVAL_WORKSPACE_WAIT_MS),
+    needsUser.signal,
+  ]);
+  // Set from a callback, so a holder: TypeScript would narrow a `let` to null.
+  const waiting: { reason: string | null } = { reason: null };
+  let workspace: TurnWorkspace;
+  try {
+    workspace = await chatWorkspaceService.prepareTurnWorkspace({
+      appId: chat.appId,
+      chatId,
+      originalAppPath: getDyadAppPath(chat.app.path),
+      writable: true,
+      allowIsolation:
+        chat.executionBackend !== "claude-code" ||
+        canClaudeResumeFromAnotherDirectory((await claudeStatus()).version),
+      synchronize: false,
+      // Newer work being merged into this chat's workspace with unresolved
+      // conflicts: applying the proposal now would mix it into that
+      // resolution. Checked under the reservation, since a merge can start
+      // while the approval waits for the workspace.
+      refuseWhileMerging:
+        "This chat's code is in the middle of combining its earlier work with newer changes. Send a message in this chat to finish resolving the conflicts, then approve.",
+      onWaiting: (message) => {
+        if (message === null) return;
+        waiting.reason = message;
+        if (message === WAITING_FOR_BRANCH_MESSAGE) needsUser.abort();
+      },
+      signal,
+    });
+  } catch (error) {
+    if (needsUser.signal.aborted) {
+      throw new DyadError(
+        "The app is showing an earlier version, so there is no branch to apply this proposal to. Return to a branch, then approve again.",
+        DyadErrorKind.Precondition,
+      );
+    }
+    if (signal.aborted) {
+      throw new DyadError(
+        waiting.reason
+          ? `Approving waited too long: ${waiting.reason.replace(/…$/, "")}. Try approving again once that finishes.`
+          : "This chat's code is still in use by another turn, a merge, or cleanup. Try approving again in a moment.",
+        DyadErrorKind.Conflict,
+      );
+    }
+    throw error;
+  }
+
+  // 3. Process the actions defined in the message content
   const chatSummary = getDyadChatSummaryTag(messageToApprove.content);
-  const processResult = await processFullResponseActions(
-    messageToApprove.content,
-    chatId,
-    {
-      chatSummary: chatSummary ?? undefined,
-      messageId,
-    }, // Pass summary if found
-  );
+  let processResult: Awaited<ReturnType<typeof processFullResponseActions>>;
+  // A failed approval is reported to the user here, and it is not an
+  // interrupted turn: pausing the chat's merge would hold back its earlier
+  // finished work behind a misleading reason. Anything it left uncommitted
+  // makes integration wait with its own explanation.
+  workspace.outcome.leaveIntegrationOnFailure = true;
+  try {
+    processResult = await processFullResponseActions(
+      messageToApprove.content,
+      chatId,
+      {
+        chatSummary: chatSummary ?? undefined,
+        messageId,
+        workspaceAppPath:
+          workspace.kind === "isolated" ? workspace.appPath : undefined,
+        workspaceCoordinationKey: workspace.coordinationKey,
+      }, // Pass summary if found
+    );
+    workspace.outcome.completed = !processResult.error;
+  } finally {
+    await workspace.settle();
+  }
 
   if (processResult.error) {
     return {

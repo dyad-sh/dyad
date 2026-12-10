@@ -6,6 +6,7 @@ import {
   createEventClient,
 } from "../contracts/core";
 import { ConsoleEntrySchema } from "./supabase";
+import { LastKnownPerformanceSchema } from "../../lib/schemas";
 import { MAX_LOGS_PER_APP } from "../../shared/log_limits";
 import { ProblemReportSchema } from "./agent";
 import { ChatStreamInvocationRefSchema } from "./chat";
@@ -146,6 +147,7 @@ export const DebugSettingsSchema = z.object({
   enableSuggestedPrompts: z.boolean().nullable(),
   enableMultiWindow: z.boolean().nullable(),
   enableOwnServerDeployment: z.boolean().nullable(),
+  enableSupabaseSelfHosted: z.boolean().nullable(),
   enableGitlabPublishing: z.boolean().nullable(),
   enableTestRunInPreview: z.boolean().nullable(),
   disableSandboxedE2eTests: z.boolean().nullable(),
@@ -160,6 +162,7 @@ export const DebugSettingsSchema = z.object({
   disablePreviewNodeAutoInstall: z.boolean().nullable(),
   previewIdleTimeoutPolicy: z.string().nullable(),
   maxToolCallSteps: z.number().nullable(),
+  autoFetchSupabaseEdgeFunctionLogs: z.boolean().nullable(),
   /** Whether a credential is stored. No secrets or account details. */
   githubConnected: z.boolean(),
   gitlabConnected: z.boolean(),
@@ -547,6 +550,12 @@ export const SessionDebugBundleSchema = z.object({
    * can carry an error field so diagnostics failures never break the export.
    */
   memoryDiagnostics: ProcessMemoryDiagnosticsSchema.nullable(),
+  /**
+   * The latest performance heartbeat (taken every 30s) with session peaks:
+   * memory and CPU per Electron process. Null until this session's first
+   * heartbeat has been written. Absent in bundles from older versions.
+   */
+  performance: LastKnownPerformanceSchema.nullable().optional(),
   /**
    * Stack traces from the native crash dumps kept on the machine. Absent when
    * the reporter unticked them, and in bundles from older versions.

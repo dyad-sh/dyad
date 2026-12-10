@@ -20,6 +20,55 @@ export const DYAD_MEDIA_SUBDIR = "media";
 export const DYAD_SCREENSHOT_SUBDIR = "screenshot";
 
 /**
+ * The ".dyad"-relative subdir for per-chat compaction data (transcripts).
+ */
+export const DYAD_CHATS_SUBDIR = "chats";
+
+/**
+ * The ".dyad"-relative subdir for queued, not-yet-sent chat messages.
+ */
+export const DYAD_QUEUE_SUBDIR = "queue";
+
+/**
+ * The ".dyad"-relative subdir for saved plans.
+ */
+export const DYAD_PLANS_SUBDIR = "plans";
+
+/**
+ * The ".dyad"-relative subdir for agent todo lists.
+ */
+export const DYAD_TODOS_SUBDIR = "todos";
+
+/**
+ * Dyad-managed ".dyad" subdirs that the shell safety reviewer must not
+ * inspect. Every other path under ".dyad" (including folders the user or
+ * agent creates) is inspectable like any other app file.
+ *
+ * - media: uploads are stored under content-hash names, so name-based secret
+ *   filtering cannot recognize an uploaded `.env` or credentials file.
+ * - chats: transcripts include raw tool output, which the reviewer is
+ *   deliberately not given (prompt-injection channel).
+ * - queue: messages the user has not sent yet.
+ *
+ * When adding a new `DYAD_*_SUBDIR`, list it here or in
+ * {@link DYAD_REVIEWER_INSPECTABLE_SUBDIRS}; a unit test enforces this.
+ */
+export const DYAD_REVIEWER_PRIVATE_SUBDIRS: readonly string[] = [
+  DYAD_MEDIA_SUBDIR,
+  DYAD_CHATS_SUBDIR,
+  DYAD_QUEUE_SUBDIR,
+];
+
+/**
+ * Dyad-managed ".dyad" subdirs that the shell safety reviewer may inspect.
+ */
+export const DYAD_REVIEWER_INSPECTABLE_SUBDIRS: readonly string[] = [
+  DYAD_SCREENSHOT_SUBDIR,
+  DYAD_PLANS_SUBDIR,
+  DYAD_TODOS_SUBDIR,
+];
+
+/**
  * The subdirectory within each app where uploaded media files are stored.
  */
 export const DYAD_MEDIA_DIR_NAME = `${DYAD_INTERNAL_DIR_NAME}/${DYAD_MEDIA_SUBDIR}`;

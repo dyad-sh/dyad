@@ -119,7 +119,15 @@ function reconcileRestore(
   >,
   event: Extract<VersionPreviewWireEvent, { type: "RECONCILED" }>,
 ): PreviewState {
-  const recovery = current.restoreRecovery;
+  const recorded = current.restoreRecovery;
+  // Reconciliation found or created the fork the restore still owed.
+  const recovery =
+    event.restoreForkCompleted &&
+    recorded &&
+    "completedHead" in recorded &&
+    recorded.nextStep === "chat-mutation"
+      ? { ...recorded, nextStep: "completed" as const }
+      : recorded;
 
   if (
     current.type === "restoring" &&
@@ -329,11 +337,24 @@ function createCommandRunner(
     const appId = context.key.appId;
     switch (command.type) {
       case "reconcile":
+        // A restore-to-message interrupted after its code was restored still
+        // owes the user its forked chat: find or create it first, so
+        // reconciliation can settle the restore as completed.
         void versionPreviewService
-          .reconcile(appId)
+          .finishInterruptedRestoreFork(appId, context.getSnapshot().state)
+          .then(async (forkedChatId) => ({
+            ...(await versionPreviewService.reconcile(appId)),
+            restoreForkCompleted: forkedChatId !== null,
+          }))
           .then(
-            ({ branch, headOid, isClean }) =>
-              context.send({ type: "RECONCILED", branch, headOid, isClean }),
+            ({ branch, headOid, isClean, restoreForkCompleted }) =>
+              context.send({
+                type: "RECONCILED",
+                branch,
+                headOid,
+                isClean,
+                ...(restoreForkCompleted ? { restoreForkCompleted } : {}),
+              }),
             () =>
               context.send({
                 type: "RECONCILED",
@@ -587,7 +608,7 @@ function createCommandRunner(
             ? versionPreviewService.validateCurrentRepository(appId)
             : versionPreviewService.checkpointCurrentRepository(appId);
         const lifecycle = operation.then(
-          (result) => {
+          async (result) => {
             if (result.kind === "dirty") {
               emit({ type: "CURRENT_REPOSITORY_DIRTY", invocationRef });
               return;
@@ -602,6 +623,13 @@ function createCommandRunner(
               return;
             }
 
+            // A restore-to-message whose code was restored but whose chat
+            // step failed still owes the user its fork.
+            const createdChatId =
+              await versionPreviewService.finishInterruptedRestoreFork(
+                appId,
+                context.getSnapshot().state,
+              );
             try {
               const recoveryState = context.getSnapshot().state;
               const affectedChatId = isRestoreRecoveryFlowState(recoveryState)
@@ -645,7 +673,7 @@ function createCommandRunner(
                       },
                   runtimeAction: "none",
                   affectedChatId,
-                  createdChatId: null,
+                  createdChatId,
                 },
               );
             } finally {

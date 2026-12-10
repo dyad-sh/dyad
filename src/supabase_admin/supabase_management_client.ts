@@ -12,6 +12,7 @@ import log from "electron-log";
 import { IS_TEST_BUILD } from "../ipc/utils/test_utils";
 import { SUPABASE_PROJECT_CREATED_BUT_UNLINKED } from "../ipc/types/supabase";
 import type { SupabaseOrganizationCredentials } from "../lib/schemas";
+import { publishQueryInvalidations } from "@/ipc/utils/query_invalidation_delivery";
 import {
   fetchWithRetry,
   RateLimitError,
@@ -19,14 +20,44 @@ import {
 } from "../ipc/utils/retryWithRateLimit";
 import { DyadError, DyadErrorKind, isDyadError } from "@/errors/dyad_error";
 import { enqueueSupabaseDeploy } from "./supabase_deploy_queue";
-import { SupabaseTokenRefreshError } from "./supabase_errors";
+import {
+  isSupabaseRefreshRejected,
+  SupabaseTokenRefreshError,
+} from "./supabase_errors";
 import { abortable } from "../ipc/utils/abortable";
+import {
+  getSupabaseSelfHostedInstance,
+  getSupabaseSelfHostedInstanceSummary,
+  getSupabaseSelfHostedSshAccess,
+  isSupabaseSelfHostedProject,
+  type SupabaseSelfHostedInstance,
+} from "./supabase_self_hosted_store";
+import { runSupabaseSelfHostedQuery } from "./supabase_self_hosted_client";
+import {
+  assertSupabaseFunctionDeploysSupported,
+  SupabaseFunctionsUnsupportedError,
+} from "./supabase_function_sync_skip";
+import {
+  deleteSupabaseSelfHostedFunction,
+  deploySupabaseSelfHostedFunction,
+  readSupabaseSelfHostedFunctionLogs,
+} from "./supabase_self_hosted_functions";
+import {
+  recordSupabaseSelfHostedFunctionDelete,
+  recordSupabaseSelfHostedFunctionDeploy,
+} from "./supabase_self_hosted_function_updates";
 import {
   appOperationCoordinator,
   readAppResource,
   type AppOperationContext,
 } from "@/ipc/services/app_operation_coordinator";
+import { runWorkspaceScopedOperation } from "@/ipc/services/workspace_coordination";
 import { getDyadAppPath } from "@/paths/paths";
+import {
+  SUPABASE_LOGS_MAX_WINDOW_MS,
+  SUPABASE_LOGS_PAGE_SIZE,
+  SUPABASE_LOGS_ROUNDING_MS,
+} from "@/shared/supabase_edge_logs";
 import {
   deferSupabaseFunctionSyncForRecording,
   SupabaseFunctionSyncDeferredError,
@@ -64,6 +95,17 @@ function deploymentSignal(signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
+/**
+ * The chat worktree a deployment captures its function files from, instead
+ * of the app's own folder.
+ */
+export interface SupabaseDeploymentSourceWorkspace {
+  /** `workspaceRuntimeId(workspaceId)`: the worktree's coordination key. */
+  coordinationKey: number;
+  /** The worktree's app folder. It never moves while the worktree exists. */
+  appPath: string;
+}
+
 /** Retain deployment ownership after callers release their snapshot preparation claims. */
 export async function withSupabaseFunctionDeployment<T>(
   target: {
@@ -77,12 +119,24 @@ export async function withSupabaseFunctionDeployment<T>(
      * ends and `SupabaseFunctionSyncDeferredError` is thrown instead.
      */
     sync: Omit<DeferredSupabaseFunctionSync, "supabaseProjectId">;
+    /**
+     * Set when the files come from a chat's isolated worktree. The callback
+     * then receives the worktree's folder, read-claimed on the worktree's
+     * key, while project ownership (`provider`, `supabase-functions`) stays
+     * on the app. Such a deployment is refused during a recording instead of
+     * deferred: the deferred sync reconciles from the app's folder, which
+     * does not have the chat's version yet.
+     */
+    sourceWorkspace?: SupabaseDeploymentSourceWorkspace;
   },
   operation: (context: AppOperationContext, appPath: string) => Promise<T>,
 ): Promise<T> {
+  assertSupabaseFunctionDeploysSupported(target.supabaseProjectId);
+  const { sourceWorkspace } = target;
   // Same synchronous step as admission below, so a recording cannot start
   // between this check and the coordinator's own recording refusal.
   if (
+    !sourceWorkspace &&
     deferSupabaseFunctionSyncForRecording(target.appId, {
       ...target.sync,
       supabaseProjectId: target.supabaseProjectId,
@@ -90,49 +144,71 @@ export async function withSupabaseFunctionDeployment<T>(
   ) {
     throw new SupabaseFunctionSyncDeferredError();
   }
-  return appOperationCoordinator
-    .run(
-      {
-        appId: target.appId,
-        operation: target.operation ?? "deploy app Supabase functions",
-        resources: [
-          readAppResource("app-path"),
-          readAppResource("provider"),
-          readAppResource("repository"),
-          "supabase-functions",
-        ],
-        signal: target.signal,
-        allowCompatibleQueueBypass: true,
-        refuseWhenRecording: "deploy Supabase functions",
-      },
-      async (context) => {
-        const { db } = await import("@/db");
-        const { apps } = await import("@/db/schema");
-        const { eq } = await import("drizzle-orm");
-        const app = await db.query.apps.findFirst({
-          where: eq(apps.id, target.appId),
-        });
-        if (!app || app.supabaseProjectId !== target.supabaseProjectId) {
-          throw new DyadError(
-            "This app's Supabase project changed before deployment. Run the request again against the current project.",
-            DyadErrorKind.Precondition,
-          );
-        }
-        return operation(context, getDyadAppPath(app.path));
-      },
-    )
-    .catch((error: unknown) => {
-      // Aborted fetches, backoffs and throwIfAborted() raise DOMExceptions;
-      // report a user cancel as one rather than as a product exception.
-      if (target.signal?.aborted && !isDyadError(error)) {
-        throw new DyadError(
-          "Supabase function deployment was cancelled.",
-          DyadErrorKind.UserCancelled,
-          { cause: error },
-        );
-      }
-      throw error;
+  const name = target.operation ?? "deploy app Supabase functions";
+  const deploy = async (context: AppOperationContext) => {
+    const { db } = await import("@/db");
+    const { apps } = await import("@/db/schema");
+    const { eq } = await import("drizzle-orm");
+    const app = await db.query.apps.findFirst({
+      where: eq(apps.id, target.appId),
     });
+    if (!app || app.supabaseProjectId !== target.supabaseProjectId) {
+      throw new DyadError(
+        "This app's Supabase project changed before deployment. Run the request again against the current project.",
+        DyadErrorKind.Precondition,
+      );
+    }
+    return operation(
+      context,
+      sourceWorkspace?.appPath ?? getDyadAppPath(app.path),
+    );
+  };
+  const admitted = sourceWorkspace
+    ? runWorkspaceScopedOperation(
+        {
+          appId: target.appId,
+          workspaceKey: sourceWorkspace.coordinationKey,
+          operation: name,
+          appResources: [
+            readAppResource("app-path"),
+            readAppResource("provider"),
+            "supabase-functions",
+          ],
+          workspaceResources: [readAppResource("repository")],
+          signal: target.signal,
+          allowCompatibleQueueBypass: true,
+          refuseWhenRecording: "update this chat's Supabase functions",
+        },
+        deploy,
+      )
+    : appOperationCoordinator.run(
+        {
+          appId: target.appId,
+          operation: name,
+          resources: [
+            readAppResource("app-path"),
+            readAppResource("provider"),
+            readAppResource("repository"),
+            "supabase-functions",
+          ],
+          signal: target.signal,
+          allowCompatibleQueueBypass: true,
+          refuseWhenRecording: "deploy Supabase functions",
+        },
+        deploy,
+      );
+  return admitted.catch((error: unknown) => {
+    // Aborted fetches, backoffs and throwIfAborted() raise DOMExceptions;
+    // report a user cancel as one rather than as a product exception.
+    if (target.signal?.aborted && !isDyadError(error)) {
+      throw new DyadError(
+        "Supabase function deployment was cancelled.",
+        DyadErrorKind.UserCancelled,
+        { cause: error },
+      );
+    }
+    throw error;
+  });
 }
 
 interface ZipFileEntry {
@@ -176,6 +252,8 @@ export interface DeployedFunctionResponse {
 }
 
 export interface SupabaseProjectLog {
+  /** Provider-assigned log id; unique per project. */
+  id: string;
   timestamp: number;
   event_message: string;
   level: "info" | "warn" | "error";
@@ -186,16 +264,25 @@ export interface SupabaseProjectLogsResponse {
   error?: unknown;
 }
 
+/** Deadline for one logs request attempt, not counting rate-limit backoff. */
+export const SUPABASE_LOGS_ATTEMPT_TIMEOUT_MS = 20_000;
+
 const SupabaseProjectLogApiSchema = z.object({
+  id: z.union([z.string().min(1), z.number()]),
   timestamp: z.union([z.string(), z.number()]),
   event_message: z.string(),
   severity_text: z.string().nullish(),
 });
 
-const SupabaseProjectLogsApiResponseSchema = z.object({
-  result: z.array(SupabaseProjectLogApiSchema).optional(),
-  error: z.unknown().optional(),
-});
+const SupabaseProjectLogsApiResponseSchema = z
+  .object({
+    result: z.array(SupabaseProjectLogApiSchema).optional(),
+    error: z.unknown().optional(),
+  })
+  .refine(({ result, error }) => result !== undefined || Boolean(error), {
+    path: ["result"],
+    message: "Expected a result array for a successful logs query.",
+  });
 
 function parseSupabaseLogTimestamp(timestamp: string | number): number {
   if (typeof timestamp === "number") {
@@ -264,11 +351,16 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
   const settings = readSettings();
   const refreshToken = settings.supabase?.refreshToken?.value;
 
+  if (settings.supabase?.reconnectRequired) {
+    throw new SupabaseTokenRefreshError(401);
+  }
+
   if (!isTokenExpired(settings.supabase?.expiresIn)) {
     return;
   }
 
   if (!refreshToken) {
+    requireSupabaseReconnection({ rejectedRefreshToken: refreshToken });
     throw new DyadError(
       "Supabase refresh token not found. Please authenticate first.",
       DyadErrorKind.Auth,
@@ -289,6 +381,9 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
     );
 
     if (!response.ok) {
+      if (isSupabaseRefreshRejected(response.status)) {
+        requireSupabaseReconnection({ rejectedRefreshToken: refreshToken });
+      }
       throw new SupabaseTokenRefreshError(response.status);
     }
 
@@ -297,6 +392,14 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
       refreshToken: newRefreshToken,
       expiresIn,
     } = await response.json();
+
+    // A sign-in that landed mid-request saved newer credentials; keep them.
+    if (!hasStoredRefreshToken(refreshToken)) {
+      logger.info(
+        "Discarding a Supabase token refresh: the credentials changed while it was in flight.",
+      );
+      return;
+    }
 
     // Re-read settings right before writing to get latest state
     const freshSettings = readSettings();
@@ -312,6 +415,7 @@ async function refreshSupabaseTokenOnce(): Promise<void> {
         },
         expiresIn,
         tokenTimestamp: Math.floor(Date.now() / 1000), // Store current timestamp
+        reconnectRequired: false,
       },
     });
   } catch (error) {
@@ -329,6 +433,65 @@ export function refreshSupabaseToken(): Promise<void> {
   return refreshSupabaseTokenPromise;
 }
 
+/**
+ * Whether the stored credentials still hold the refresh token a refresh
+ * request started with. OAuth sign-in or a disconnect can replace or remove
+ * them while the request is in flight, and its result must not touch the
+ * credentials that replaced them.
+ */
+function hasStoredRefreshToken(
+  refreshToken: string | undefined,
+  organizationSlug?: string,
+): boolean {
+  const supabase = readSettings().supabase;
+  const credentials = organizationSlug
+    ? supabase?.organizations?.[organizationSlug]
+    : supabase;
+  return credentials?.refreshToken?.value === refreshToken;
+}
+
+/**
+ * Latches reconnection for the credentials whose refresh token was rejected.
+ * Skipped when the stored refresh token has since changed, so a stale
+ * rejection cannot flag credentials a new sign-in just saved.
+ */
+function requireSupabaseReconnection({
+  organizationSlug,
+  rejectedRefreshToken,
+}: {
+  organizationSlug?: string;
+  rejectedRefreshToken: string | undefined;
+}): void {
+  const supabase = readSettings().supabase;
+  if (!supabase) return;
+  if (!hasStoredRefreshToken(rejectedRefreshToken, organizationSlug)) {
+    logger.info(
+      "Ignoring a rejected Supabase token refresh: the credentials changed while it was in flight.",
+    );
+    return;
+  }
+
+  if (organizationSlug) {
+    const organization = supabase.organizations?.[organizationSlug];
+    if (!organization || organization.reconnectRequired) return;
+    writeSettings({
+      supabase: {
+        ...supabase,
+        organizations: {
+          ...supabase.organizations,
+          [organizationSlug]: { ...organization, reconnectRequired: true },
+        },
+      },
+    });
+  } else {
+    if (supabase.reconnectRequired) return;
+    writeSettings({ supabase: { ...supabase, reconnectRequired: true } });
+  }
+  publishQueryInvalidations([
+    { family: "provider-status", provider: "supabase" },
+  ]);
+}
+
 // Function to get the Supabase Management API client
 export async function getSupabaseClient({
   organizationSlug,
@@ -340,6 +503,10 @@ export async function getSupabaseClient({
 
   // Otherwise fall back to legacy single-account credentials
   const settings = readSettings();
+
+  if (settings.supabase?.reconnectRequired) {
+    throw new SupabaseTokenRefreshError(401);
+  }
 
   // Check if Supabase token exists in settings
   const supabaseAccessToken = settings.supabase?.accessToken?.value;
@@ -409,12 +576,20 @@ async function refreshSupabaseTokenForOrganization(
     );
   }
 
+  if (org.reconnectRequired) {
+    throw new SupabaseTokenRefreshError(401);
+  }
+
   if (!isOrganizationTokenExpired(org)) {
     return;
   }
 
   const refreshToken = org.refreshToken?.value;
   if (!refreshToken) {
+    requireSupabaseReconnection({
+      organizationSlug,
+      rejectedRefreshToken: refreshToken,
+    });
     throw new DyadError(
       "Supabase refresh token not found. Please authenticate first.",
       DyadErrorKind.Auth,
@@ -434,6 +609,12 @@ async function refreshSupabaseTokenForOrganization(
     );
 
     if (!response.ok) {
+      if (isSupabaseRefreshRejected(response.status)) {
+        requireSupabaseReconnection({
+          organizationSlug,
+          rejectedRefreshToken: refreshToken,
+        });
+      }
       throw new SupabaseTokenRefreshError(response.status);
     }
 
@@ -442,6 +623,15 @@ async function refreshSupabaseTokenForOrganization(
       refreshToken: newRefreshToken,
       expiresIn,
     } = await response.json();
+
+    // A sign-in that landed mid-request saved newer credentials, and a
+    // disconnect removed them; either way, do not overwrite with this result.
+    if (!hasStoredRefreshToken(refreshToken, organizationSlug)) {
+      logger.info(
+        `Discarding a Supabase token refresh for organization ${organizationSlug}: the credentials changed while it was in flight.`,
+      );
+      return;
+    }
 
     // Re-read settings right before writing to avoid stale-read race conditions.
     // The async fetch above may take time, during which other org credentials
@@ -463,6 +653,7 @@ async function refreshSupabaseTokenForOrganization(
             },
             expiresIn,
             tokenTimestamp: Math.floor(Date.now() / 1000),
+            reconnectRequired: false,
           },
         },
       },
@@ -490,6 +681,10 @@ export async function getSupabaseClientForOrganization(
       `Supabase organization ${organizationSlug} not found. Please authenticate first.`,
       DyadErrorKind.Auth,
     );
+  }
+
+  if (org.reconnectRequired) {
+    throw new SupabaseTokenRefreshError(401);
   }
 
   const accessToken = org.accessToken?.value;
@@ -699,6 +894,9 @@ export async function getSupabaseProjectName(
     return "Fake Supabase Project";
   }
 
+  const selfHosted = getSupabaseSelfHostedInstanceSummary(projectId);
+  if (selfHosted) return selfHosted.name;
+
   const supabase = await getSupabaseClient({ organizationSlug });
   const projects = await retryWithRateLimit(
     () => supabase.getProjects(),
@@ -748,6 +946,40 @@ const SupabaseApiKeySchema = z.object({
 });
 const SupabaseApiKeysSchema = z.array(SupabaseApiKeySchema);
 
+/** The instance's SSH access, which function deploys, deletes and logs need. */
+function withSshOrThrow(instance: SupabaseSelfHostedInstance) {
+  if (!instance.ssh) throw new SupabaseFunctionsUnsupportedError();
+  return { id: instance.id, ssh: instance.ssh };
+}
+
+/**
+ * A self-hosted instance's configured keys in the Management API's shape, so key
+ * selection treats both backends alike. The service key is withheld unless
+ * revealed, as Supabase Cloud does for secret keys.
+ */
+function selfHostedApiKeys(
+  instance: SupabaseSelfHostedInstance,
+  reveal: boolean,
+): SupabaseApiKey[] {
+  const keys: SupabaseApiKey[] = [
+    {
+      name: "anon",
+      type: instance.anonKey.startsWith("sb_publishable_")
+        ? "publishable"
+        : "legacy",
+      api_key: instance.anonKey,
+    },
+  ];
+  if (reveal) {
+    keys.push({
+      name: "service_role",
+      type: instance.serviceKey.startsWith("sb_secret_") ? "secret" : "legacy",
+      api_key: instance.serviceKey,
+    });
+  }
+  return keys;
+}
+
 /**
  * Fetch a project's API keys.
  *
@@ -769,6 +1001,9 @@ export async function getProjectApiKeys({
   organizationSlug: string | null;
   reveal?: boolean;
 }): Promise<SupabaseApiKey[]> {
+  const selfHosted = getSupabaseSelfHostedInstance(projectId);
+  if (selfHosted) return selfHostedApiKeys(selfHosted, reveal);
+
   const supabase = await getSupabaseClient({ organizationSlug });
 
   const response = await fetchWithRetry(
@@ -895,40 +1130,99 @@ export async function ensureSupabaseAuthRedirectUrls({
   );
 }
 
+/**
+ * Fetches one page of Edge Function runtime logs, newest first.
+ *
+ * The API time parameters enclose the requested range in whole minutes.
+ * SQL filters to the exact range before applying the page limit.
+ */
 export async function getSupabaseProjectLogs(
   projectId: string,
-  timestampStart?: number,
-  organizationSlug?: string,
+  {
+    organizationSlug,
+    timestampStart,
+    timestampEnd,
+    limit = SUPABASE_LOGS_PAGE_SIZE,
+    signal,
+  }: {
+    organizationSlug?: string | null;
+    /** Inclusive lower bound, epoch ms. */
+    timestampStart: number;
+    /** Exclusive upper bound, epoch ms. */
+    timestampEnd: number;
+    limit?: number;
+    signal?: AbortSignal;
+  },
 ): Promise<SupabaseProjectLogsResponse> {
+  if (
+    !Number.isSafeInteger(timestampStart) ||
+    !Number.isSafeInteger(timestampEnd) ||
+    timestampEnd <= timestampStart
+  ) {
+    throw new DyadError(
+      "Supabase log queries need whole millisecond timestamps with the start before the end.",
+      DyadErrorKind.Validation,
+    );
+  }
+  const minute = SUPABASE_LOGS_ROUNDING_MS;
+  const apiStart = Math.floor(timestampStart / minute) * minute;
+  const apiEnd = Math.ceil(timestampEnd / minute) * minute;
+  if (apiEnd - apiStart > SUPABASE_LOGS_MAX_WINDOW_MS) {
+    throw new DyadError(
+      "Supabase log queries cannot span more than 24 hours.",
+      DyadErrorKind.Validation,
+    );
+  }
+  // Polled every few seconds, so only the SSH key is decrypted.
+  const selfHosted = getSupabaseSelfHostedSshAccess(projectId);
+  if (selfHosted) {
+    if (!selfHosted.ssh) return { result: [] };
+    const logs = await readSupabaseSelfHostedFunctionLogs({
+      instance: { id: selfHosted.id, ssh: selfHosted.ssh },
+      startMs: timestampStart,
+      endMs: timestampEnd,
+      limit,
+    });
+    signal?.throwIfAborted();
+    return {
+      result: logs.map((entry) => ({
+        id: entry.id,
+        timestamp: entry.timestamp,
+        event_message: entry.message,
+        level: entry.level,
+      })),
+    };
+  }
+  if (IS_TEST_BUILD) {
+    return { result: [] };
+  }
+  signal?.throwIfAborted();
+
   const supabase = await getSupabaseClient({ organizationSlug });
 
-  // The unified endpoint is ClickHouse-backed. The time range is applied by
-  // the API parameters below, while the SQL scopes the unified stream to Edge
-  // Function runtime logs.
   const sqlQuery = `
-SELECT 
+SELECT
+  id,
   timestamp,
   event_message,
   severity_text
 FROM logs
 WHERE source = 'function_logs'
-ORDER BY timestamp ASC
-LIMIT 1000`;
+  AND timestamp >= fromUnixTimestamp64Milli(${timestampStart})
+  AND timestamp < fromUnixTimestamp64Milli(${timestampEnd})
+ORDER BY timestamp DESC
+LIMIT ${Math.max(1, Math.floor(limit))}`;
 
-  // Calculate time range for API parameters
-  const now = new Date();
-  const isoTimestampEnd = now.toISOString();
-  // Default to last 10 minutes if no start timestamp provided
-  const isoTimestampStart = timestampStart
-    ? new Date(timestampStart).toISOString()
-    : new Date(now.getTime() - 10 * 60 * 1000).toISOString();
+  const params = new URLSearchParams({
+    sql: sqlQuery,
+    iso_timestamp_start: new Date(apiStart).toISOString(),
+    iso_timestamp_end: new Date(apiEnd).toISOString(),
+  });
+  const url = `https://api.supabase.com/v1/projects/${encodeURIComponent(projectId)}/analytics/endpoints/logs?${params.toString()}`;
 
-  // Encode SQL query for URL
-  const encodedSql = encodeURIComponent(sqlQuery);
-
-  const url = `https://api.supabase.com/v1/projects/${projectId}/analytics/endpoints/logs?sql=${encodedSql}&iso_timestamp_start=${isoTimestampStart}&iso_timestamp_end=${isoTimestampEnd}`;
-
-  logger.info(`Fetching logs from: ${url}`);
+  logger.debug(
+    `Fetching Edge Function logs for ${projectId} (${params.get("iso_timestamp_start")} to ${params.get("iso_timestamp_end")})`,
+  );
 
   const response = await fetchWithRetry(
     url,
@@ -937,16 +1231,21 @@ LIMIT 1000`;
       headers: {
         Authorization: `Bearer ${(supabase as any).options.accessToken}`,
       },
+      signal,
     },
     `Get Supabase project logs for ${projectId}`,
+    { attemptTimeoutMs: SUPABASE_LOGS_ATTEMPT_TIMEOUT_MS, maxRetries: 3 },
   );
 
   if (response.status !== 200) {
     const errorText = await response.text();
     logger.error(`Failed to fetch logs (${response.status}): ${errorText}`);
-    throw new SupabaseManagementAPIError(
-      `Failed to fetch logs: ${response.statusText} (${response.status}) - ${errorText}`,
-      response,
+    throw classifyManagementApiError(
+      new SupabaseManagementAPIError(
+        `Failed to fetch logs: ${response.statusText} (${response.status}) - ${errorText}`,
+        response,
+      ),
+      "read this project's Edge Function logs",
     );
   }
 
@@ -970,13 +1269,14 @@ LIMIT 1000`;
     }
 
     return {
+      id: String(logEntry.id),
       timestamp,
       event_message: logEntry.event_message,
       level: normalizeSupabaseLogLevel(logEntry.severity_text),
     };
   });
 
-  logger.info(`Received ${result.length} logs`);
+  logger.debug(`Received ${result.length} logs`);
 
   return { result, error: parsed.data.error };
 }
@@ -994,6 +1294,13 @@ export async function executeSupabaseSql({
 }): Promise<string> {
   if (IS_TEST_BUILD) {
     return "{}";
+  }
+
+  const selfHosted = getSupabaseSelfHostedInstance(supabaseProjectId);
+  if (selfHosted) {
+    return JSON.stringify(
+      await runSupabaseSelfHostedQuery(selfHosted, query, signal),
+    );
   }
 
   const supabase = await getSupabaseClient({ organizationSlug });
@@ -1017,19 +1324,76 @@ export async function executeSupabaseSql({
   return JSON.stringify(result);
 }
 
+/**
+ * Runs SQL and returns the parsed rows of the last statement, through the
+ * Management API for a Cloud project or postgres-meta for a self-hosted one.
+ */
+export async function runSupabaseQuery({
+  supabaseProjectId,
+  organizationSlug,
+  query,
+  description,
+}: {
+  supabaseProjectId: string;
+  organizationSlug: string | null;
+  query: string;
+  /** Names the request in retry logs. */
+  description: string;
+}): Promise<unknown> {
+  const selfHosted = getSupabaseSelfHostedInstance(supabaseProjectId);
+  if (selfHosted) return runSupabaseSelfHostedQuery(selfHosted, query);
+  const supabase = await getSupabaseClient({ organizationSlug });
+  return retryWithRateLimit(
+    () => supabase.runQuery(supabaseProjectId, query),
+    description,
+  );
+}
+
+/**
+ * Names of the project's edge function secrets. A self-hosted instance has no
+ * secrets API, so it reports none.
+ */
+export async function listSupabaseSecretNames({
+  supabaseProjectId,
+  organizationSlug,
+}: {
+  supabaseProjectId: string;
+  organizationSlug: string | null;
+}): Promise<string[]> {
+  if (isSupabaseSelfHostedProject(supabaseProjectId)) return [];
+  const supabase = await getSupabaseClient({ organizationSlug });
+  const secrets = await retryWithRateLimit(
+    () => supabase.getSecrets(supabaseProjectId),
+    `Get secrets for ${supabaseProjectId}`,
+  );
+  return secrets?.map((secret) => secret.name) ?? [];
+}
+
 export async function deleteSupabaseFunction({
   appId,
   supabaseProjectId,
   functionName,
   organizationSlug,
   signal: callerSignal,
+  appPath,
+  workspaceKey,
 }: {
   appId?: number;
   supabaseProjectId: string;
   functionName: string;
   organizationSlug: string | null;
   signal?: AbortSignal;
+  /** With `workspaceKey`: the isolated worktree's app folder. */
+  appPath?: string;
+  /**
+   * With `appId`: the coordination key of the isolated worktree the deletion
+   * comes from. Like a worktree deploy, it is refused during a recording
+   * instead of deferred: the deferred sync reconciles from the app's folder,
+   * which still has the function and would redeploy it.
+   */
+  workspaceKey?: number;
 }): Promise<void> {
+  assertSupabaseFunctionDeploysSupported(supabaseProjectId);
   if (appId !== undefined) {
     return withSupabaseFunctionDeployment(
       {
@@ -1037,6 +1401,10 @@ export async function deleteSupabaseFunction({
         supabaseProjectId,
         signal: callerSignal,
         sync: { organizationSlug, functionNames: [functionName] },
+        sourceWorkspace:
+          workspaceKey === undefined || appPath === undefined
+            ? undefined
+            : { coordinationKey: workspaceKey, appPath },
       },
       async (context) => {
         context.releaseResources(["repository", "provider"]);
@@ -1053,6 +1421,20 @@ export async function deleteSupabaseFunction({
     `Deleting Supabase function: ${functionName} from project: ${supabaseProjectId}`,
   );
   callerSignal?.throwIfAborted();
+  const selfHosted = getSupabaseSelfHostedInstance(supabaseProjectId);
+  if (selfHosted) {
+    const { workerLifetimeMs } = await deleteSupabaseSelfHostedFunction({
+      instance: withSshOrThrow(selfHosted),
+      functionName,
+      signal: callerSignal,
+    });
+    recordSupabaseSelfHostedFunctionDelete({
+      projectId: supabaseProjectId,
+      functionName,
+      workerLifetimeMs,
+    });
+    return;
+  }
   const supabase = await abortable(
     getSupabaseClient({ organizationSlug }),
     deploymentSignal(callerSignal),
@@ -1090,6 +1472,15 @@ export async function listSupabaseFunctions({
     return [];
   }
 
+  if (isSupabaseSelfHostedProject(supabaseProjectId)) {
+    // Only pruning lists functions, and pruning never runs on a self-hosted
+    // instance: its functions directory also holds the router and other
+    // apps' functions.
+    throw new DyadError(
+      "Listing edge functions isn't supported on self-hosted Supabase instances.",
+      DyadErrorKind.Precondition,
+    );
+  }
   logger.info(`Listing Supabase functions for project: ${supabaseProjectId}`);
   callerSignal?.throwIfAborted();
   const supabase = await abortable(
@@ -1310,6 +1701,7 @@ export async function deploySupabaseFunction({
   organizationSlug,
   snapshot,
   signal,
+  workspaceKey,
 }: {
   appId?: number;
   supabaseProjectId: string;
@@ -1319,7 +1711,13 @@ export async function deploySupabaseFunction({
   organizationSlug: string | null;
   snapshot?: SupabaseFunctionSnapshot;
   signal?: AbortSignal;
+  /**
+   * With `appId`: the coordination key of the isolated worktree `appPath`
+   * is. The function is captured from `appPath` instead of the app's folder.
+   */
+  workspaceKey?: number;
 }): Promise<DeployedFunctionResponse> {
+  assertSupabaseFunctionDeploysSupported(supabaseProjectId);
   if (appId !== undefined) {
     return withSupabaseFunctionDeployment(
       {
@@ -1327,6 +1725,10 @@ export async function deploySupabaseFunction({
         supabaseProjectId,
         signal,
         sync: { organizationSlug, functionNames: [functionName] },
+        sourceWorkspace:
+          workspaceKey === undefined
+            ? undefined
+            : { coordinationKey: workspaceKey, appPath },
       },
       async (context, currentAppPath) => {
         const captured =
@@ -1402,6 +1804,39 @@ async function deploySupabaseFunctionUnqueued({
       version: 1,
       entrypoint_path: entrypointPath,
       import_map_path: importMapRelPath,
+    };
+  }
+
+  const selfHosted = getSupabaseSelfHostedInstance(supabaseProjectId);
+  if (selfHosted) {
+    // Files are written straight into the edge runtime's directory, so the
+    // function is live at once and the batch activation step has no work.
+    const deployed = await deploySupabaseSelfHostedFunction({
+      instance: withSshOrThrow(selfHosted),
+      functionName,
+      files: await Promise.all(
+        filesToUpload
+          // The edge runtime does not read a per-function import map.
+          .filter((file) => file.relativePath !== importMapRelPath)
+          .map(async (file) => ({
+            relativePath: file.relativePath,
+            content: new Uint8Array(await file.content.arrayBuffer()),
+          })),
+      ),
+      signal,
+    });
+    recordSupabaseSelfHostedFunctionDeploy({
+      projectId: supabaseProjectId,
+      functionName,
+      ...deployed,
+    });
+    return {
+      id: functionName,
+      slug: functionName,
+      name: functionName,
+      status: "ACTIVE",
+      version: 1,
+      entrypoint_path: entrypointPath,
     };
   }
 
@@ -1513,6 +1948,8 @@ async function bulkUpdateFunctionsUnqueued({
     );
     return;
   }
+  // Self-hosted deploys are live as soon as their files are written.
+  if (isSupabaseSelfHostedProject(supabaseProjectId)) return;
 
   signal?.throwIfAborted();
   const supabase = await abortable(

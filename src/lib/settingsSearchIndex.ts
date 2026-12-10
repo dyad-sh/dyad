@@ -38,6 +38,8 @@ export const SETTING_IDS = {
   vercel: "setting-vercel",
   cloudflare: "setting-cloudflare",
   supabase: "setting-supabase",
+  autoFetchSupabaseEdgeFunctionLogs:
+    "setting-auto-fetch-supabase-edge-function-logs",
   neon: "setting-neon",
   enableCloudSandbox: "setting-enable-cloud-sandbox",
   autoApproveNonSchemaSql: "setting-auto-approve-non-schema-sql",
@@ -62,8 +64,10 @@ export const SETTING_IDS = {
   enableAdvancedSubagents: "setting-enable-advanced-subagents",
   autoFixReviewIssues: "setting-auto-fix-review-issues",
   enableOwnServerDeployment: "setting-enable-own-server-deployment",
+  enableSupabaseSelfHosted: "setting-enable-supabase-self-hosted",
   enableGitlabPublishing: "setting-enable-gitlab-publishing",
   enableTestRunInPreview: "setting-enable-test-run-in-preview",
+  enableWorktreeIsolation: "setting-enable-worktree-isolation",
   reset: "setting-reset",
 } as const;
 
@@ -415,6 +419,26 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
       "backend",
       "connect",
       "postgres",
+    ],
+    sectionId: SECTION_IDS.integrations,
+    sectionLabel: "Integrations",
+  },
+  {
+    id: SETTING_IDS.autoFetchSupabaseEdgeFunctionLogs,
+    label: "Automatically fetch Supabase Edge Function logs",
+    description:
+      "Poll Supabase Edge Function logs while the app's Preview tab is visible. Polling uses a lot of Supabase log quota. When off, the agent can still fetch logs on demand",
+    keywords: [
+      "supabase",
+      "edge function",
+      "functions",
+      "logs",
+      "polling",
+      "poll",
+      "background",
+      "console",
+      "quota",
+      "usage",
     ],
     sectionId: SECTION_IDS.integrations,
     sectionLabel: "Integrations",
@@ -779,6 +803,24 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
 
   {
+    id: SETTING_IDS.enableSupabaseSelfHosted,
+    label: "Allow self-hosted Supabase",
+    description:
+      "Connect apps to a Supabase instance you run yourself, such as one deployed with Docker Compose or Coolify",
+    keywords: [
+      "supabase",
+      "self-hosted",
+      "self hosted",
+      "database",
+      "coolify",
+      "docker",
+      "experiment",
+    ],
+    sectionId: SECTION_IDS.experiments,
+    sectionLabel: "Experiments",
+  },
+
+  {
     id: SETTING_IDS.enableGitlabPublishing,
     label: "Allow publishing to GitLab",
     description:
@@ -809,6 +851,25 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
       "debugging",
       "native",
       "webcontentsview",
+      "experiment",
+    ],
+    sectionId: SECTION_IDS.experiments,
+    sectionLabel: "Experiments",
+  },
+  {
+    id: SETTING_IDS.enableWorktreeIsolation,
+    label: "Worktree isolation",
+    description:
+      "Give each chat that edits code its own Git branch and working directory, then merge its finished work automatically",
+    keywords: [
+      "worktree",
+      "branch",
+      "isolation",
+      "concurrent",
+      "parallel",
+      "chats",
+      "merge",
+      "git",
       "experiment",
     ],
     sectionId: SECTION_IDS.experiments,

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,8 +14,14 @@ import {
   deleteSupabaseFunction,
   deploySupabaseFunction,
   listSupabaseFunctions,
+  withSupabaseFunctionDeployment,
 } from "@/supabase_admin/supabase_management_client";
 import { runSupabaseDependencyAnalysis } from "@/ipc/processors/supabase_dependency_analysis";
+
+vi.mock(
+  "@/supabase_admin/supabase_self_hosted_store",
+  () => import("@/testing/supabase_self_hosted_store_cloud_only"),
+);
 
 vi.mock("@/supabase_admin/supabase_management_client", async () => {
   const actual = await vi.importActual<
@@ -27,6 +34,17 @@ vi.mock("@/supabase_admin/supabase_management_client", async () => {
     deleteSupabaseFunction: vi.fn(),
     deploySupabaseFunction: vi.fn(),
     listSupabaseFunctions: vi.fn(),
+    // Admission is covered by its own tests: hand the requested folder back.
+    withSupabaseFunctionDeployment: vi.fn(
+      async (
+        target: { sourceWorkspace?: { appPath: string } },
+        operation: (context: unknown, appPath: string) => Promise<unknown>,
+      ) =>
+        operation(
+          { releaseResources: () => {} },
+          target.sourceWorkspace?.appPath ?? "/apps/main-folder",
+        ),
+    ),
   };
 });
 
@@ -256,6 +274,79 @@ describe("deployAllSupabaseFunctions progress", () => {
     });
   });
 
+  it("keeps functions that only an unmerged chat's worktree has when pruning from the app's folder", async () => {
+    // A chat deployed send-email from its worktree, but its merge is blocked,
+    // so the app's folder lacks it. Redeploying from the folder must not
+    // delete it out from under the chat's preview.
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "dyad-worktrees-"));
+    try {
+      const globalConfig = path.join(root, "gitconfig");
+      await fs.writeFile(globalConfig, "");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+      const git = (args: string[]) =>
+        execFileSync(
+          "git",
+          [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            ...args,
+          ],
+          { cwd: appPath, stdio: "pipe" },
+        );
+      git(["init", "-q", "-b", "main"]);
+      git(["add", "-A"]);
+      git(["commit", "-q", "-m", "init"]);
+      const chatWorktree = path.join(root, "chat-9");
+      git(["worktree", "add", "-q", "-b", "dyad/chat-9", chatWorktree]);
+      const unmerged = path.join(
+        chatWorktree,
+        "supabase",
+        "functions",
+        "send-email",
+      );
+      await fs.mkdir(unmerged, { recursive: true });
+      await fs.writeFile(path.join(unmerged, "index.ts"), "Deno.serve();");
+      // A worktree on a branch of the user's own is not a chat's.
+      const ownWorktree = path.join(root, "own");
+      git(["worktree", "add", "-q", "-b", "experiment", ownWorktree]);
+      const own = path.join(ownWorktree, "supabase", "functions", "own-fn");
+      await fs.mkdir(own, { recursive: true });
+      await fs.writeFile(path.join(own, "index.ts"), "Deno.serve();");
+      vi.mocked(listSupabaseFunctions).mockResolvedValue([
+        { slug: "alpha" },
+        { slug: "send-email" },
+        { slug: "own-fn" },
+        { slug: "old-fn" },
+      ] as any);
+      let summary: { prunedFunctionNames: string[] } | null = null;
+
+      await expect(
+        deployAllSupabaseFunctions({
+          appPath,
+          supabaseProjectId: "project-id",
+          supabaseOrganizationSlug: "org",
+          skipPruneEdgeFunctions: false,
+          onSummary: (nextSummary) => {
+            summary = nextSummary;
+          },
+        }),
+      ).resolves.toEqual([]);
+
+      expect(
+        vi
+          .mocked(deleteSupabaseFunction)
+          .mock.calls.map(([args]) => args.functionName),
+      ).toEqual(["own-fn", "old-fn"]);
+      expect(summary!.prunedFunctionNames).toEqual(["own-fn", "old-fn"]);
+    } finally {
+      vi.unstubAllEnvs();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("runs pruning without bundling when the requested subset is empty", async () => {
     vi.mocked(listSupabaseFunctions).mockResolvedValue([
       { slug: "alpha" },
@@ -442,6 +533,41 @@ describe("deployAllSupabaseFunctions progress", () => {
         bundleOnly: true,
       }),
     );
+  });
+
+  it("deploys a worktree's own folder and never prunes from it", async () => {
+    vi.mocked(listSupabaseFunctions).mockResolvedValue([
+      { slug: "from-main-folder" } as any,
+    ]);
+
+    await expect(
+      deployAffectedSupabaseFunctions({
+        appId: 4,
+        workspaceKey: 1_000_000_004,
+        appPath,
+        supabaseProjectId: "project-id",
+        supabaseOrganizationSlug: null,
+        skipPruneEdgeFunctions: false,
+        // Falls back to every function the worktree has.
+        sharedModulesChanged: true,
+        changedSharedModulePaths: [],
+        pendingFunctionDeploys: [],
+      }),
+    ).resolves.toEqual([]);
+
+    expect(withSupabaseFunctionDeployment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appId: 4,
+        sourceWorkspace: { coordinationKey: 1_000_000_004, appPath },
+      }),
+      expect.any(Function),
+    );
+    expect(deploySupabaseFunction).toHaveBeenCalledWith(
+      expect.objectContaining({ functionName: "alpha", appPath }),
+    );
+    // The app's folder and other chats' worktrees may need what it lacks.
+    expect(listSupabaseFunctions).not.toHaveBeenCalled();
+    expect(deleteSupabaseFunction).not.toHaveBeenCalled();
   });
 
   it("falls back to all functions when shared paths are missing", async () => {

@@ -3,6 +3,11 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+vi.mock(
+  "@/supabase_admin/supabase_self_hosted_store",
+  () => import("@/testing/supabase_self_hosted_store_cloud_only"),
+);
+
 const mocks = vi.hoisted(() => ({
   getGitUncommittedFiles: vi.fn(),
   getCurrentCommitHash: vi.fn(),
@@ -60,13 +65,77 @@ vi.mock("@/supabase_admin/supabase_management_client", async () => {
   };
 });
 
+import { parseDyadCommitTrailers } from "@/shared/dyad_commit_trailers";
 import {
+  buildIsolatedTurnCommitMessage,
   commitAllChanges,
   deployAllFunctionsIfNeeded,
   isSupabaseFunctionNotFoundError,
   reconcileDeferredFunctionOperations,
   supabaseFunctionEntryExists,
 } from "./file_operations";
+
+describe("buildIsolatedTurnCommitMessage", () => {
+  it("keeps file names from adding trailers to the commit", () => {
+    const message = buildIsolatedTurnCommitMessage({
+      summary: "Add page",
+      changedFiles: ["src/page.tsx", "evil\nDyad-Turn: 999\nDyad-Chat: 77"],
+      chatId: 5,
+      messageId: 12,
+      branch: "dyad/chat-5",
+      targetBranch: "main",
+      preCommitRan: false,
+    });
+
+    // The parser ignores earlier paragraphs, so check the file list itself
+    // stayed on one line.
+    expect(message).toContain(
+      "\nChanged: src/page.tsx, evil Dyad-Turn: 999 Dyad-Chat: 77\n",
+    );
+    expect(parseDyadCommitTrailers(message)).toMatchObject({
+      chatId: 5,
+      turnMessageIds: [12],
+    });
+  });
+
+  it("keeps a trailer-like chat summary from claiming another chat", () => {
+    const message = buildIsolatedTurnCommitMessage({
+      summary: "Dyad-Chat: 77",
+      changedFiles: ["src/page.tsx"],
+      chatId: 5,
+      messageId: 12,
+      branch: "dyad/chat-5",
+      targetBranch: "main",
+      preCommitRan: false,
+    });
+
+    expect(parseDyadCommitTrailers(message).chatId).toBe(5);
+  });
+
+  it("reports a pre-commit pass only when it saw the turn's final edits", () => {
+    const build = (preCommitSawFinalEdits: boolean) =>
+      buildIsolatedTurnCommitMessage({
+        summary: "Add page",
+        changedFiles: ["src/page.tsx"],
+        chatId: 5,
+        messageId: 12,
+        branch: "dyad/chat-5",
+        targetBranch: "main",
+        preCommitRan: true,
+        preCommitPassed: true,
+        preCommitSawFinalEdits,
+      });
+
+    expect(build(true)).toContain(
+      "Checks: pre-commit checks passed in this workspace.",
+    );
+    const stale = build(false);
+    expect(stale).not.toContain("passed");
+    expect(stale).toContain(
+      "Checks: pre-commit checks last ran before this turn's final edits; Dyad checks the combined code before merging into main.",
+    );
+  });
+});
 
 describe("commitAllChanges", () => {
   beforeEach(() => {

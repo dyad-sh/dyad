@@ -53,15 +53,27 @@ export async function getPreciseNeonTimestamp({
 }
 
 /**
- * Stores a Neon database timestamp for the current git commit hash
- * and stores it in the versions table
- * @param appId - The app ID
- * @param neonConnectionUri - The Neon connection URI to get the timestamp from
+ * Takes the Neon database's current timestamp and stores it in the versions
+ * table for a commit: by default the commit checked out in `appPath` (the
+ * app's folder unless given), or `commitHash` when one is passed, such as an
+ * integration squash that is not checked out anywhere yet.
+ * @param appId - The app whose Neon project and branch are read
+ * @param appPath - Folder whose HEAD is used when `commitHash` is omitted
+ * @param commitHash - Commit to store the timestamp for instead of HEAD
  */
 export async function storeDbTimestampAtCurrentVersion({
   appId,
+  appPath: checkoutPath,
+  commitHash,
 }: {
   appId: number;
+  /**
+   * Folder whose HEAD the timestamp belongs to: a chat's worktree during an
+   * isolated turn. Defaults to the app's own folder.
+   */
+  appPath?: string;
+  /** Commit the timestamp belongs to, instead of the folder's HEAD. */
+  commitHash?: string;
 }): Promise<{ timestamp: string }> {
   try {
     logger.info(`Storing DB timestamp for current version - app ${appId}`);
@@ -87,8 +99,9 @@ export async function storeDbTimestampAtCurrentVersion({
     }
 
     // 2. Get the current commit hash
-    const appPath = getDyadAppPath(app.path);
-    const currentCommitHash = await getCurrentCommitHash({ path: appPath });
+    const appPath = checkoutPath ?? getDyadAppPath(app.path);
+    const currentCommitHash =
+      commitHash ?? (await getCurrentCommitHash({ path: appPath }));
 
     logger.info(`Current commit hash: ${currentCommitHash}`);
 

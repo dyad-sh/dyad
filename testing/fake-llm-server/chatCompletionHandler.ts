@@ -74,6 +74,26 @@ function isMergeConflictResolutionPrompt(content: string): boolean {
   );
 }
 
+/**
+ * Dyad resumes a chat with this prompt when combining its isolated workspace
+ * with the target branch hits conflicts (see workspace_repair_prompt.ts).
+ */
+function isWorkspaceIntegrationRepairPrompt(content: string): boolean {
+  return content.startsWith(
+    "[Dyad] Combine this chat's work with the latest changes",
+  );
+}
+
+/** Local-agent fixture that resolves a repair prompt's conflicts, if any. */
+export function workspaceIntegrationRepairFixture(
+  content: string,
+): string | null {
+  if (!isWorkspaceIntegrationRepairPrompt(content)) return null;
+  return content.includes("\n- ../../shared.txt\n")
+    ? "workspace-integration-repair-monorepo"
+    : "workspace-integration-repair";
+}
+
 function hasTool(req: Request, toolName: string): boolean {
   return (
     Array.isArray(req.body.tools) &&
@@ -282,6 +302,22 @@ export const createChatCompletionHandler =
       hasTool(req, "write_file")
     ) {
       localAgentFixture = "merge-conflict";
+    }
+
+    if (
+      !localAgentFixture &&
+      hasTool(req, "write_file") &&
+      (isWorkspaceIntegrationRepairPrompt(userTextContent) ||
+        isToolResultMessage(lastUserMessage))
+    ) {
+      const repairMessage = userMessages.findLast((message: unknown) =>
+        isWorkspaceIntegrationRepairPrompt(getTextContent(message)),
+      );
+      if (repairMessage) {
+        localAgentFixture = workspaceIntegrationRepairFixture(
+          getTextContent(repairMessage),
+        );
+      }
     }
 
     fakeLlmLog(

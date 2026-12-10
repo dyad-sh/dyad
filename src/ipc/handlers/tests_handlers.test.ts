@@ -28,7 +28,12 @@ import {
   supabaseTestUserStepError,
 } from "../utils/supabase_test_user_errors";
 import { withAppTestRun } from "../services/test_run_queue_service";
+import {
+  E2E_TEST_CLEANUP_CONCURRENCY,
+  scheduleE2eTestCleanup,
+} from "../services/e2e_test_cleanup_queue";
 import type { RunAppTestsResult } from "../types/tests";
+import { workspaceRuntimeId } from "../../../shared/workspace_runtime_id";
 
 // Every app folder lives under one throwaway base so the delete handler runs
 // against real directories (its path guards resolve symlinks on disk).
@@ -372,6 +377,230 @@ describe("tests handlers", () => {
   }
 
   describe("tests:run", () => {
+    it("bootstraps and snapshots the chat worktree, then runs its specs in the sandbox", async () => {
+      const appId = seedApp("app");
+      harness.db
+        .update(apps)
+        .set({ testingEnabled: true })
+        .where(eq(apps.id, appId))
+        .run();
+      const root = await fs.promises.realpath(TEMP_BASE);
+      const mainPath = path.join(root, "app");
+      const worktreePath = path.join(root, "chat-worktree");
+      const sandboxPath = path.join(root, "sandbox");
+      fs.cpSync(mainPath, worktreePath, { recursive: true });
+      const spec = "e2e-tests/worktree-only.spec.ts";
+      writeSpec("chat-worktree", spec);
+      fs.writeFileSync(path.join(mainPath, "app.txt"), "main app");
+      fs.writeFileSync(path.join(worktreePath, "app.txt"), "unmerged edits");
+      const sourceWorkspace = { appPath: worktreePath, workspaceId: 7 };
+      const workspaceKey = workspaceRuntimeId(7);
+      const dispose = vi.fn();
+      ensurePlaywrightBootstrapMock.mockImplementation(async ({ appPath }) => {
+        expect(appPath).toBe(worktreePath);
+        expect(
+          appOperationCoordinator.isBusy(workspaceKey, ["repository-worktree"]),
+        ).toBe(true);
+        expect(
+          appOperationCoordinator.isBusy(appId, ["repository-worktree"]),
+        ).toBe(false);
+        fs.writeFileSync(
+          path.join(appPath, "playwright.config.ts"),
+          "// bootstrapped",
+        );
+        return { installed: false };
+      });
+      createE2eTestWorkspaceMock.mockImplementation(async ({ appPath }) => {
+        fs.cpSync(appPath, sandboxPath, { recursive: true });
+        return {
+          workspacePath: sandboxPath,
+          artifactPath: path.join(TEMP_BASE, "artifacts"),
+          dispose,
+        };
+      });
+      prepareIsolatedTestDatabaseMock.mockResolvedValue({
+        isolation: { mode: "none" },
+        teardown: vi.fn().mockResolvedValue({
+          envRestored: true,
+          remoteCleanupCompleted: true,
+        }),
+      });
+      spawnStreamingMock.mockImplementation(async ({ cwd, env }) => {
+        expect(cwd).toBe(sandboxPath);
+        expect(fs.readFileSync(path.join(cwd, "app.txt"), "utf8")).toBe(
+          "unmerged edits",
+        );
+        expect(fs.existsSync(path.join(cwd, spec))).toBe(true);
+        expect(env[TEST_BASE_URL_ENV]).toBe("http://127.0.0.1:49999");
+        expect(
+          appOperationCoordinator.isBusy(workspaceKey, ["test-files"]),
+        ).toBe(true);
+        expect(appOperationCoordinator.isBusy(appId, ["test-files"])).toBe(
+          false,
+        );
+        const reportPath = env.PLAYWRIGHT_JSON_OUTPUT_NAME;
+        fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+        fs.writeFileSync(
+          reportPath,
+          JSON.stringify({
+            suites: [
+              {
+                file: spec,
+                specs: [
+                  {
+                    title: "worktree works",
+                    ok: true,
+                    tests: [{ results: [{ status: "passed" }] }],
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+        return {
+          code: 0,
+          stdout: "",
+          stderr: "",
+          aborted: false,
+          timedOut: false,
+        };
+      });
+
+      const result = await runAppTestsWithIsolation({
+        event: { sender: {} } as any,
+        appId,
+        chatId: 7,
+        source: "agent",
+        sourceWorkspace,
+        testFiles: [spec],
+      });
+
+      expect(result.infraError).toBeUndefined();
+      expect(result.results).toEqual([
+        expect.objectContaining({ file: spec, status: "passed" }),
+      ]);
+      expect(createE2eTestWorkspaceMock).toHaveBeenCalledWith(
+        expect.objectContaining({ appPath: worktreePath }),
+      );
+      expect(startE2eTestRuntimeMock).toHaveBeenCalledWith(
+        expect.objectContaining({ workspacePath: sandboxPath }),
+      );
+      expect(prepareIsolatedTestDatabaseMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          appPathOverride: sandboxPath,
+          restartApp: false,
+        }),
+      );
+      expect(fs.readFileSync(path.join(mainPath, "app.txt"), "utf8")).toBe(
+        "main app",
+      );
+      expect(fs.existsSync(path.join(mainPath, "playwright.config.ts"))).toBe(
+        false,
+      );
+      expect(fs.existsSync(path.join(mainPath, spec))).toBe(false);
+      expect(dispose).toHaveBeenCalledOnce();
+    });
+
+    it("refuses a missing source worktree before bootstrap can recreate it", async () => {
+      const appId = seedApp("app");
+      harness.db
+        .update(apps)
+        .set({ testingEnabled: true })
+        .where(eq(apps.id, appId))
+        .run();
+      const appPath = path.join(TEMP_BASE, "missing-worktree");
+      const result = await runAppTestsWithIsolation({
+        event: { sender: {} } as any,
+        appId,
+        source: "agent",
+        sourceWorkspace: { appPath, workspaceId: 7 },
+      });
+      expect(result.infraError?.message).toContain(
+        "worktree folder no longer exists",
+      );
+      expect(ensurePlaywrightBootstrapMock).not.toHaveBeenCalled();
+      expect(createE2eTestWorkspaceMock).not.toHaveBeenCalled();
+      expect(fs.existsSync(appPath)).toBe(false);
+    });
+
+    it("fences the source worktree when a failed bootstrap leaves processes running", async () => {
+      const appId = seedApp("app");
+      harness.db
+        .update(apps)
+        .set({ testingEnabled: true })
+        .where(eq(apps.id, appId))
+        .run();
+      const appPath = path.join(TEMP_BASE, "chat-worktree");
+      fs.mkdirSync(appPath);
+      ensurePlaywrightBootstrapMock.mockRejectedValue(
+        new Error("bootstrap failed"),
+      );
+      settleE2eTestProcessesMock.mockResolvedValue(false);
+
+      await runAppTestsWithIsolation({
+        event: { sender: {} } as any,
+        appId,
+        source: "agent",
+        sourceWorkspace: { appPath, workspaceId: 7 },
+      });
+
+      await expect(
+        appOperationCoordinator.run(
+          {
+            appId: workspaceRuntimeId(7),
+            operation: "edit worktree",
+            resources: ["repository-worktree"],
+          },
+          async () => undefined,
+        ),
+      ).rejects.toMatchObject({ kind: DyadErrorKind.Precondition });
+      await expect(
+        appOperationCoordinator.run(
+          {
+            appId,
+            operation: "edit original folder",
+            resources: ["repository-worktree"],
+          },
+          async () => "edited",
+        ),
+      ).resolves.toBe("edited");
+      expect(retainUnsettledE2eTestOwnerMock).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      { disableSandboxedE2eTests: true },
+      { runtimeMode2: "docker" as const },
+      { runtimeMode2: "cloud" as const },
+    ])(
+      "never falls back to the main preview for a worktree (%j)",
+      async (settings) => {
+        const appId = seedApp("app");
+        harness.db
+          .update(apps)
+          .set({ testingEnabled: true })
+          .where(eq(apps.id, appId))
+          .run();
+        readSettingsMock.mockReturnValue({ ...DEFAULT_SETTINGS, ...settings });
+        const result = await runAppTestsWithIsolation({
+          event: { sender: {} } as any,
+          appId,
+          source: "agent",
+          sourceWorkspace: {
+            appPath: path.join(TEMP_BASE, "chat-worktree"),
+            workspaceId: 7,
+          },
+        });
+        expect(result.preflightRefused).toBe(true);
+        expect(result.infraError?.message).toContain(
+          "requires host runtime with isolated test servers",
+        );
+        expect(ensurePlaywrightBootstrapMock).not.toHaveBeenCalled();
+        expect(createE2eTestWorkspaceMock).not.toHaveBeenCalled();
+        expect(prepareIsolatedTestDatabaseMock).not.toHaveBeenCalled();
+        expect(spawnStreamingMock).not.toHaveBeenCalled();
+      },
+    );
+
     it.each([false, true])(
       "injects Supabase fixture credentials only into the runner (normal preview: %s)",
       async (disableSandboxedE2eTests) => {
@@ -2815,10 +3044,10 @@ describe("tests handlers", () => {
       ).toBeNull();
     });
 
-    it("announces the sandbox deletion even with no isolation to tear down", async () => {
-      // `NOOP_TEARDOWN` returns immediately, but removing the cloned
-      // node_modules tree does not, and the panel keeps Run/Record/Delete
-      // disabled for all of it. An unlabelled wait reads as a hang.
+    it("publishes the finished result before queueing the sandbox deletion", async () => {
+      // Removing the cloned node_modules tree is tens of thousands of unlinks.
+      // The result is final once processes, artifacts and isolation are done,
+      // so neither the panel nor the run's caller may wait on that deletion.
       const appId = seedTestableApp("app");
       prepareIsolatedTestDatabaseMock.mockResolvedValue({
         isolation: { mode: "none" },
@@ -2827,6 +3056,15 @@ describe("tests handlers", () => {
           remoteCleanupCompleted: true,
         }),
       });
+      // A deletion that never finishes must not hold the run open.
+      const dispose = vi.fn(() => new Promise<void>(() => {}));
+      createE2eTestWorkspaceMock.mockImplementationOnce(
+        async ({ appPath }: { appPath: string }) => ({
+          workspacePath: appPath,
+          artifactPath: path.join(TEMP_BASE, "artifacts"),
+          dispose,
+        }),
+      );
 
       await runAppTestsWithIsolation({
         event: { sender: {} } as any,
@@ -2834,7 +3072,20 @@ describe("tests handlers", () => {
         source: "panel",
       });
 
-      expect(runStates()).toContain("cleaning-up");
+      expect(runStates()).not.toContain("cleaning-up");
+      expect(runStates().at(-1)).toBe("finished");
+      expect(dispose).toHaveBeenCalledOnce();
+      const finishedCall =
+        broadcastToRegisteredWindowsMock.mock.calls.findIndex(
+          ([, channel, payload]) =>
+            channel === "tests:run-state" && payload.state === "finished",
+        );
+      expect(
+        broadcastToRegisteredWindowsMock.mock.invocationCallOrder[finishedCall],
+      ).toBeLessThan(dispose.mock.invocationCallOrder[0]);
+      expect(
+        retainE2eTestArtifactsMock.mock.invocationCallOrder[0],
+      ).toBeLessThan(dispose.mock.invocationCallOrder[0]);
     });
 
     it("stays quiet when no sandbox was taken and there is nothing to tear down", async () => {
@@ -2934,6 +3185,51 @@ describe("tests handlers", () => {
         await Promise.all([firstRun, secondRun]);
       }
       await expect(endTestsForApp(appId)).resolves.toBeUndefined();
+    });
+
+    it("holds app deletion until the app's queued directory deletions finish", async () => {
+      // Results are published before the sandbox is deleted, but removing it
+      // runs Git inside the app's repository, so the app directory must outlive
+      // it exactly as when deletion was part of the run.
+      const appId = seedTestableApp("app");
+      // Another app's slow deletions hold every slot. Deleting this app must
+      // start its own removal anyway, not wait them out (and time out).
+      const releaseOthers: (() => void)[] = [];
+      const others = Array.from({ length: E2E_TEST_CLEANUP_CONCURRENCY }, () =>
+        scheduleE2eTestCleanup({
+          appId: appId + 1,
+          label: "test workspace",
+          run: () =>
+            new Promise<void>((resolve) => {
+              releaseOthers.push(resolve);
+            }),
+        }),
+      );
+      let finishRemoval!: () => void;
+      const removal = scheduleE2eTestCleanup({
+        appId,
+        label: "test workspace",
+        run: () =>
+          new Promise<void>((resolve) => {
+            finishRemoval = resolve;
+          }),
+      });
+      let ended = false;
+      const ending = endTestsForApp(appId).then(() => {
+        ended = true;
+      });
+      try {
+        await vi.waitFor(() => expect(finishRemoval).toBeTypeOf("function"));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(ended).toBe(false);
+        finishRemoval();
+        await ending;
+        expect(await removal).toBe("completed");
+      } finally {
+        finishRemoval?.();
+        releaseOthers.splice(0).forEach((release) => release());
+        await Promise.all(others);
+      }
     });
 
     it("queues three runs in FIFO order and waits for the first cleanup", async () => {
@@ -3129,8 +3425,7 @@ describe("tests handlers", () => {
       expect(runStates()).toEqual([
         "started",
         "stopping",
-        "cleaning-up", // Provider cleanup.
-        "cleaning-up", // Workspace cleanup.
+        "cleaning-up", // Provider cleanup; the sandbox is deleted afterward.
         "finished",
       ]);
       expect(prepareIsolatedTestDatabaseMock).toHaveBeenCalledOnce();

@@ -5,6 +5,10 @@ import { createTestOnlyLoggedHandler } from "./safe_handle";
 import { createTypedHandler } from "./base";
 import type { IpcContract } from "../contracts/core";
 import { handleNeonOAuthReturn } from "../../neon_admin/neon_return_handler";
+import {
+  NEON_PROJECT_ACCESS_DENIED_MESSAGE,
+  NEON_PROJECT_NOT_FOUND_MESSAGE,
+} from "@/shared/neon_auth";
 import { runOAuthReturnExchange } from "./connection_flow_handlers";
 import {
   getCachedEmailPasswordConfig,
@@ -61,8 +65,14 @@ import {
 } from "../utils/neon_utils";
 import {
   ensureNitroIfVite,
+  NITRO_SETUP_FILES,
   type EnsureNitroResult,
 } from "../utils/nitro_setup";
+import {
+  commitDyadSetupWhenFree,
+  readDyadSetupBaseline,
+  type DyadSetupBaseline,
+} from "../services/app_folder_setup_commit";
 import { getDyadAppPath, getUserDataPath } from "@/paths/paths";
 import path from "node:path";
 import { gitCurrentBranch } from "../utils/git_utils";
@@ -181,6 +191,38 @@ function withAppsLocked<T>(appIds: number[], fn: () => Promise<T>): Promise<T> {
   );
 }
 
+/**
+ * The Nitro server layer is written into the app's folder. When chats work in
+ * worktrees nothing commits it there, so they would never get it (their
+ * agent is still told the app has one) and every merge touching
+ * package.json or the Vite config would wait on it: commit it once this
+ * handler's claims are released. Not on failure: the setup was rolled back.
+ */
+function commitNitroSetupForChats(
+  appId: number,
+  nitroSetup: EnsureNitroResult | null,
+  baseline: DyadSetupBaseline | null,
+): void {
+  if (!nitroSetup?.files.length) return;
+  void commitDyadSetupWhenFree({
+    appId,
+    paths: nitroSetup.files,
+    message: "Set up the Nitro server layer for Neon",
+    baseline,
+  });
+}
+
+/**
+ * Read before the Nitro setup writes, so its commit leaves out files that
+ * already held the user's own edits.
+ */
+function readNitroSetupBaseline(
+  appId: number,
+  appPath: string,
+): Promise<DyadSetupBaseline | null> {
+  return readDyadSetupBaseline({ appId, appPath, paths: NITRO_SETUP_FILES });
+}
+
 async function restoreEnvFileSnapshot({
   appPath,
   snapshot,
@@ -230,6 +272,7 @@ export function registerNeonHandlers() {
     // Vite apps need a Nitro server layer to safely host server-only Neon code
     // (DATABASE_URL, neon client, auth secrets). Add it before any Neon API
     // calls so a Nitro failure won't orphan a Neon project.
+    const nitroBaseline = await readNitroSetupBaseline(appId, resolvedAppPath);
     const nitroSetup = await ensureNitroIfVite(resolvedAppPath);
     const nitroWarnings = nitroSetup.warningMessages;
     let nitroRolledBack = false;
@@ -412,6 +455,7 @@ export function registerNeonHandlers() {
         logger.info(
           `Successfully created Neon project: ${project.id} with main branch: ${mainBranch.id} and development branch: ${developmentBranch.id} for app ${appId}`,
         );
+        commitNitroSetupForChats(appId, nitroSetup, nitroBaseline);
         return {
           id: project.id,
           name: project.name,
@@ -598,7 +642,23 @@ export function registerNeonHandlers() {
       logger.error(
         `Failed to get Neon project info for app ${appId}: ${errorMessage}`,
       );
+      // Includes the reconnect error the Neon client raises for a 401.
       if (isDyadError(error)) throw error;
+      const status = (error as { response?: { status?: number } })?.response
+        ?.status;
+      if (status === 403) {
+        throw new DyadError(
+          NEON_PROJECT_ACCESS_DENIED_MESSAGE,
+          DyadErrorKind.Auth,
+        );
+      }
+      if (status === 404) {
+        // Deleted projects and projects hidden from this account look alike.
+        throw new DyadError(
+          NEON_PROJECT_NOT_FOUND_MESSAGE,
+          DyadErrorKind.NotFound,
+        );
+      }
       throw new DyadError(
         `Failed to get Neon project info: ${errorMessage}`,
         isNeonAuthError(error) ? DyadErrorKind.Auth : DyadErrorKind.External,
@@ -638,6 +698,7 @@ export function registerNeonHandlers() {
         })),
       };
     } catch (error: any) {
+      if (error instanceof DyadError) throw error;
       const errorMessage = getNeonErrorMessage(error);
       logger.error(`Failed to list Neon projects: ${errorMessage}`);
       throw new DyadError(
@@ -672,6 +733,7 @@ export function registerNeonHandlers() {
 
     const envFileSnapshot = await readEnvFileIfExists({ appPath });
     let nitroSetup: EnsureNitroResult | null = null;
+    let nitroBaseline: DyadSetupBaseline | null = null;
 
     try {
       // Validate the Neon project exists and is accessible BEFORE installing
@@ -722,6 +784,7 @@ export function registerNeonHandlers() {
       }
 
       // Validate the branch choice before changing the app's files.
+      nitroBaseline = await readNitroSetupBaseline(appId, resolvedAppPath);
       nitroSetup = await ensureNitroIfVite(resolvedAppPath);
 
       await db
@@ -787,6 +850,7 @@ export function registerNeonHandlers() {
       logger.info(
         `Successfully linked Neon project ${projectId} to app ${appId}`,
       );
+      commitNitroSetupForChats(appId, nitroSetup, nitroBaseline);
       return {
         success: true,
         warning: combineWarnings(...nitroSetup.warningMessages, warning),
@@ -1307,10 +1371,12 @@ export function registerNeonHandlers() {
         success: true,
         // An interrupted attempt may be finished without a new backup.
         backupPath: result.backupSaved ? backupFilePath : undefined,
-        warning:
+        warning: combineWarnings(
           result.notCopied.length > 0
             ? `Migrated the development database, but these Neon Auth settings could not be copied to the new branch: ${result.notCopied.join(", ")}. Set them up again in the Neon console.`
             : undefined,
+          ...result.warnings,
+        ),
       };
     },
   );

@@ -12,6 +12,7 @@ import {
 import { resolveSelfAlias } from "@/ipc/utils/path_test_utils";
 import { getFileWriteKey, withLock } from "@/ipc/utils/lock_utils";
 import { SupabaseFunctionSyncDeferredError } from "@/supabase_admin/supabase_recording_deferred_sync";
+import { SupabaseFunctionsUnsupportedError } from "@/supabase_admin/supabase_function_sync_skip";
 
 vi.mock("node:fs", async () => {
   const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
@@ -262,8 +263,34 @@ describe("deleteFileTool", () => {
         appId: 1,
         supabaseProjectId: "project-id",
         functionName: "hello-world",
+        appPath: "/test/app",
         organizationSlug: null,
       });
+    });
+
+    it("deletes an isolated worktree's function under the worktree's key", async () => {
+      vi.mocked(fs.lstatSync).mockReturnValue({
+        isDirectory: () => false,
+        isSymbolicLink: () => false,
+      } as any);
+
+      await deleteFileTool.execute(
+        { path: "supabase/functions/hello-world/index.ts" },
+        {
+          ...mockContext,
+          supabaseProjectId: "project-id",
+          workspaceCoordinationKey: 1_000_000_007,
+        },
+      );
+
+      // The key makes a recording refuse the deletion instead of deferring
+      // it to a sync that would redeploy the app folder's copy.
+      expect(deleteSupabaseFunction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          appPath: "/test/app",
+          workspaceKey: 1_000_000_007,
+        }),
+      );
     });
 
     it("defers an Implementer's remote function deletion to the root", async () => {
@@ -381,6 +408,25 @@ describe("deleteFileTool", () => {
 
       expect(result).toMatch(
         /^Successfully deleted .*after the recording ends/,
+      );
+    });
+
+    it("reports a function on a self-hosted instance without SSH as saved but not deployed", async () => {
+      vi.mocked(fs.lstatSync).mockReturnValue({
+        isDirectory: () => false,
+        isSymbolicLink: () => false,
+      } as any);
+      vi.mocked(deleteSupabaseFunction).mockRejectedValueOnce(
+        new SupabaseFunctionsUnsupportedError(),
+      );
+
+      const result = await deleteFileTool.execute(
+        { path: "supabase/functions/hello-world/index.ts" },
+        { ...mockContext, supabaseProjectId: "instance-id" },
+      );
+
+      expect(result).toMatch(
+        /^Successfully deleted .*added without SSH access/,
       );
     });
 

@@ -17,6 +17,8 @@ import { GitLabPublishingExperimentSwitch } from "@/components/GitLabPublishingE
 import { VercelIntegration } from "@/components/VercelIntegration";
 import { CloudflareIntegration } from "@/components/CloudflareIntegration";
 import { SupabaseIntegration } from "@/components/SupabaseIntegration";
+import { SupabaseSelfHostedInstancesSettings } from "@/components/SupabaseSelfHosted";
+import { SupabaseEdgeLogPollingSwitch } from "@/components/SupabaseEdgeLogPollingSwitch";
 import { CustomAppsFolderSelector } from "@/components/CustomAppsFolderSelector";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -43,11 +45,13 @@ import { ContextCompactionSwitch } from "@/components/ContextCompactionSwitch";
 import { BlockUnsafeNpmPackagesSwitch } from "@/components/BlockUnsafeNpmPackagesSwitch";
 import { CloudSandboxExperimentSwitch } from "@/components/CloudSandboxExperimentSwitch";
 import { MultiWindowExperimentSwitch } from "@/components/MultiWindowExperimentSwitch";
+import { SupabaseSelfHostedExperimentSwitch } from "@/components/SupabaseSelfHostedExperimentSwitch";
 import { NeonBranchProtectionSwitch } from "@/components/NeonBranchProtectionSwitch";
 import { ClaudeCodeSubscriptionExperimentSwitch } from "@/components/ClaudeCodeSubscriptionExperimentSwitch";
 import { AppPreviewDomainsSwitch } from "@/components/AppPreviewDomainsSwitch";
 import { PreviewCookieIsolationSwitch } from "@/components/PreviewCookieIsolationSwitch";
 import { TestRunInPreviewSwitch } from "@/components/TestRunInPreviewSwitch";
+import { WorktreeIsolationSettings } from "@/components/WorktreeIsolationSettings";
 import { AutoApproveSqlSwitch } from "@/components/AutoApproveSqlSwitch";
 import { AutoApproveMcpSwitch } from "@/components/AutoApproveMcpSwitch";
 import { useSetAtom } from "jotai";
@@ -192,8 +196,13 @@ export default function SettingsPage() {
             <div id={SETTING_IDS.cloudflare}>
               <CloudflareIntegration />
             </div>
-            <div id={SETTING_IDS.supabase}>
+            <div id={SETTING_IDS.supabase} className="space-y-4">
               <SupabaseIntegration />
+              <div id={SETTING_IDS.autoFetchSupabaseEdgeFunctionLogs}>
+                <SupabaseEdgeLogPollingSwitch />
+              </div>
+              {/* Shown even with the experiment off, so saved keys can still be removed. */}
+              <SupabaseSelfHostedInstancesSettings />
             </div>
             <div id={SETTING_IDS.neon}>
               <NeonIntegration />
@@ -281,6 +290,10 @@ export default function SettingsPage() {
               <TestRunInPreviewSwitch />
             </div>
 
+            <div id={SETTING_IDS.enableWorktreeIsolation}>
+              <WorktreeIsolationSettings />
+            </div>
+
             <div id={SETTING_IDS.autoApproveSafeMcpTools}>
               <AutoApproveMcpSwitch />
             </div>
@@ -307,6 +320,10 @@ export default function SettingsPage() {
                 run yourself. This is in early development: it is undocumented,
                 unstable, and may change or break without notice.
               </p>
+            </div>
+
+            <div id={SETTING_IDS.enableSupabaseSelfHosted}>
+              <SupabaseSelfHostedExperimentSwitch />
             </div>
 
             <div id={SETTING_IDS.enableGitlabPublishing}>

@@ -12,9 +12,14 @@ import {
 } from "./supabase_management_client";
 import { hasSupabaseCredentialsForOrganization } from "../lib/schemas";
 import { DyadError, DyadErrorKind, isDyadError } from "@/errors/dyad_error";
-import { readSettings } from "@/main/settings";
+import { readSettings, writeSettings } from "@/main/settings";
 import { SUPABASE_PROJECT_CREATED_BUT_UNLINKED } from "@/ipc/types/supabase";
 import { SupabaseTokenRefreshError } from "./supabase_errors";
+
+vi.mock(
+  "@/supabase_admin/supabase_self_hosted_store",
+  () => import("@/testing/supabase_self_hosted_store_cloud_only"),
+);
 
 vi.mock("@/main/settings", () => ({
   readSettings: vi.fn(() => ({})),
@@ -160,6 +165,32 @@ describe("hasSupabaseCredentialsForOrganization", () => {
   it("uses legacy credentials only for an unscoped app", () => {
     expect(hasSupabaseCredentialsForOrganization(settings, null)).toBe(true);
   });
+
+  it("treats credentials that require reconnection as unavailable", () => {
+    expect(
+      hasSupabaseCredentialsForOrganization(
+        {
+          supabase: {
+            ...settings.supabase,
+            reconnectRequired: true,
+            organizations: {
+              connected: {
+                ...settings.supabase.organizations.connected,
+                reconnectRequired: true,
+              },
+            },
+          },
+        },
+        "connected",
+      ),
+    ).toBe(false);
+    expect(
+      hasSupabaseCredentialsForOrganization(
+        { supabase: { ...settings.supabase, reconnectRequired: true } },
+        null,
+      ),
+    ).toBe(false);
+  });
 });
 
 describe("listSupabaseOrganizations", () => {
@@ -212,6 +243,7 @@ describe("listSupabaseOrganizations", () => {
 });
 
 describe("refreshSupabaseToken", () => {
+  beforeEach(() => vi.mocked(writeSettings).mockClear());
   afterEach(() => vi.unstubAllGlobals());
 
   it.each(
@@ -250,10 +282,26 @@ describe("refreshSupabaseToken", () => {
       );
       expect(error).toBeInstanceOf(SupabaseTokenRefreshError);
       expect(error.message).toContain(`HTTP ${status}`);
-      if ([400, 401, 403].includes(status)) {
+      if ([400, 401, 403, 404].includes(status)) {
         expect(error.kind).toBe(DyadErrorKind.Auth);
         expect(error.userMessage).toContain(
           "Go to Settings to disconnect Supabase and then reconnect",
+        );
+        expect(writeSettings).toHaveBeenCalledWith(
+          organizationSlug
+            ? {
+                supabase: {
+                  organizations: {
+                    [organizationSlug]: {
+                      ...credentials,
+                      reconnectRequired: true,
+                    },
+                  },
+                },
+              }
+            : {
+                supabase: { ...credentials, reconnectRequired: true },
+              },
         );
       } else {
         expect(error.kind).toBe(
@@ -261,6 +309,7 @@ describe("refreshSupabaseToken", () => {
         );
         expect(error.userMessage).toMatch(/try again/i);
         expect(error.userMessage).not.toMatch(/disconnect|reconnect/);
+        expect(writeSettings).not.toHaveBeenCalled();
       }
       expect(JSON.stringify(error)).not.toMatch(/private|expired-access-token/);
       expect(error.message).not.toContain("private");
@@ -308,6 +357,68 @@ describe("refreshSupabaseToken", () => {
       undefined,
     ]);
   });
+
+  // OAuth sign-in can save new credentials while a refresh of the old ones is
+  // in flight. The old request's result must not touch the new credentials.
+  it.each(
+    [null, "org-1"].flatMap((organizationSlug) =>
+      [
+        { status: 404, outcome: "rejected" },
+        { status: 200, outcome: "succeeded" },
+      ].map((response) => ({ organizationSlug, ...response })),
+    ),
+  )(
+    "leaves credentials saved mid-refresh alone when the refresh for $organizationSlug $outcome",
+    async ({ organizationSlug, status }) => {
+      const stale = {
+        accessToken: { value: "stale-access-token" },
+        refreshToken: { value: "stale-refresh-token" },
+        expiresIn: 1,
+        tokenTimestamp: 0,
+      };
+      const signedIn = {
+        accessToken: { value: "new-access-token" },
+        refreshToken: { value: "new-refresh-token" },
+        expiresIn: 3600,
+        tokenTimestamp: Math.floor(Date.now() / 1000),
+      };
+      const settingsWith = (credentials: typeof stale) =>
+        ({
+          supabase: organizationSlug
+            ? { organizations: { [organizationSlug]: credentials } }
+            : credentials,
+        }) as ReturnType<typeof readSettings>;
+      let current = settingsWith(stale);
+      vi.mocked(readSettings).mockImplementation(() => current);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          current = settingsWith(signedIn);
+          return new Response(
+            JSON.stringify({
+              accessToken: "refreshed-access-token",
+              refreshToken: "refreshed-refresh-token",
+              expiresIn: 3600,
+            }),
+            { status },
+          );
+        }),
+      );
+
+      const result = await getSupabaseClient({ organizationSlug }).then(
+        () => "resolved",
+        (error) => error,
+      );
+
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(writeSettings).not.toHaveBeenCalled();
+      if (status === 200) {
+        expect(result).toBe("resolved");
+      } else {
+        expect(result).toBeInstanceOf(SupabaseTokenRefreshError);
+      }
+    },
+  );
 });
 
 describe("getProjectApiKeys", () => {
@@ -469,6 +580,7 @@ describe("getSupabaseProjectLogs", () => {
             JSON.stringify({
               result: [
                 {
+                  id: "log-1",
                   timestamp: "2026-08-22T00:01:02.345000",
                   event_message: "warning from function",
                   severity_text: "warning",
@@ -480,12 +592,14 @@ describe("getSupabaseProjectLogs", () => {
       ),
     );
 
-    const timestampStart = Date.UTC(2026, 7, 22, 0, 0, 0);
-    const response = await getSupabaseProjectLogs(
-      "proj-1",
+    const timestampStart = Date.UTC(2026, 7, 22, 0, 1, 2, 345);
+    const timestampEnd = timestampStart + 1;
+    const response = await getSupabaseProjectLogs("proj-1", {
       timestampStart,
-      "org-1",
-    );
+      timestampEnd,
+      organizationSlug: "org-1",
+      limit: 250,
+    });
 
     const requestUrl = new URL(String(vi.mocked(fetch).mock.calls[0][0]));
     expect(requestUrl.pathname).toBe(
@@ -494,16 +608,30 @@ describe("getSupabaseProjectLogs", () => {
     const sql = requestUrl.searchParams.get("sql");
     expect(sql).toContain("FROM logs");
     expect(sql).toContain("WHERE source = 'function_logs'");
+    expect(sql).toContain(
+      `timestamp >= fromUnixTimestamp64Milli(${timestampStart})`,
+    );
+    expect(sql).toContain(
+      `timestamp < fromUnixTimestamp64Milli(${timestampEnd})`,
+    );
+    // The provider's log id is selected so callers can deduplicate.
+    expect(sql).toMatch(/SELECT\s+id,/);
+    // Newest first, so a capped page keeps the most recent rows.
+    expect(sql).toContain("ORDER BY timestamp DESC");
+    expect(sql).toContain("LIMIT 250");
     expect(sql).not.toContain("FROM function_logs");
     expect(sql).not.toContain("metadata");
     expect(sql).not.toContain("TIMESTAMP_MICROS");
     expect(requestUrl.searchParams.get("iso_timestamp_start")).toBe(
-      "2026-08-22T00:00:00.000Z",
+      "2026-08-22T00:01:00.000Z",
     );
-    expect(requestUrl.searchParams.has("iso_timestamp_end")).toBe(true);
+    expect(requestUrl.searchParams.get("iso_timestamp_end")).toBe(
+      "2026-08-22T00:02:00.000Z",
+    );
     expect(response).toEqual({
       result: [
         {
+          id: "log-1",
           timestamp: Date.UTC(2026, 7, 22, 0, 1, 2, 345),
           event_message: "warning from function",
           level: "warn",
@@ -511,6 +639,85 @@ describe("getSupabaseProjectLogs", () => {
       ],
       error: undefined,
     });
+  });
+
+  it("rejects windows the provider would refuse", async () => {
+    const start = Date.UTC(2026, 7, 22, 0, 0, 0);
+    await expect(
+      getSupabaseProjectLogs("proj-1", {
+        timestampStart: start,
+        timestampEnd: start + 24 * 60 * 60 * 1000 + 60_000,
+      }),
+    ).rejects.toMatchObject({ kind: DyadErrorKind.Validation });
+    // Exactly 24 hours of SQL time can exceed the API limit after rounding.
+    await expect(
+      getSupabaseProjectLogs("proj-1", {
+        timestampStart: start + 1,
+        timestampEnd: start + 1 + 24 * 60 * 60 * 1000,
+      }),
+    ).rejects.toMatchObject({ kind: DyadErrorKind.Validation });
+    await expect(
+      getSupabaseProjectLogs("proj-1", {
+        timestampStart: start,
+        timestampEnd: start,
+      }),
+    ).rejects.toMatchObject({ kind: DyadErrorKind.Validation });
+  });
+
+  it("rejects rows without a provider log id", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              result: [{ timestamp: 1, event_message: "no id" }],
+            }),
+            { status: 200 },
+          ),
+      ),
+    );
+    await expect(
+      getSupabaseProjectLogs("proj-1", {
+        timestampStart: 0,
+        timestampEnd: 60_000,
+        organizationSlug: "org-1",
+      }),
+    ).rejects.toMatchObject({ kind: DyadErrorKind.External });
+  });
+
+  it("classifies an unauthorized logs request as an auth error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("denied", { status: 403 })),
+    );
+    await expect(
+      getSupabaseProjectLogs("proj-1", {
+        timestampStart: 0,
+        timestampEnd: 60_000,
+        organizationSlug: "org-1",
+      }),
+    ).rejects.toMatchObject({ kind: DyadErrorKind.Auth });
+  });
+
+  it("passes the caller's signal to the request", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ result: [] }), { status: 200 }),
+      ),
+    );
+    const controller = new AbortController();
+    await getSupabaseProjectLogs("proj-1", {
+      timestampStart: 0,
+      timestampEnd: 60_000,
+      organizationSlug: "org-1",
+      signal: controller.signal,
+    });
+    const init = vi.mocked(fetch).mock.calls[0][1] as RequestInit;
+    controller.abort();
+    expect(init.signal?.aborted).toBe(true);
   });
 });
 

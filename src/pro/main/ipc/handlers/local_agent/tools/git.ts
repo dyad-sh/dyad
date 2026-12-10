@@ -16,7 +16,7 @@ import {
 } from "@/ipc/utils/git_utils";
 import { assertMutationPathAllowed, safeJoin } from "@/ipc/utils/path_utils";
 import { getFileWriteKey, withLock } from "@/ipc/utils/lock_utils";
-import { isSupabaseFunctionSyncDeferred } from "@/supabase_admin/supabase_recording_deferred_sync";
+import { isSupabaseFunctionSyncSkipped } from "@/supabase_admin/supabase_function_sync_skip";
 import {
   AgentContext,
   escapeXmlAttr,
@@ -486,7 +486,8 @@ export const gitRestoreFileTool: ToolDefinition<
       ctx.onSharedServerModuleChange?.(operationPath);
     }
     queueCloudSandboxSnapshotSync({
-      appId: ctx.appId,
+      // Isolated workspace edits reach the app's sandbox once merged.
+      appId: ctx.runtimeAppId ?? ctx.appId,
       changedPaths: [operationPath],
     });
 
@@ -508,11 +509,12 @@ export const gitRestoreFileTool: ToolDefinition<
             supabaseProjectId: ctx.supabaseProjectId,
             functionName,
             appPath: ctx.appPath,
+            workspaceKey: ctx.workspaceCoordinationKey,
             organizationSlug: ctx.supabaseOrganizationSlug ?? null,
             signal: ctx.abortSignal,
           });
         } catch (error) {
-          if (isSupabaseFunctionSyncDeferred(error)) {
+          if (isSupabaseFunctionSyncSkipped(error)) {
             return `${successMessage} ${error.message}`;
           }
           return `${successMessage} Failed to deploy Supabase function: ${error}`;

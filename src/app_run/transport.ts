@@ -2,7 +2,10 @@ import { z } from "zod";
 import { RuntimeMode2Schema } from "../lib/schemas";
 import { DyadErrorKind } from "../errors/dyad_error";
 import type { PreviewAuthStatus, RunState } from "./state";
-import { APP_RUN_INVOCATION_KIND } from "./state";
+import {
+  APP_RUN_INVOCATION_KIND,
+  PREVIEW_AUTH_MESSAGE_MAX_LENGTH,
+} from "./state";
 
 const finiteTimestampSchema = z.number().finite().nonnegative();
 const operationIdSchema = z.string().min(1);
@@ -63,7 +66,7 @@ export const PreviewAuthStatusSchema = z.discriminatedUnion("state", [
     .object({
       provider: z.enum(["neon", "supabase"]),
       state: z.literal("error"),
-      message: z.string().max(2000),
+      message: z.string().max(PREVIEW_AUTH_MESSAGE_MAX_LENGTH),
     })
     .strict(),
 ]);

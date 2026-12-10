@@ -24,6 +24,7 @@ import { detectFrameworkType } from "../utils/framework_utils";
 import log from "electron-log";
 import {
   getSupabaseContext,
+  getSupabaseSelfHostedPromptOptions,
   getSupabaseClientCode,
 } from "../../supabase_admin/supabase_context";
 
@@ -46,8 +47,8 @@ import {
   isBasicAgentMode,
   isLocalAgentBackedMode,
   isTurboEditsV2Enabled,
-  hasSupabaseCredentialsForOrganization,
 } from "@/lib/schemas";
+import { hasSupabaseCredentialsForApp } from "@/supabase_admin/supabase_self_hosted_store";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import { resolveChatModeForTurn } from "./chat_mode_resolution";
 import { isImplementerSubagentEnabled } from "@/lib/autoSidekick";
@@ -147,10 +148,7 @@ export function registerTokenCountHandlers() {
       let supabaseContext = "";
       const supabaseProviderToolsAvailable = Boolean(
         chat.app.supabaseProjectId &&
-        hasSupabaseCredentialsForOrganization(
-          settings,
-          chat.app.supabaseOrganizationSlug,
-        ),
+        hasSupabaseCredentialsForApp(settings, chat.app),
       );
       const neonCredentialsAvailable = Boolean(
         chat.app.neonProjectId && settings.neon?.accessToken?.value,
@@ -168,12 +166,20 @@ export function registerTokenCountHandlers() {
       });
 
       if (rootDatabasePromptState === "supabase") {
+        // The renderer re-runs this count when the network comes back or the
+        // window becomes visible, often before connectivity has recovered. A
+        // cached key keeps the count exact without a request that can fail.
         const supabaseClientCode = await getSupabaseClientCode({
           projectId: chat.app.supabaseProjectId!,
           organizationSlug: chat.app.supabaseOrganizationSlug ?? null,
+          preferCachedKey: true,
         });
         systemPrompt +=
-          "\n\n" + getSupabaseAvailableSystemPrompt(supabaseClientCode);
+          "\n\n" +
+          getSupabaseAvailableSystemPrompt(
+            supabaseClientCode,
+            getSupabaseSelfHostedPromptOptions(chat.app.supabaseProjectId!),
+          );
         if (!willUseLocalAgentStream) {
           supabaseContext = await getSupabaseContext({
             supabaseProjectId: chat.app.supabaseProjectId!,
@@ -202,13 +208,16 @@ export function registerTokenCountHandlers() {
       const isDyadPro = isDyadProEnabled(settings);
       const freeModelMode = isFreeProModel(selectedModel);
       const mcpToolDefs =
-        selectedChatMode === "local-agent" ? getCachedMcpToolDefs() : [];
+        selectedChatMode === "local-agent"
+          ? getCachedMcpToolDefs(chat.appId)
+          : [];
       // Cached only: an estimate must never wait on the catalog network
       // fetch, and a failure here must not fail the whole count.
       const suggestablePlugins =
         selectedChatMode === "local-agent"
           ? await collectSuggestablePlugins({
               chatId: req.chatId,
+              appId: chat.appId,
               cachedOnly: true,
             }).catch((error: unknown) => {
               logger.warn("Failed to read suggestable MCP servers", error);

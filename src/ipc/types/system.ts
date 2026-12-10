@@ -279,6 +279,7 @@ export const systemContracts = {
       previousSessionAppSize: AppSizeTelemetrySchema.nullish(),
       // Windows pagefile configuration; null elsewhere or when unreadable.
       pagefile: PagefileSettingsSchema.nullable(),
+      osVersion: z.string(),
     }),
   }),
 

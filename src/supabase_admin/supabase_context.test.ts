@@ -1,20 +1,31 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getProjectApiKeys,
-  getSupabaseClient,
+  runSupabaseQuery,
 } from "./supabase_management_client";
 import {
   getSupabaseClientCode,
+  getSupabaseSelfHostedPromptOptions,
   getSupabaseTableSchema,
 } from "./supabase_context";
+import { getSupabaseSelfHostedInstanceSummary } from "./supabase_self_hosted_store";
+import {
+  recordSupabaseSelfHostedFunctionDeploy,
+  resetSupabaseSelfHostedFunctionUpdates,
+} from "./supabase_self_hosted_function_updates";
 import { DyadErrorKind } from "@/errors/dyad_error";
 
+vi.mock(
+  "@/supabase_admin/supabase_self_hosted_store",
+  () => import("@/testing/supabase_self_hosted_store_cloud_only"),
+);
+
 vi.mock("./supabase_management_client", () => ({
-  getSupabaseClient: vi.fn(),
+  runSupabaseQuery: vi.fn(),
   getProjectApiKeys: vi.fn(),
 }));
 
-const getSupabaseClientMock = vi.mocked(getSupabaseClient);
+const runSupabaseQueryMock = vi.mocked(runSupabaseQuery);
 const getProjectApiKeysMock = vi.mocked(getProjectApiKeys);
 
 const PUBLISHABLE_KEY = "sb_publishable_abc123";
@@ -59,11 +70,11 @@ const EMPTY_SNAPSHOT = {
 
 describe("getSupabaseTableSchema", () => {
   beforeEach(() => {
-    getSupabaseClientMock.mockReset();
+    runSupabaseQueryMock.mockReset();
   });
 
   it("renders table schema from one Supabase schema snapshot query", async () => {
-    const runQuery = vi.fn().mockResolvedValue([
+    runSupabaseQueryMock.mockResolvedValue([
       {
         schema_snapshot: {
           ...EMPTY_SNAPSHOT,
@@ -109,7 +120,6 @@ describe("getSupabaseTableSchema", () => {
         },
       },
     ]);
-    getSupabaseClientMock.mockResolvedValue({ runQuery } as any);
 
     await expect(
       getSupabaseTableSchema({
@@ -121,20 +131,21 @@ describe("getSupabaseTableSchema", () => {
       'CREATE SCHEMA "public";\n\nCREATE TABLE "public"."users" (\n\t"id" bigint NOT NULL\n);',
     );
 
-    expect(runQuery).toHaveBeenCalledTimes(1);
-    expect(runQuery).toHaveBeenCalledWith(
-      "project-id",
-      expect.stringMatching(
-        /snapshot_scope\.table_schema_name IN \('public'\)[\s\S]*snapshot_scope\.table_name = 'users'[\s\S]*AS schema_snapshot/u,
-      ),
+    expect(runSupabaseQueryMock).toHaveBeenCalledTimes(1);
+    expect(runSupabaseQueryMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        supabaseProjectId: "project-id",
+        query: expect.stringMatching(
+          /snapshot_scope\.table_schema_name IN \('public'\)[\s\S]*snapshot_scope\.table_name = 'users'[\s\S]*AS schema_snapshot/u,
+        ),
+      }),
     );
   });
 
   it("returns the empty-table comment when public has no tables", async () => {
-    const runQuery = vi
-      .fn()
-      .mockResolvedValue([{ schema_snapshot: EMPTY_SNAPSHOT }]);
-    getSupabaseClientMock.mockResolvedValue({ runQuery } as any);
+    runSupabaseQueryMock.mockResolvedValue([
+      { schema_snapshot: EMPTY_SNAPSHOT },
+    ]);
 
     await expect(
       getSupabaseTableSchema({
@@ -145,8 +156,7 @@ describe("getSupabaseTableSchema", () => {
   });
 
   it("wraps an unexpected Management API response as an external error", async () => {
-    const runQuery = vi.fn().mockResolvedValue({ error: "unexpected" });
-    getSupabaseClientMock.mockResolvedValue({ runQuery } as any);
+    runSupabaseQueryMock.mockResolvedValue({ error: "unexpected" });
 
     await expect(
       getSupabaseTableSchema({
@@ -162,8 +172,7 @@ describe("getSupabaseTableSchema", () => {
   });
 
   it("reports an empty schema snapshot response clearly", async () => {
-    const runQuery = vi.fn().mockResolvedValue([]);
-    getSupabaseClientMock.mockResolvedValue({ runQuery } as any);
+    runSupabaseQueryMock.mockResolvedValue([]);
 
     await expect(
       getSupabaseTableSchema({
@@ -235,6 +244,100 @@ describe("getSupabaseClientCode", () => {
     expect(code).toContain('"eyJ.legacy-anon"');
   });
 
+  // Each cache test uses its own project ID: the cache is module state shared
+  // with the other tests in this file.
+  describe("preferCachedKey", () => {
+    it("reuses the last fetched key without a request", async () => {
+      getProjectApiKeysMock.mockResolvedValue(PROJECT_API_KEYS);
+      await getSupabaseClientCode({
+        projectId: "cached-project",
+        organizationSlug: null,
+      });
+      getProjectApiKeysMock.mockReset();
+      getProjectApiKeysMock.mockRejectedValue(new TypeError("fetch failed"));
+
+      const code = await getSupabaseClientCode({
+        projectId: "cached-project",
+        organizationSlug: null,
+        preferCachedKey: true,
+      });
+
+      expect(code).toContain(`"${PUBLISHABLE_KEY}"`);
+      expect(getProjectApiKeysMock).not.toHaveBeenCalled();
+    });
+
+    it("fetches when nothing is cached for the project", async () => {
+      getProjectApiKeysMock.mockResolvedValue(PROJECT_API_KEYS);
+
+      const code = await getSupabaseClientCode({
+        projectId: "uncached-project",
+        organizationSlug: null,
+        preferCachedKey: true,
+      });
+
+      expect(code).toContain(`"${PUBLISHABLE_KEY}"`);
+      expect(getProjectApiKeysMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("still fails when nothing is cached and the fetch fails", async () => {
+      getProjectApiKeysMock.mockRejectedValue(new TypeError("fetch failed"));
+
+      await expect(
+        getSupabaseClientCode({
+          projectId: "unreachable-project",
+          organizationSlug: null,
+          preferCachedKey: true,
+        }),
+      ).rejects.toMatchObject({ kind: DyadErrorKind.External });
+    });
+
+    it("always fetches without it, and refreshes the cache", async () => {
+      getProjectApiKeysMock.mockResolvedValue(PROJECT_API_KEYS);
+      await getSupabaseClientCode({
+        projectId: "rotated-project",
+        organizationSlug: null,
+      });
+      const rotatedKey = "sb_publishable_rotated456";
+      getProjectApiKeysMock.mockResolvedValue([
+        { name: "default", type: "publishable", api_key: rotatedKey },
+      ]);
+
+      const fresh = await getSupabaseClientCode({
+        projectId: "rotated-project",
+        organizationSlug: null,
+      });
+      const cached = await getSupabaseClientCode({
+        projectId: "rotated-project",
+        organizationSlug: null,
+        preferCachedKey: true,
+      });
+
+      expect(fresh).toContain(`"${rotatedKey}"`);
+      expect(cached).toContain(`"${rotatedKey}"`);
+      expect(getProjectApiKeysMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not share a cached key between projects", async () => {
+      getProjectApiKeysMock.mockResolvedValue(PROJECT_API_KEYS);
+      await getSupabaseClientCode({
+        projectId: "first-project",
+        organizationSlug: null,
+      });
+      const otherKey = "sb_publishable_other789";
+      getProjectApiKeysMock.mockResolvedValue([
+        { name: "default", type: "publishable", api_key: otherKey },
+      ]);
+
+      const code = await getSupabaseClientCode({
+        projectId: "second-project",
+        organizationSlug: null,
+        preferCachedKey: true,
+      });
+
+      expect(code).toContain(`"${otherKey}"`);
+    });
+  });
+
   it("does not request that secret key values be revealed", async () => {
     getProjectApiKeysMock.mockResolvedValue(PROJECT_API_KEYS);
 
@@ -246,5 +349,40 @@ describe("getSupabaseClientCode", () => {
     expect(getProjectApiKeysMock).toHaveBeenCalledWith(
       expect.not.objectContaining({ reveal: true }),
     );
+  });
+});
+
+describe("getSupabaseSelfHostedPromptOptions", () => {
+  it("lists pending functions by name, whatever order they go live in", () => {
+    vi.mocked(getSupabaseSelfHostedInstanceSummary).mockReturnValue({
+      id: "instance-1",
+      name: "Home lab",
+      url: "https://supabase.example.com",
+      studioUrl: null,
+      ssh: { host: "203.0.113.7", port: 22, username: "root" },
+    });
+    const now = Date.now();
+    try {
+      for (const [functionName, offset] of [
+        ["send-email", 0],
+        ["charge", 1_000],
+      ] as const) {
+        recordSupabaseSelfHostedFunctionDeploy({
+          projectId: "instance-1",
+          functionName,
+          replacedExisting: true,
+          workerLifetimeMs: 60_000,
+          workerLifetimeRead: true,
+          nowMs: now + offset,
+        });
+      }
+
+      const options = getSupabaseSelfHostedPromptOptions("instance-1");
+      expect(options?.pendingFunctions).toEqual(["charge", "send-email"]);
+      expect(options?.workerLifetimeMs).toBe(60_000);
+    } finally {
+      vi.mocked(getSupabaseSelfHostedInstanceSummary).mockReset();
+      resetSupabaseSelfHostedFunctionUpdates();
+    }
   });
 });

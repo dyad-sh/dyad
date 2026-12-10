@@ -286,7 +286,7 @@ export function createNativeMutationTracker(
     }
     for (const name of deletes) {
       deletedFunctions.add(name);
-      // Gone from Supabase, so later checks must not delete it again.
+      // Deleted, or kept by settings: later checks must not queue it again.
       startFunctionEntries?.delete(name);
     }
     if (ctx.pendingFunctionDeletes)

@@ -404,7 +404,7 @@ describe.skipIf(!live)("native Claude Code turns (live CLI)", () => {
     it("records a commit Claude made itself as the turn's version", async () => {
       const before = git(harness.appDir, "rev-parse", "HEAD");
       const { assistant } = await nativeTurn(
-        'Use the Bash tool to run exactly this command: echo mine > claude-commit.txt && git add claude-commit.txt && git commit -m "claude-made commit". Use no other tool.',
+        'Use the Bash tool to run exactly this command: echo mine > claude-commit.txt && git add claude-commit.txt && git -c "user.name=Test User" -c user.email=test@example.com commit -m "claude-made commit". Use no other tool.',
         "Bash",
       );
       const head = git(harness.appDir, "rev-parse", "HEAD");

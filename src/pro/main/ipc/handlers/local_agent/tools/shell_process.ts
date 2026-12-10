@@ -107,6 +107,11 @@ export function shellInvocation(command: string, platform = process.platform) {
         "-NoLogo",
         "-NoProfile",
         "-NonInteractive",
+        // Process-scoped, so npm's .ps1 shims (pnpm.ps1, npm.ps1) run under the
+        // Restricted and AllSigned policies without changing the user's setting.
+        // Unsigned scripts downloaded from the internet stay blocked.
+        "-ExecutionPolicy",
+        "RemoteSigned",
         "-EncodedCommand",
         Buffer.from(script, "utf16le").toString("base64"),
       ],

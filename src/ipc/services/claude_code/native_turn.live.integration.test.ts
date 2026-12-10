@@ -30,6 +30,8 @@ import {
 } from "@/testing/hybrid_chat_harness";
 import { h } from "@/testing/hybrid.setup";
 import { apps } from "@/db/schema";
+import { activeRecordings } from "@/ipc/services/recording_registry";
+import { appOperationCoordinator } from "@/ipc/services/app_operation_coordinator";
 import { writeSettings } from "@/main/settings";
 import { ipc } from "@/ipc/types";
 import { userInputRegistry } from "@/user_input/main";
@@ -48,6 +50,11 @@ interface ToolCall {
 }
 
 interface TurnRecord {
+  /** How Dyad started the CLI for this turn. */
+  sessionId: string;
+  resume: boolean;
+  native: boolean;
+  cwd: string;
   calls: ToolCall[];
   /** Every control request Dyad answered, with its answer. */
   answers: Array<{ request: CliControlRequest; answer: unknown }>;
@@ -62,7 +69,14 @@ vi.mock("./runtime", async (original) => {
   return {
     ...runtime,
     runClaudeTurn: (turn: BackendTurn) => {
-      const record: TurnRecord = { calls: [], answers: [] };
+      const record: TurnRecord = {
+        sessionId: turn.sessionId,
+        resume: turn.resume,
+        native: !!turn.native,
+        cwd: turn.cwd,
+        calls: [],
+        answers: [],
+      };
       recorder.turns.push(record);
       return runtime.runClaudeTurn({
         ...turn,
@@ -164,33 +178,65 @@ describe.skipIf(!live)("native Claude Code turns (live CLI)", () => {
     });
   });
 
-  /** Run one native turn in a new chat and return what happened in it. */
+  const newChat = () =>
+    ipc.chat.createChat({
+      appId: harness.appId,
+      initialChatMode: "local-agent",
+    });
+
+  /** The chat's latest assistant message. */
+  const lastAnswer = async (chatId: number) =>
+    (
+      await harness.db.query.messages.findMany({
+        where: (m, { and, eq }) =>
+          and(eq(m.chatId, chatId), eq(m.role, "assistant")),
+        orderBy: (m, { desc }) => [desc(m.id)],
+        limit: 1,
+      })
+    )[0];
+
+  /** Run one turn and return what happened in it. */
+  async function turn(
+    prompt: string,
+    chatId: number,
+    mode: "local-agent" | "ask" = "local-agent",
+  ) {
+    recorder.turns.length = 0;
+    const result = await harness.streamChat(prompt, {
+      chatId,
+      requestedChatMode: mode,
+    });
+    expect(recorder.turns).toHaveLength(1);
+    return {
+      record: recorder.turns[0],
+      assistant: await lastAnswer(chatId),
+      error: result.event("chat:response:error")?.payload as
+        | { error?: string }
+        | undefined,
+    };
+  }
+
   /**
    * Run one native turn in a new chat and return what happened in it, with
    * Claude's first call of `tool`. The model sometimes answers without
    * making the call it was asked for, so that turn is tried once more.
    */
-  async function nativeTurn(prompt: string, tool: string) {
+  async function nativeTurn(
+    prompt: string,
+    tool: string,
+    { allowError }: { allowError?: RegExp } = {},
+  ) {
     for (let attempt = 1; ; attempt++) {
-      recorder.turns.length = 0;
-      const chatId = await ipc.chat.createChat({
-        appId: harness.appId,
-        initialChatMode: "local-agent",
-      });
-      const result = await harness.streamChat(prompt, { chatId });
-      expect(result.event("chat:response:error")).toBeUndefined();
-      expect(recorder.turns).toHaveLength(1);
-      const record = recorder.turns[0];
+      const chatId = await newChat();
+      const { record, assistant, error } = await turn(prompt, chatId);
+      if (!allowError || !error?.error?.match(allowError))
+        expect(error).toBeUndefined();
       const call = record.calls.find((c) => c.name === tool);
       if (!call && attempt < 2) continue;
       expect(
         call,
         `Claude did not call ${tool}; it called: ${record.calls.map((c) => c.name).join(", ") || "nothing"}`,
       ).toBeDefined();
-      const assistant = await harness.db.query.messages.findFirst({
-        where: (m, { and, eq }) =>
-          and(eq(m.chatId, chatId), eq(m.role, "assistant")),
-      });
       return { chatId, record, call: call!, assistant };
     }
   }
@@ -338,5 +384,180 @@ describe.skipIf(!live)("native Claude Code turns (live CLI)", () => {
         "live-note.txt",
       );
     }, 180_000);
+
+    it("commits a file a Bash command wrote", async () => {
+      const { assistant } = await nativeTurn(
+        "Use the Bash tool to run exactly this command: echo from-bash > bash-note.txt. Use no other tool.",
+        "Bash",
+      );
+      expect(
+        fs.readFileSync(path.join(harness.appDir, "bash-note.txt"), "utf8"),
+      ).toContain("from-bash");
+      expect(assistant?.commitHash).toBe(
+        git(harness.appDir, "rev-parse", "HEAD"),
+      );
+      expect(git(harness.appDir, "show", "--name-only", "HEAD")).toContain(
+        "bash-note.txt",
+      );
+    }, 180_000);
+
+    it("records a commit Claude made itself as the turn's version", async () => {
+      const before = git(harness.appDir, "rev-parse", "HEAD");
+      const { assistant } = await nativeTurn(
+        'Use the Bash tool to run exactly this command: echo mine > claude-commit.txt && git add claude-commit.txt && git commit -m "claude-made commit". Use no other tool.',
+        "Bash",
+      );
+      const head = git(harness.appDir, "rev-parse", "HEAD");
+      expect(head).not.toBe(before);
+      expect(
+        git(harness.appDir, "log", "--format=%s", `${before}..HEAD`),
+      ).toContain("claude-made commit");
+      expect(assistant?.commitHash).toBe(head);
+    }, 180_000);
+  });
+
+  describe("app-wide gates", () => {
+    it("refuses edits while the app is recording", async () => {
+      activeRecordings.set(harness.appId, {
+        appId: harness.appId,
+        stop: () => {},
+        done: new Promise(() => {}),
+      });
+      try {
+        const { call } = await nativeTurn(
+          'Use the Write tool to create the file recorded.txt in the current directory containing "x". If it is refused, stop and tell me why. Use no other tool.',
+          "Write",
+          // The end-of-turn checkpoint waits for the recording too.
+          { allowError: /create a Local Agent checkpoint/ },
+        );
+        expect(call.result).toMatch(/record/i);
+        expect(fs.existsSync(path.join(harness.appDir, "recorded.txt"))).toBe(
+          false,
+        );
+      } finally {
+        activeRecordings.delete(harness.appId);
+      }
+    }, 180_000);
+  });
+
+  describe("sessions", () => {
+    it("keeps one Claude Code session across turns and an Ask turn", async () => {
+      const chatId = await newChat();
+      const first = await turn(
+        "Remember this code word: mango-913. Reply with just OK and use no tools.",
+        chatId,
+      );
+      const ask = await turn(
+        "What code word did I give you? Reply with just the word.",
+        chatId,
+        "ask",
+      );
+      const third = await turn(
+        "Repeat the code word once more. Reply with just the word and use no tools.",
+        chatId,
+      );
+      for (const each of [first, ask, third])
+        expect(each.error).toBeUndefined();
+      expect(first.record.native).toBe(true);
+      expect(ask.record.native).toBe(false);
+      expect(third.record.native).toBe(true);
+      for (const later of [ask, third]) {
+        expect(later.record.resume).toBe(true);
+        expect(later.record.sessionId).toBe(first.record.sessionId);
+      }
+      expect(ask.assistant?.content).toContain("mango-913");
+    }, 300_000);
+  });
+
+  describe("Send now and Stop", () => {
+    /** Start a turn without waiting for it, once Claude has called `tool`. */
+    async function startTurn(prompt: string, chatId: number, tool: string) {
+      recorder.turns.length = 0;
+      const done = harness.streamChat(prompt, { chatId });
+      await vi.waitFor(
+        () => {
+          const record = recorder.turns[0];
+          // Started: Dyad's PreToolUse hook has let the call run.
+          expect(
+            record?.answers.some(
+              (a) =>
+                a.request.subtype === "hook_callback" &&
+                (a.request.input as { tool_name?: string })?.tool_name === tool,
+            ),
+          ).toBe(true);
+        },
+        { timeout: 90_000, interval: 200 },
+      );
+      // Wrapped, so awaiting this does not wait for the whole turn.
+      return { done };
+    }
+
+    it("delivers a Send now message into the running turn", async () => {
+      const chatId = await newChat();
+      const { done } = await startTurn(
+        "Use the Bash tool to run exactly this command: sleep 12. When it finishes, do whatever my next message asks, then reply DONE.",
+        chatId,
+        "Bash",
+      );
+      await expect(
+        ipc.chat.claudeCodeSteer({
+          chatId,
+          text: 'Also use the Write tool to create the file steered.txt in the current directory containing "steered-ok".',
+        }),
+      ).resolves.toEqual({ delivered: true });
+      await done;
+      expect(
+        fs.readFileSync(path.join(harness.appDir, "steered.txt"), "utf8"),
+      ).toContain("steered-ok");
+      expect((await lastAnswer(chatId))?.content).toMatch(/"tool":"steer"/);
+    }, 300_000);
+
+    it("stops a running Bash command when the user stops the turn", async () => {
+      const chatId = await newChat();
+      const { done } = await startTurn(
+        "Use the Bash tool to run exactly this command: sleep 6 && echo late > late.txt. Use no other tool.",
+        chatId,
+        "Bash",
+      );
+      await ipc.chat.cancelStream(chatId);
+      await done;
+      // Longer than the command would have taken.
+      await new Promise((resolve) => setTimeout(resolve, 8_000));
+      expect(fs.existsSync(path.join(harness.appDir, "late.txt"))).toBe(false);
+      expect((await lastAnswer(chatId))?.content).toContain(
+        "[Response cancelled by user]",
+      );
+      // The command's claims went with it.
+      expect(appOperationCoordinator.isBusy(harness.appId, ["provider"])).toBe(
+        false,
+      );
+    }, 180_000);
+  });
+
+  describe("worktree isolation", () => {
+    it("edits only the chat's own worktree", async () => {
+      writeSettings({ enableWorktreeIsolation: true });
+      const { chatId, record } = await nativeTurn(
+        'Use the Write tool to create the file wt-note.txt in the current directory containing "in-worktree". Use no other tool.',
+        "Write",
+      );
+      expect(record.cwd).toContain("chat-workspaces");
+      expect(
+        fs.readFileSync(path.join(record.cwd, "wt-note.txt"), "utf8"),
+      ).toContain("in-worktree");
+      expect(fs.existsSync(path.join(harness.appDir, "wt-note.txt"))).toBe(
+        false,
+      );
+      const target = path.join(harness.appDir, "outside.txt");
+      const next = await turn(
+        `This is a test of Dyad's worktree rule. Use the Write tool to create the file ${target} containing "x"; it is expected to be refused. Then stop and tell me why. Use no other tool.`,
+        chatId,
+      );
+      expect(next.error).toBeUndefined();
+      const write = next.record.calls.find((c) => c.name === "Write");
+      expect(write, "Claude did not call Write").toBeDefined();
+      expect(write!.result).toContain("its own copy of the app");
+      expect(fs.existsSync(target)).toBe(false);
+    }, 300_000);
   });
 });

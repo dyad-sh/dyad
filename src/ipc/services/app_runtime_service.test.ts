@@ -19,6 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SupabaseTokenRefreshError } from "@/supabase_admin/supabase_errors";
 
 const {
   getPnpmMinimumReleaseAgeSupportMock,
@@ -1170,6 +1171,58 @@ describe("executeApp", () => {
         );
         expect(startProxyMock).toHaveBeenCalledOnce();
       });
+
+      if (provider === "supabase") {
+        it.each([
+          [
+            404,
+            "Supabase could not register this app's preview redirect URLs: Supabase token refresh failed. Go to Settings to disconnect Supabase and then reconnect.",
+          ],
+          [
+            429,
+            "Supabase could not register this app's preview redirect URLs: Supabase token refresh failed. Supabase is receiving too many requests. Wait a moment, then try again.",
+          ],
+          [
+            503,
+            "Supabase could not register this app's preview redirect URLs: Supabase token refresh failed. Supabase couldn't refresh your connection. Try again in a moment.",
+          ],
+        ])(
+          "reports the token refresh error when preview registration fails with HTTP %i",
+          async (status, message) => {
+            ensure.mockRejectedValueOnce(new SupabaseTokenRefreshError(status));
+            await ensureProxyForRunningApp(seed());
+            await runningApps.get(42)?.previewAuthRegistration?.settled;
+
+            expect(runningApps.get(42)?.previewAuth).toEqual({
+              provider: "supabase",
+              state: "error",
+              message,
+            });
+          },
+        );
+      }
+
+      if (provider === "neon") {
+        it("includes the Neon API's response detail in the preview warning", async () => {
+          ensure.mockRejectedValueOnce(
+            Object.assign(new Error("Request failed with status code 422"), {
+              response: {
+                status: 422,
+                data: { message: "domain is not allowed" },
+              },
+            }),
+          );
+          await ensureProxyForRunningApp(seed());
+          await runningApps.get(42)?.previewAuthRegistration?.settled;
+
+          expect(runningApps.get(42)?.previewAuth).toEqual({
+            provider: "neon",
+            state: "error",
+            message:
+              "Neon could not register this app's preview address: domain is not allowed (HTTP 422)",
+          });
+        });
+      }
 
       it("cancels the old provider target and ignores its late failure after switching", async () => {
         let failOld!: (error: Error) => void;

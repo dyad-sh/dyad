@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 
 import {
   differenceInCalendarDays,
@@ -49,6 +50,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useChats } from "@/hooks/useChats";
+import { removePlanQueriesForChat } from "@/hooks/usePlan";
 import { AppAvatar } from "@/components/AppAvatar";
 import { RenameChatDialog } from "@/components/chat/RenameChatDialog";
 import { DeleteChatDialog } from "@/components/chat/DeleteChatDialog";
@@ -221,6 +223,7 @@ export function ChatList({
   const removeChatIdFromAllTracking = useSetAtom(
     removeChatIdFromAllTrackingAtom,
   );
+  const queryClient = useQueryClient();
   const ensureRecentViewedChatId = useSetAtom(ensureRecentViewedChatIdAtom);
 
   const restoreFavoriteFocus = (chatId: number) => {
@@ -325,6 +328,8 @@ export function ChatList({
 
       // Remove from tab tracking to prevent stale IDs
       removeChatIdFromAllTracking(chatId);
+      // The plan query keeps its data for the session, so drop it here
+      removePlanQueriesForChat(queryClient, chatId);
 
       // If the deleted chat was selected, navigate to home (matches tab-close behavior)
       if (selectedChatId === chatId) {

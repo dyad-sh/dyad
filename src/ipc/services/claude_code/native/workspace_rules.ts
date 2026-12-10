@@ -12,10 +12,7 @@ import {
 import { isGitMetadataPath } from "@/ipc/utils/path_utils";
 import { getRgExecutablePath } from "@/ipc/utils/ripgrep_utils";
 import { matchedFiles, nativeGrepArgs, splitGlobs } from "./grep_guard";
-import {
-  getDyadMediaDir,
-  listStoredAttachments,
-} from "@/ipc/utils/media_path_utils";
+import { listStoredAttachments } from "@/ipc/utils/media_path_utils";
 import {
   NATIVE_FILE_EDIT_TOOLS,
   NATIVE_FILE_READ_TOOLS,
@@ -321,41 +318,45 @@ function dotenvRoots(workspace: NativeWorkspaceContext): string[] {
   ].filter((folder): folder is string => folder !== undefined);
 }
 
+/** The app whose `.dyad/media` folder holds `file`. */
+const MEDIA_FILE = /^(.*)[\\/]\.dyad[\\/]media[\\/]/;
+
 /**
  * Uploaded files are stored under a hash, so an uploaded .env file is known
- * only from the attachment list.
+ * only from its app's attachment list. Any Dyad app's uploads count.
+ * `lists` caches each app's list across calls.
  */
-async function storedDotenvAttachments(
+async function isStoredDotenvUpload(
   workspace: NativeWorkspaceContext,
-): Promise<Set<string>> {
-  const found = new Set<string>();
-  for (const app of [workspace.appPath, workspace.originalAppPath]) {
-    if (!app) continue;
-    const attachments = await listStoredAttachments(app).catch(() => []);
-    for (const attachment of attachments)
-      if (isDotenvAttachment(attachment))
-        found.add(comparable(attachment.filePath));
+  file: string,
+  lists = new Map<string, Promise<Set<string>>>(),
+): Promise<boolean> {
+  const app = MEDIA_FILE.exec(file)?.[1];
+  if (!app || !dotenvRoots(workspace).some((root) => isInside(app, root)))
+    return false;
+  const key = comparable(app);
+  let list = lists.get(key);
+  if (!list) {
+    list = listStoredAttachments(app)
+      .catch(() => [])
+      .then(
+        (attachments) =>
+          new Set(
+            attachments
+              .filter(isDotenvAttachment)
+              .map((attachment) => comparable(attachment.filePath)),
+          ),
+      );
+    lists.set(key, list);
   }
-  return found;
-}
-
-function inMediaFolder(workspace: NativeWorkspaceContext, file: string) {
-  return [workspace.appPath, workspace.originalAppPath].some(
-    (app) => app !== undefined && isInside(file, getDyadMediaDir(app)),
-  );
+  return (await list).has(comparable(file));
 }
 
 async function readDotenvRefusal(
   workspace: NativeWorkspaceContext,
   file: string,
 ): Promise<string | undefined> {
-  if (
-    !isDotenvFilePath(file) &&
-    !(
-      inMediaFolder(workspace, file) &&
-      (await storedDotenvAttachments(workspace)).has(comparable(file))
-    )
-  )
+  if (!isDotenvFilePath(file) && !(await isStoredDotenvUpload(workspace, file)))
     return undefined;
   const redacted = await redactedDotenv(file);
   return redacted === undefined
@@ -414,7 +415,7 @@ async function grepRefusal(
   const root = (await stat(target).catch(() => undefined))?.isDirectory()
     ? target
     : path.dirname(target);
-  let stored: Set<string> | undefined;
+  const lists = new Map<string, Promise<Set<string>>>();
   const dotenv: string[] = [];
   for (const name of result.files) {
     const file = path.resolve(workspace.appPath, name);
@@ -437,10 +438,7 @@ async function grepRefusal(
       continue;
     if (
       names(file).some(isDotenvFilePath) ||
-      (inMediaFolder(workspace, file) &&
-        (stored ??= await storedDotenvAttachments(workspace)).has(
-          comparable(file),
-        ))
+      (await isStoredDotenvUpload(workspace, file, lists))
     )
       dotenv.push(file);
   }

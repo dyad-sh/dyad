@@ -393,39 +393,45 @@ describe("native workspace rules", () => {
   });
 
   it("redacts an uploaded .env file stored under a hash name", async () => {
-    const media = getDyadMediaDir(workspace.appPath);
-    await mkdir(media, { recursive: true });
-    await writeFile(path.join(media, "abc123"), "API_KEY=sk_upload_1\n");
-    await writeFile(path.join(media, "def456.txt"), "notes\n");
-    await appendAttachmentManifestEntries(workspace.appPath, [
-      {
-        logicalName: ".env",
-        originalName: ".env",
-        storedFileName: "abc123",
-        mimeType: "text/plain",
-        sizeBytes: 20,
-        createdAt: new Date().toISOString(),
-      },
-      {
-        logicalName: "notes.txt",
-        originalName: "notes.txt",
-        storedFileName: "def456.txt",
-        mimeType: "text/plain",
-        sizeBytes: 6,
-        createdAt: new Date().toISOString(),
-      },
-    ]);
-    const read = await refusal("Read", {
-      file_path: path.join(media, "abc123"),
-    });
-    expect(read).toMatch(/values redacted/);
-    expect(read).not.toContain("sk_upload_1");
-    const search = await refusal("Grep", { pattern: "API", path: media });
-    expect(search).toMatch(/did not run this search/);
-    expect(search).not.toContain("sk_upload_1");
-    expect(
-      await refusal("Read", { file_path: path.join(media, "def456.txt") }),
-    ).toBeUndefined();
+    // In the current app, and in another app imported from elsewhere.
+    for (const app of [
+      workspace.appPath,
+      path.join(root, "elsewhere", "imported"),
+    ]) {
+      const media = getDyadMediaDir(app);
+      await mkdir(media, { recursive: true });
+      await writeFile(path.join(media, "abc123"), "API_KEY=sk_upload_1\n");
+      await writeFile(path.join(media, "def456.txt"), "notes\n");
+      await appendAttachmentManifestEntries(app, [
+        {
+          logicalName: ".env",
+          originalName: ".env",
+          storedFileName: "abc123",
+          mimeType: "text/plain",
+          sizeBytes: 20,
+          createdAt: new Date().toISOString(),
+        },
+        {
+          logicalName: "notes.txt",
+          originalName: "notes.txt",
+          storedFileName: "def456.txt",
+          mimeType: "text/plain",
+          sizeBytes: 6,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      const read = await refusal("Read", {
+        file_path: path.join(media, "abc123"),
+      });
+      expect(read).toMatch(/values redacted/);
+      expect(read).not.toContain("sk_upload_1");
+      const search = await refusal("Grep", { pattern: "API", path: media });
+      expect(search).toMatch(/did not run this search/);
+      expect(search).not.toContain("sk_upload_1");
+      expect(
+        await refusal("Read", { file_path: path.join(media, "def456.txt") }),
+      ).toBeUndefined();
+    }
   });
 
   it("refuses edits anywhere outside the app", async () => {

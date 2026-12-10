@@ -57,10 +57,7 @@ import {
   sameInvocationRef,
 } from "@/state_machines/invocation_ref";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
-import { SupabaseTokenRefreshError } from "@/supabase_admin/supabase_errors";
-import { getNeonErrorMessage } from "@/neon_admin/neon_errors";
-import { getErrorMessage } from "@/lib/errors";
-import { redactProviderErrorMessage } from "@/ipc/utils/provider_error_redaction";
+import { previewAuthErrorMessage } from "@/ipc/utils/preview_auth_error_message";
 import { assertAppFolderExists } from "@/ipc/utils/app_git_repository";
 import { addLog, clearLogs } from "@/lib/log_store";
 import { ProcessOutputLogLimiter } from "@/ipc/utils/process_output_log_limiter";
@@ -91,10 +88,7 @@ import {
   readAppResource,
   type AppOperationRequest,
 } from "@/ipc/services/app_operation_coordinator";
-import {
-  APP_RUN_INVOCATION_KIND,
-  PREVIEW_AUTH_MESSAGE_MAX_LENGTH,
-} from "@/app_run/state";
+import { APP_RUN_INVOCATION_KIND } from "@/app_run/state";
 import {
   ensurePnpmAllowBuildsConfigured,
   getPackageManagerCommandEnv,
@@ -601,30 +595,6 @@ async function reconcileRunningPreviewAuth(
     invocationRef: appInfo.invocationRef,
     previewAuth: appInfo.previewAuth,
   });
-}
-
-/**
- * Shows the provider's own failure so the user can act on it. Provider text
- * can echo credentials, so it is redacted; the refresh error's `userMessage`
- * is fixed Dyad copy and is shown as is.
- */
-function previewAuthErrorMessage(
-  provider: PreviewAuthTarget["provider"],
-  error: unknown,
-): string {
-  const message =
-    provider === "neon"
-      ? `Neon could not register this app's preview address: ${redactProviderErrorMessage(
-          getNeonErrorMessage(error),
-        )}`
-      : `Supabase could not register this app's preview redirect URLs: ${
-          error instanceof SupabaseTokenRefreshError
-            ? error.userMessage
-            : redactProviderErrorMessage(getErrorMessage(error))
-        }`;
-  return message.length > PREVIEW_AUTH_MESSAGE_MAX_LENGTH
-    ? `${message.slice(0, PREVIEW_AUTH_MESSAGE_MAX_LENGTH - 1)}…`
-    : message;
 }
 
 async function registerPreviewOrigin(

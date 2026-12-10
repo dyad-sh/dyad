@@ -50,6 +50,13 @@ import frChat from "./locales/fr/chat.json";
 import frHome from "./locales/fr/home.json";
 import frErrors from "./locales/fr/errors.json";
 
+// Arabic
+import arCommon from "./locales/ar/common.json";
+import arSettings from "./locales/ar/settings.json";
+import arChat from "./locales/ar/chat.json";
+import arHome from "./locales/ar/home.json";
+import arErrors from "./locales/ar/errors.json";
+
 const resources = {
   en: {
     common: enCommon,
@@ -99,6 +106,13 @@ const resources = {
     chat: frChat,
     home: frHome,
     errors: frErrors,
+  },
+  ar: {
+    common: arCommon,
+    settings: arSettings,
+    chat: arChat,
+    home: arHome,
+    errors: arErrors,
   },
 };
 

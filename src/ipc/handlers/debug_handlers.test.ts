@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   readEffectiveSettings: vi.fn(),
   readSettings: vi.fn(),
   writeClipboardImage: vi.fn(),
+  collectProcessCensusNow: vi.fn(),
 }));
 
 vi.mock("@/main/clipboard_image", () => ({
@@ -48,6 +49,12 @@ vi.mock("../../utils/crash_dump_report", () => ({
 }));
 vi.mock("../../utils/process_memory_diagnostics", () => ({
   collectProcessMemoryDiagnostics: vi.fn().mockResolvedValue(null),
+}));
+vi.mock("../../utils/process_sampler", () => ({
+  collectProcessCensusNow: mocks.collectProcessCensusNow,
+}));
+vi.mock("../utils/process_manager", () => ({
+  getRunningAppProcessPids: () => [],
 }));
 vi.mock("../../main/previous_session_crash", () => ({
   getPreviousSessionCrashDump: vi.fn(),
@@ -99,6 +106,7 @@ import { registerDebugHandlers } from "./debug_handlers";
 describe("getSessionDebugBundle", () => {
   beforeEach(() => {
     mocks.handlers.clear();
+    mocks.collectProcessCensusNow.mockReset().mockResolvedValue(null);
     registerDebugHandlers();
   });
 
@@ -161,6 +169,38 @@ describe("getSessionDebugBundle", () => {
     const bundle = await handler({}, { chatId: 1 });
 
     expect(bundle.performance).toBeNull();
+  });
+
+  it("includes the process census and other programs", async () => {
+    const census = {
+      sampledAt: 1,
+      intervalSeconds: 300,
+      devServers: [],
+      mcpServers: [],
+      helpers: [{ name: "git", processCount: 1, cpuPercent: 2, memoryMB: 5 }],
+      leftovers: [],
+      otherProgramsCpuPercent: 40,
+    };
+    const otherPrograms = {
+      sampledAt: 1,
+      intervalSeconds: 300,
+      topByCpu: [
+        { name: "Slack", processCount: 1, cpuPercent: 40, memoryMB: 300 },
+      ],
+    };
+    mocks.collectProcessCensusNow.mockResolvedValue({ census, otherPrograms });
+    const settings = {
+      selectedModel: { provider: "auto", name: "auto" },
+      providerSettings: {},
+    };
+    mocks.readSettings.mockReturnValue(settings);
+    mocks.readEffectiveSettings.mockResolvedValue(settings);
+
+    const handler = mocks.handlers.get(miscContracts.getSessionDebugBundle)!;
+    const bundle = await handler({}, { chatId: 1 });
+
+    expect(bundle.processCensus).toEqual(census);
+    expect(bundle.otherPrograms).toEqual(otherPrograms);
   });
 
   it("reports no performance snapshot before the first heartbeat", async () => {

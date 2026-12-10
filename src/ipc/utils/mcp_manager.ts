@@ -14,6 +14,7 @@ import {
 import { settleWithinTimeout } from "./promise_utils";
 import { syncVendoredOAuthClient } from "./vendored_oauth_client";
 import { readMcpConnection } from "./mcp_connection_store";
+import { registerMcpServerProcess } from "./mcp_server_processes";
 import {
   mcpConnectionKey,
   type McpConnectionRef,
@@ -189,6 +190,7 @@ export class McpManager {
         args,
         env,
       });
+      registerMcpServerProcess(stdio, s.displayName);
       client = await createMCPClient({ transport: stdio });
     } else if (s.transport === "http") {
       if (!s.url) throw new Error(`http MCP requires url`);

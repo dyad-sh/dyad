@@ -547,6 +547,23 @@ export const LastKnownPerformanceSchema = z.object({
   devServerMaxMB: z.number().optional(),
   devServerMaxProcessCount: z.number().optional(),
   devServerSampledAt: z.number().optional(),
+  // CPU outside Electron's own processes, in percent of one core averaged
+  // over intervalSeconds (the time between two process snapshots). Totals
+  // only; names of other programs never go here.
+  processCensus: z
+    .object({
+      sampledAt: z.number(),
+      intervalSeconds: z.number().optional(),
+      devServerCpuPercent: z.number().optional(),
+      mcpServerCpuPercent: z.number().optional(),
+      // Dyad's other child processes: git, shells, installs.
+      helperCpuPercent: z.number().optional(),
+      // Processes from dev servers or MCP servers Dyad already stopped.
+      leftoverCount: z.number(),
+      leftoverCpuPercent: z.number().optional(),
+      otherProgramsCpuPercent: z.number().optional(),
+    })
+    .optional(),
   // Logical CPUs on the machine. Per-process CPU below is in percent of one
   // core, so dividing by this gives the share of the whole machine.
   logicalCpuCount: z.number().optional(),

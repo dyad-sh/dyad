@@ -959,6 +959,12 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     child.once("error", (error) => {
       failure = error;
     });
+    // A process the CLI started can keep its output open after the CLI
+    // exits, which delays "close" until it ends. Stop the group now.
+    child.once("exit", () => {
+      if (turn.native && process.platform !== "win32" && child.pid)
+        void stopProcessGroup(child.pid);
+    });
     child.once("close", (code) => {
       running.delete(child);
       turn.signal.removeEventListener("abort", abort);

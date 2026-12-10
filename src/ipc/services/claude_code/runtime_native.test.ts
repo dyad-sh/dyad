@@ -198,6 +198,40 @@ describe("native Claude Code turns", () => {
     30_000,
   );
 
+  it.skipIf(process.platform === "win32")(
+    "settles when the CLI crashes while a child keeps its output open",
+    async () => {
+      const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
+      directories.push(directory);
+      const pidFile = path.join(directory, "holder.pid");
+      await expect(
+        runClaudeTurn({
+          cwd: directory,
+          prompt: "crash",
+          model: "sonnet",
+          sessionId: "session-crash",
+          resume: false,
+          signal: new AbortController().signal,
+          mcpConfigPath: path.join(directory, "mcp.json"),
+          native,
+          command: {
+            executable: process.execPath,
+            args: [
+              fakeCli,
+              "--fake-pid-file",
+              pidFile,
+              "--fake-crash-holding-output",
+            ],
+          },
+          onEvent: async () => {},
+          onControlRequest: async () => ({}),
+        }),
+      ).rejects.toThrow();
+      expect(isAlive(Number(await readFile(pidFile, "utf8")))).toBe(false);
+    },
+    30_000,
+  );
+
   it("settles a stopped turn only after its running hook handlers finish", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
     directories.push(directory);

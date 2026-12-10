@@ -79,6 +79,20 @@ async function runTurn() {
     return;
   }
   write(init);
+  // --fake-crash-holding-output: the CLI starts a child that shares its
+  // stdout, then exits before any result.
+  if (args.includes("--fake-crash-holding-output")) {
+    const holder = spawn(
+      process.execPath,
+      ["-e", "setInterval(() => {}, 1000)"],
+      {
+        stdio: ["ignore", "inherit", "inherit"],
+      },
+    );
+    const holderPidFile = flag("--fake-pid-file");
+    if (holderPidFile) writeFileSync(holderPidFile, String(holder.pid));
+    process.exit(1);
+  }
   // --fake-stubborn-child: a background process that ignores polite stop
   // signals, so only a forced kill of the process group ends it.
   const childScript = args.includes("--fake-stubborn-child")

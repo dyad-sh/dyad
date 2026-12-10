@@ -263,7 +263,14 @@ describe("native Claude Code turns", () => {
       ).rejects.toThrow();
     } finally {
       const pid = Number(await readFile(pidFile, "utf8").catch(() => ""));
-      if (pid && isAlive(pid)) process.kill(pid);
+      if (pid && isAlive(pid)) {
+        process.kill(pid);
+        // It runs in the test folder, which Windows cannot remove while it is in use.
+        await vi.waitFor(() => expect(isAlive(pid)).toBe(false), {
+          timeout: 5_000,
+          interval: 100,
+        });
+      }
     }
   }, 30_000);
 

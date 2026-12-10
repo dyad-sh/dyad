@@ -201,7 +201,9 @@ export function createNativeMutationTracker(
    * Dyad-tools turn. Shared-module changes redeploy every function, so they
    * wait for the finalizer, like Dyad's own tools. Returns a line for Claude.
    */
-  const deployPending = async (): Promise<string | undefined> => {
+  const deployPending = async (
+    signal?: AbortSignal,
+  ): Promise<string | undefined> => {
     if (
       !ctx.supabaseProjectId ||
       ctx.allowDeploySideEffects === false ||
@@ -231,6 +233,13 @@ export function createNativeMutationTracker(
     const messages: string[] = [];
     const result = await deps.deployFunctions({
       ...ctx,
+      // The hook's signal aborts when the CLI exits. A deploy still waiting
+      // for a command's claims then stops; the end of the turn deploys it.
+      abortSignal: signal
+        ? ctx.abortSignal
+          ? AbortSignal.any([ctx.abortSignal, signal])
+          : signal
+        : ctx.abortSignal,
       pendingFunctionDeploys: deploys,
       pendingFunctionDeletes: deletes,
       isSharedModulesChanged: false,
@@ -302,7 +311,10 @@ export function createNativeMutationTracker(
     async afterTool(
       toolName: string,
       input: Record<string, unknown>,
-      { failed = false }: { failed?: boolean } = {},
+      {
+        failed = false,
+        signal,
+      }: { failed?: boolean; signal?: AbortSignal } = {},
     ): Promise<string | undefined> {
       if (NATIVE_FILE_EDIT_TOOLS.has(toolName)) {
         const filePath =
@@ -328,7 +340,7 @@ export function createNativeMutationTracker(
           : undefined;
         return [note, waiting].filter(Boolean).join("\n") || undefined;
       }
-      const deployed = await deployPending().catch((error) => {
+      const deployed = await deployPending(signal).catch((error) => {
         logger.warn("Failed to deploy native Supabase changes", error);
         return undefined;
       });

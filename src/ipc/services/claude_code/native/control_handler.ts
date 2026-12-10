@@ -239,7 +239,7 @@ export function createNativeControlHandler({
         if (readsAttachment(ctx.appPath, toolName, input))
           ctx.onAttachmentAccess?.();
         // Git decides what changed; deploy results go back to Claude.
-        const note = await mutations.afterTool(toolName, input);
+        const note = await mutations.afterTool(toolName, input, { signal });
         return note
           ? {
               hookSpecificOutput: {
@@ -255,6 +255,7 @@ export function createNativeControlHandler({
         if (!mayChangeFilesUntracked(toolName)) return {};
         const note = await mutations.afterTool(toolName, input, {
           failed: true,
+          signal,
         });
         return note
           ? {

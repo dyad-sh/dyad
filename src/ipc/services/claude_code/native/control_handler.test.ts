@@ -260,7 +260,7 @@ describe("shell claims in native turns", () => {
     expect(afterTool).toHaveBeenLastCalledWith(
       "mcp__filesystem__write_file",
       { command: "ls" },
-      { failed: true },
+      { failed: true, signal },
     );
   });
 

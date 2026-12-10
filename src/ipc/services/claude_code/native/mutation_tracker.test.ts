@@ -122,6 +122,37 @@ describe("native change tracking", () => {
     expect(ctx.pendingFunctionDeploys).toEqual([]);
   });
 
+  it("stops waiting to deploy when the hook's call ends", async () => {
+    const { git, ctx, deps, tracker } = setup({ supabase: true });
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      if (!ctx.pendingFunctionDeploys.includes("hello"))
+        ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    // Like deploy admission: waits for claims until its signal aborts.
+    deps.deployFunctions.mockImplementationOnce(
+      (({ abortSignal }: { abortSignal: AbortSignal }) =>
+        new Promise((resolve) =>
+          abortSignal.addEventListener("abort", () =>
+            resolve({ success: false, error: "aborted" }),
+          ),
+        )) as never,
+    );
+    await tracker.start();
+    git.tree = "edited";
+    const hook = new AbortController();
+    const pending = tracker.afterTool(
+      "Edit",
+      { file_path: "supabase/functions/hello/index.ts" },
+      { signal: hook.signal },
+    );
+    await vi.waitFor(() => expect(deps.deployFunctions).toHaveBeenCalled());
+    hook.abort();
+    await pending;
+    // Still queued for the end of the turn.
+    expect(ctx.pendingFunctionDeploys).toEqual(["hello"]);
+  });
+
   it("deploys a function again only when its files changed since", async () => {
     const { git, ctx, deps, tracker, functionFiles } = setup({
       supabase: true,

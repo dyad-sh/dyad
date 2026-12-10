@@ -99,6 +99,17 @@ describe("previewAuthErrorMessage", () => {
     },
   );
 
+  it("shows fixed guidance for a response-shaped error on the Supabase path", () => {
+    expect(
+      previewAuthErrorMessage(
+        "supabase",
+        neonHttpError(500, { message: "postgres://dbuser:pa55@db.internal/x" }),
+      ),
+    ).toBe(
+      `${SUPABASE}. Authentication redirects may not work. Check your Supabase connection, then restart and retry.`,
+    );
+  });
+
   it.each([
     ["an unexpected error", new Error("postgres://dbuser:pa55@db.internal/x")],
     [

@@ -35,7 +35,7 @@ export function previewAuthErrorMessage(
   provider: PreviewAuthProvider,
   error: unknown,
 ): string {
-  const detail = providerErrorDetail(error);
+  const detail = providerErrorDetail(provider, error);
   const message =
     detail === null
       ? `${REGISTRATION_FAILED[provider]}. ${FALLBACK_GUIDANCE[provider]}`
@@ -51,7 +51,10 @@ export function previewAuthErrorMessage(
  * from HTTP status codes, OAuth error codes and the provider's `message`
  * field.
  */
-function providerErrorDetail(error: unknown): string | null {
+function providerErrorDetail(
+  provider: PreviewAuthProvider,
+  error: unknown,
+): string | null {
   // Its `message` also carries the HTTP status, for the log.
   if (error instanceof SupabaseTokenRefreshError) return error.userMessage;
   if (isDyadError(error)) return error.message;
@@ -60,7 +63,10 @@ function providerErrorDetail(error: unknown): string | null {
   if (error instanceof SupabaseManagementAPIError) return error.message;
   // `Rate limited (429): <status text>`, once retries ran out.
   if (error instanceof RateLimitError) return error.message;
-  // An HTTP failure from the Neon API client (axios).
+  // An HTTP failure from the Neon API client (axios). Only the Neon path calls
+  // that client; on the Supabase path a response-shaped error has an unknown
+  // source, so its `data.message` is not shown.
+  if (provider !== "neon") return null;
   const response = (
     error as {
       response?: { status?: unknown; data?: { message?: unknown } | null };

@@ -247,11 +247,25 @@ export function createNativeMutationTracker(
     // all queued so the end of the turn tries again.
     if (result.partialFailure)
       return `Dyad could not deploy every changed Supabase function: ${result.warning} Dyad retries at the end of the turn.`;
-    // Deployed: the finalizer has nothing left to do for these.
-    removeAll(ctx.pendingFunctionDeploys, deploys);
+    // Deployed: the finalizer has nothing left to do for these, unless a
+    // parallel edit changed one while it deployed. That edit's check may
+    // already have found the function queued, so it stays queued.
+    const changedSince: string[] = [];
     for (const name of deploys) {
       const fingerprint = fingerprints.get(name);
-      if (fingerprint !== undefined)
+      if (
+        fingerprint !== undefined &&
+        (await deps.functionFingerprint(ctx.appPath, name)) !== fingerprint
+      )
+        changedSince.push(name);
+    }
+    removeAll(
+      ctx.pendingFunctionDeploys,
+      deploys.filter((name) => !changedSince.includes(name)),
+    );
+    for (const name of deploys) {
+      const fingerprint = fingerprints.get(name);
+      if (fingerprint !== undefined && !changedSince.includes(name))
         deployedFingerprints.set(name, fingerprint);
       // Deleting it later in the turn must remove the deployment too.
       startFunctionEntries?.add(name);

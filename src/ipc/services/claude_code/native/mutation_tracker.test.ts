@@ -266,6 +266,52 @@ describe("native change tracking", () => {
     expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
   });
 
+  it("deploys the latest version when a parallel edit lands during a deploy", async () => {
+    const { git, ctx, deps, tracker, functionFiles } = setup({
+      supabase: true,
+    });
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      if (!ctx.pendingFunctionDeploys.includes("hello"))
+        ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    let finishDeploy: (() => void) | undefined;
+    deps.deployFunctions.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishDeploy = () => resolve({ success: true });
+        }),
+    );
+    await tracker.start();
+    functionFiles.hello = "v1";
+    git.tree = "v1";
+    const first = tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    await vi.waitFor(() => expect(finishDeploy).toBeDefined());
+    // A parallel edit; its own check reads the files only after the first
+    // deploy is done.
+    functionFiles.hello = "v2";
+    git.tree = "v2";
+    let readFiles: (() => void) | undefined;
+    deps.functionFingerprint.mockImplementationOnce(async (_app, name) => {
+      await new Promise<void>((resolve) => {
+        readFiles = resolve;
+      });
+      return functionFiles[name];
+    });
+    const second = tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    await vi.waitFor(() => expect(readFiles).toBeDefined());
+    finishDeploy!();
+    await first;
+    readFiles!();
+    await second;
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
+    expect(ctx.pendingFunctionDeploys).toEqual([]);
+  });
+
   it("deploys a function again when its files cannot be read", async () => {
     const { git, ctx, deps, tracker, functionFiles } = setup({
       supabase: true,

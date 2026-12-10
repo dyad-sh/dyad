@@ -250,6 +250,10 @@ export function createNativeMutationTracker(
         if (!ctx.abortSignal?.aborted) ctx.onXmlComplete(xml);
       },
     });
+    // After a failure, any of them may now run something else, so none is
+    // known to match its files.
+    if (!result.success || result.partialFailure)
+      for (const name of deploys) deployedFingerprints.delete(name);
     if (!result.success)
       return `Dyad could not deploy the changed Supabase functions (${deploys.join(", ")}): ${result.error ?? "unknown error"}. Fix the problem and save the file again; Dyad retries at the end of the turn.`;
     // Some failed, without saying which in a form Dyad can use: keep them
@@ -280,7 +284,11 @@ export function createNativeMutationTracker(
       startFunctionEntries?.add(name);
       deletedFunctions.delete(name);
     }
-    for (const name of deletes) deletedFunctions.add(name);
+    for (const name of deletes) {
+      deletedFunctions.add(name);
+      // Gone from Supabase, so later checks must not delete it again.
+      startFunctionEntries?.delete(name);
+    }
     if (ctx.pendingFunctionDeletes)
       removeAll(ctx.pendingFunctionDeletes, deletes);
     const deployed = deploys.length

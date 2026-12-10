@@ -395,6 +395,68 @@ describe("native change tracking", () => {
     expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
   });
 
+  it("redeploys a function put back to its deployed version after a partial failure", async () => {
+    const { git, ctx, deps, tracker, functionFiles } = setup({
+      supabase: true,
+    });
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      if (!ctx.pendingFunctionDeploys.includes("hello"))
+        ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    await tracker.start();
+    functionFiles.hello = "v2";
+    git.tree = "v2";
+    await tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    // v3 may have been uploaded, but another function failed.
+    deps.deployFunctions.mockResolvedValueOnce({
+      success: true,
+      warning: "Some Supabase functions failed to deploy: other",
+      partialFailure: true,
+    } as never);
+    functionFiles.hello = "v3";
+    git.tree = "v3";
+    await tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    functionFiles.hello = "v2";
+    git.tree = "v2-again";
+    await tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(3);
+    expect(ctx.pendingFunctionDeploys).toEqual([]);
+  });
+
+  it("does not delete a function again once it is gone", async () => {
+    const { git, ctx, deps, tracker } = setup({ supabase: true });
+    let entries = new Set(["hello"]);
+    deps.functionEntries.mockImplementation(async () => entries);
+    // Like Dyad's scheduler: a function the turn began with that no longer
+    // exists is queued for deletion.
+    deps.scheduleSideEffects.mockImplementation((async (
+      _ctx: unknown,
+      start: Set<string> | undefined,
+    ) => {
+      for (const name of start ?? [])
+        if (!entries.has(name)) ctx.pendingFunctionDeletes.push(name);
+      return undefined;
+    }) as never);
+    await tracker.start();
+    entries = new Set();
+    git.tree = "deleted";
+    await tracker.afterTool("Bash", {
+      command: "rm -r supabase/functions/hello",
+    });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(1);
+    git.tree = "readme";
+    await tracker.afterTool("Edit", { file_path: "README.md" });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(1);
+    expect(ctx.pendingFunctionDeletes).toEqual([]);
+  });
+
   it("does not deploy after a failed command and says so", async () => {
     const { git, ctx, deps, tracker } = setup({ supabase: true });
     deps.scheduleSideEffects.mockImplementation(async () => {

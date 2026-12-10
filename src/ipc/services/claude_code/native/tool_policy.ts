@@ -95,6 +95,12 @@ export const NATIVE_FILE_READ_TOOLS = new Set(["Read", "Grep", "Glob", "LS"]);
 /** Tools that run arbitrary commands and may change any file. */
 export const NATIVE_SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
 
+/** A tool from an MCP server the user set up, not Dyad's own. It may change
+ * files, like a shell command. */
+export function isUserMcpTool(toolName: string): boolean {
+  return toolName.startsWith("mcp__") && !toolName.startsWith("mcp__dyad__");
+}
+
 /**
  * How each Dyad tool behaves in a native turn:
  * - `native`: Claude Code's own tools replace it; it is not offered.

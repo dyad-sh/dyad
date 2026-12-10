@@ -15,7 +15,7 @@ import {
 import { readsAttachment } from "./attachments";
 import { nativeToolConsent } from "./consent_rules";
 import type { NativeShellLocks } from "./shell_locks";
-import { NATIVE_SHELL_TOOLS } from "./tool_policy";
+import { NATIVE_SHELL_TOOLS, isUserMcpTool } from "./tool_policy";
 
 /** Hook callback ids Dyad registers in `initialize`. */
 export const NATIVE_HOOK_IDS = {
@@ -245,7 +245,8 @@ export function createNativeControlHandler({
       if (parsed.callback_id === NATIVE_HOOK_IDS.PostToolUseFailure[0]) {
         if (parsed.tool_use_id) shellLocks?.release(parsed.tool_use_id);
         // A failed edit changed nothing; a failed command may have.
-        if (!NATIVE_SHELL_TOOLS.has(toolName)) return {};
+        if (!NATIVE_SHELL_TOOLS.has(toolName) && !isUserMcpTool(toolName))
+          return {};
         const note = await mutations.afterTool(toolName, input, {
           failed: true,
         });

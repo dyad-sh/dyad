@@ -61,6 +61,17 @@ describe("native change tracking", () => {
     expect(deps.trackMutation).toHaveBeenCalledTimes(1);
   });
 
+  it("checks for changes after the user's own MCP tools, not Dyad's", async () => {
+    const { git, deps, tracker } = setup();
+    await tracker.start();
+    git.tree = "edited";
+    // Dyad's own tools count their changes themselves.
+    await tracker.afterTool("mcp__dyad__run_build", {});
+    expect(deps.trackMutation).not.toHaveBeenCalled();
+    await tracker.afterTool("mcp__filesystem__write_file", { path: "a.ts" });
+    expect(deps.trackMutation).toHaveBeenCalledTimes(1);
+  });
+
   it("sees a change Claude committed itself and scans files since the start", async () => {
     const { git, deps, tracker } = setup({ supabase: true });
     await tracker.start();

@@ -319,7 +319,8 @@ function dotenvRoots(workspace: NativeWorkspaceContext): string[] {
 }
 
 /** The app whose `.dyad/media` folder holds `file`. */
-const MEDIA_FILE = /^(.*)[\\/]\.dyad[\\/]media[\\/]/;
+// Case-insensitive, as Windows and macOS paths are.
+const MEDIA_FILE = /^(.*)[\\/]\.dyad[\\/]media[\\/]/i;
 
 /**
  * Uploaded files are stored under a hash, so an uploaded .env file is known

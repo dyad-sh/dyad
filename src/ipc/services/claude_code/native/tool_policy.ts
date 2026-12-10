@@ -95,10 +95,15 @@ export const NATIVE_FILE_READ_TOOLS = new Set(["Read", "Grep", "Glob", "LS"]);
 /** Tools that run arbitrary commands and may change any file. */
 export const NATIVE_SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
 
-/** A tool from an MCP server the user set up, not Dyad's own. It may change
- * files, like a shell command. */
-export function isUserMcpTool(toolName: string): boolean {
-  return toolName.startsWith("mcp__") && !toolName.startsWith("mcp__dyad__");
+/**
+ * A shell command, or a tool from an MCP server the user set up (not Dyad's
+ * own): either may change files without saying which, so Git decides.
+ */
+export function mayChangeFilesUntracked(toolName: string): boolean {
+  return (
+    NATIVE_SHELL_TOOLS.has(toolName) ||
+    (toolName.startsWith("mcp__") && !toolName.startsWith("mcp__dyad__"))
+  );
 }
 
 /**

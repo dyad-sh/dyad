@@ -15,7 +15,7 @@ import {
 import { readsAttachment } from "./attachments";
 import { nativeToolConsent } from "./consent_rules";
 import type { NativeShellLocks } from "./shell_locks";
-import { NATIVE_SHELL_TOOLS, isUserMcpTool } from "./tool_policy";
+import { NATIVE_SHELL_TOOLS, mayChangeFilesUntracked } from "./tool_policy";
 
 /** Hook callback ids Dyad registers in `initialize`. */
 export const NATIVE_HOOK_IDS = {
@@ -122,6 +122,13 @@ export function createNativeControlHandler({
       // Nothing waits on a command while a person decides about it.
       if (parsed.tool_use_id) shellLocks?.pause(parsed.tool_use_id);
       const allowAfterClaims = async () => {
+        // The path or the app may have changed while the user decided.
+        const stale = await nativeToolRefusal(
+          workspace,
+          parsed.tool_name,
+          parsed.input,
+        );
+        if (stale) return { behavior: "deny", message: stale };
         const refused = await holdShell(
           parsed.tool_name,
           parsed.tool_use_id,
@@ -245,8 +252,7 @@ export function createNativeControlHandler({
       if (parsed.callback_id === NATIVE_HOOK_IDS.PostToolUseFailure[0]) {
         if (parsed.tool_use_id) shellLocks?.release(parsed.tool_use_id);
         // A failed edit changed nothing; a failed command may have.
-        if (!NATIVE_SHELL_TOOLS.has(toolName) && !isUserMcpTool(toolName))
-          return {};
+        if (!mayChangeFilesUntracked(toolName)) return {};
         const note = await mutations.afterTool(toolName, input, {
           failed: true,
         });

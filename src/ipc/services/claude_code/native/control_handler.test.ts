@@ -19,6 +19,7 @@ vi.mock("@/user_input/main", () => ({
 }));
 
 import { createNativeControlHandler } from "./control_handler";
+import { nativeToolRefusal } from "./workspace_rules";
 import { nativeToolConsent } from "./consent_rules";
 import { createNativeShellLocks, type NativeShellLocks } from "./shell_locks";
 
@@ -112,6 +113,20 @@ describe("saved Dyad approvals in native turns", () => {
     await answer(preTool("Write"), signal);
     expect(await answer(canUse("Write"), signal)).toMatchObject({
       behavior: "deny",
+    });
+  });
+
+  it("checks the workspace rules again once the user approves", async () => {
+    settings.agentToolConsents = { write_file: "ask" };
+    const answer = handler();
+    await answer(preTool("Write"), signal);
+    // A symlink was pointed at another app while the user decided.
+    vi.mocked(nativeToolRefusal).mockResolvedValueOnce(
+      "This file belongs to a different Dyad app.",
+    );
+    expect(await answer(canUse("Write"), signal)).toEqual({
+      behavior: "deny",
+      message: "This file belongs to a different Dyad app.",
     });
   });
 
@@ -221,6 +236,15 @@ describe("shell claims in native turns", () => {
     expect(locks.isHeld("toolu_1")).toBe(false);
     expect(await answer(failed("Edit"), signal)).toEqual({});
     expect(afterTool).toHaveBeenCalledTimes(1);
+    // The user's own MCP tool may have changed files too; Dyad's may not.
+    await answer(failed("mcp__filesystem__write_file"), signal);
+    await answer(failed("mcp__dyad__run_build"), signal);
+    expect(afterTool).toHaveBeenCalledTimes(2);
+    expect(afterTool).toHaveBeenLastCalledWith(
+      "mcp__filesystem__write_file",
+      { command: "ls" },
+      { failed: true },
+    );
   });
 
   it("lets go while auto mode asks on the generic card", async () => {

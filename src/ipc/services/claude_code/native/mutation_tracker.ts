@@ -11,11 +11,7 @@ import {
 } from "@/pro/main/ipc/handlers/local_agent/tools/run_pre_commit";
 import { deployAllFunctionsIfNeeded } from "@/pro/main/ipc/handlers/local_agent/processors/file_operations";
 import { execGit } from "@/ipc/utils/git_utils";
-import {
-  NATIVE_FILE_EDIT_TOOLS,
-  NATIVE_SHELL_TOOLS,
-  isUserMcpTool,
-} from "./tool_policy";
+import { NATIVE_FILE_EDIT_TOOLS, mayChangeFilesUntracked } from "./tool_policy";
 
 const logger = log.scope("claude_code_native");
 
@@ -306,7 +302,7 @@ export function createNativeMutationTracker(
         deps.trackMutation(ctx, true);
         countedSinceCheck = true;
         dirty = true;
-      } else if (NATIVE_SHELL_TOOLS.has(toolName) || isUserMcpTool(toolName)) {
+      } else if (mayChangeFilesUntracked(toolName)) {
         dirty = true;
       } else {
         return undefined;

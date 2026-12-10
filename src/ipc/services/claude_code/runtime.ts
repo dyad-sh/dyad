@@ -961,15 +961,24 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     });
     // A process the CLI started can keep its output open after the CLI
     // exits, which delays "close" until it ends. Stop the group now.
+    let outputTimer: ReturnType<typeof setTimeout> | undefined;
     child.once("exit", () => {
       if (turn.native && process.platform !== "win32" && child.pid)
         void stopProcessGroup(child.pid);
+      // Dyad cannot reach a process outside the group (or any process on
+      // Windows once the CLI is gone). After a grace period to read what the
+      // CLI wrote, stop waiting for it to close the output.
+      outputTimer = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, CLI_OUTPUT_CLOSE_GRACE_MS);
     });
     child.once("close", (code) => {
       running.delete(child);
       turn.signal.removeEventListener("abort", abort);
       if (killTimer) clearTimeout(killTimer);
       if (interruptTimer) clearTimeout(interruptTimer);
+      if (outputTimer) clearTimeout(outputTimer);
       if (resultStopTimer) clearTimeout(resultStopTimer);
       cliExited = true;
       for (const controller of controlRequests.values())
@@ -1122,6 +1131,7 @@ export async function removeStaleGitIndexLock(
 /** How long a native turn's leftover background processes get to exit after
  * SIGTERM before they are killed. */
 const PROCESS_GROUP_STOP_GRACE_MS = 1_500;
+const CLI_OUTPUT_CLOSE_GRACE_MS = 5_000;
 
 /**
  * Stop every process left in a POSIX process group whose leader has exited,

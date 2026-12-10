@@ -80,13 +80,15 @@ async function runTurn() {
   }
   write(init);
   // --fake-crash-holding-output: the CLI starts a child that shares its
-  // stdout, then exits before any result.
+  // stdout, then exits before any result. With --fake-detached-holder the
+  // child leaves the process group, so stopping the group misses it.
   if (args.includes("--fake-crash-holding-output")) {
     const holder = spawn(
       process.execPath,
       ["-e", "setInterval(() => {}, 1000)"],
       {
         stdio: ["ignore", "inherit", "inherit"],
+        detached: args.includes("--fake-detached-holder"),
       },
     );
     const holderPidFile = flag("--fake-pid-file");

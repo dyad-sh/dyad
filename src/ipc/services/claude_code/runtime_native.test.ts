@@ -232,6 +232,41 @@ describe("native Claude Code turns", () => {
     30_000,
   );
 
+  it("settles when a process Dyad cannot stop keeps the CLI's output open", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
+    directories.push(directory);
+    const pidFile = path.join(directory, "holder.pid");
+    try {
+      await expect(
+        runClaudeTurn({
+          cwd: directory,
+          prompt: "crash",
+          model: "sonnet",
+          sessionId: "session-crash-detached",
+          resume: false,
+          signal: new AbortController().signal,
+          mcpConfigPath: path.join(directory, "mcp.json"),
+          native,
+          command: {
+            executable: process.execPath,
+            args: [
+              fakeCli,
+              "--fake-pid-file",
+              pidFile,
+              "--fake-crash-holding-output",
+              "--fake-detached-holder",
+            ],
+          },
+          onEvent: async () => {},
+          onControlRequest: async () => ({}),
+        }),
+      ).rejects.toThrow();
+    } finally {
+      const pid = Number(await readFile(pidFile, "utf8").catch(() => ""));
+      if (pid && isAlive(pid)) process.kill(pid);
+    }
+  }, 30_000);
+
   it("settles a stopped turn only after its running hook handlers finish", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
     directories.push(directory);

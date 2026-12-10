@@ -79,12 +79,14 @@ describe("nativeToolConsent", () => {
     });
   });
 
-  it("applies the read and search settings to Claude Code's read tools", () => {
+  it("applies the read, search and subagent settings to Claude Code's tools", () => {
     for (const [tool, dyadTool] of [
       ["Read", "read_file"],
       ["Grep", "grep"],
       ["Glob", "list_files"],
       ["LS", "list_files"],
+      ["Task", "spawn_agent"],
+      ["Agent", "spawn_agent"],
     ]) {
       expect(nativeToolConsent(tool, { [dyadTool]: "never" }).kind).toBe(
         "deny",

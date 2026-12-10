@@ -23,6 +23,8 @@ export const NATIVE_TOOL_CONSENT_SOURCE: Readonly<Record<string, string>> = {
   Grep: "grep",
   Glob: "list_files",
   LS: "list_files",
+  Task: "spawn_agent",
+  Agent: "spawn_agent",
 };
 
 export type NativeConsentDecision =

@@ -112,4 +112,54 @@ export default defineConfig({
       appPath,
     });
   });
+
+  it("installs Nitro before adding its Vite plugin", async () => {
+    let configDuringInstall = "";
+    installPackagesMock.mockImplementation(async () => {
+      configDuringInstall = await fs.readFile(
+        path.join(appPath, "vite.config.ts"),
+        "utf8",
+      );
+      return { warningMessages: [] };
+    });
+
+    await ensureNitroOnViteApp(appPath);
+
+    expect(configDuringInstall).not.toContain('from "nitro/vite"');
+    expect(
+      await fs.readFile(path.join(appPath, "vite.config.ts"), "utf8"),
+    ).toContain('from "nitro/vite"');
+  });
+
+  it("does not install Nitro when the Vite config cannot be patched", async () => {
+    const viteConfigPath = path.join(appPath, "vite.config.ts");
+    const unpatchable = `export default {
+  plugins: [],
+};
+`;
+    await fs.writeFile(viteConfigPath, unpatchable, "utf8");
+
+    await expect(ensureNitroOnViteApp(appPath)).rejects.toThrow("defineConfig");
+
+    expect(installPackagesMock).not.toHaveBeenCalled();
+    expect(await fs.readFile(viteConfigPath, "utf8")).toBe(unpatchable);
+  });
+
+  it("leaves Vite config and package state unchanged when install fails", async () => {
+    const viteConfigPath = path.join(appPath, "vite.config.ts");
+    const packageJsonPath = path.join(appPath, "package.json");
+    const originalViteConfig = await fs.readFile(viteConfigPath, "utf8");
+    const originalPackageJson = '{"name":"demo"}\n';
+    await fs.writeFile(packageJsonPath, originalPackageJson, "utf8");
+    installPackagesMock.mockRejectedValue(new Error("install failed"));
+
+    await expect(ensureNitroOnViteApp(appPath)).rejects.toThrow(
+      "install failed",
+    );
+
+    expect(await fs.readFile(viteConfigPath, "utf8")).toBe(originalViteConfig);
+    expect(await fs.readFile(packageJsonPath, "utf8")).toBe(
+      originalPackageJson,
+    );
+  });
 });

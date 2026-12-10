@@ -94,33 +94,48 @@ export function redactProviderErrorMessage(text: string): string {
   // through to its end (`&token=123@host`), which would take the `@` that
   // `URL_USERINFO` needs and leave the password's prefix behind. Query
   // parameters go next, before `SECRET_ASSIGNMENT` stops a value at a `,`.
-  return boundProviderErrorText(text)
+  const withoutHeaders = boundProviderErrorText(text)
     .replaceAll(URL_USERINFO, `$1${REDACTED}@`)
     .replaceAll(URL_QUERY_SECRET, `$1${REDACTED}`)
-    .replaceAll(CREDENTIAL_HEADER, `$1$2${REDACTED}`)
-    .replaceAll(
-      SECRET_ASSIGNMENT,
-      (
-        match,
-        quote: string,
-        name: string,
-        separator: string,
-        value: string,
-      ) => {
-        const valueQuote = value[0] === '"' || value[0] === "'" ? value[0] : "";
-        if (
-          !quote &&
-          !valueQuote &&
-          !separator.includes("=") &&
-          !CREDENTIAL_LIKE_VALUE.test(value)
-        ) {
-          return match;
-        }
-        return `${quote}${name}${quote}${separator}${valueQuote}${REDACTED}${valueQuote}`;
-      },
-    )
+    .replaceAll(CREDENTIAL_HEADER, `$1$2${REDACTED}`);
+  return redactSecretAssignments(withoutHeaders)
     .replaceAll(BEARER_TOKEN, `Bearer ${REDACTED}`)
     .replaceAll(TOKEN_SHAPE, REDACTED);
+}
+
+/**
+ * Redacts every `SECRET_ASSIGNMENT` value, except the prose that
+ * `CREDENTIAL_LIKE_VALUE` keeps. A kept match is scanned again from its
+ * value, because the value may begin another assignment: in
+ * `Invalid token: password='secret123'` the match `token: password=` is
+ * prose, and resuming after it, as `replaceAll` does, would skip the quoted
+ * password.
+ */
+function redactSecretAssignments(text: string): string {
+  const assignment = new RegExp(SECRET_ASSIGNMENT);
+  let redacted = "";
+  let copiedUpTo = 0;
+  for (
+    let match = assignment.exec(text);
+    match;
+    match = assignment.exec(text)
+  ) {
+    const [whole, quote = "", name = "", separator = "", value = ""] = match;
+    const valueQuote = value[0] === '"' || value[0] === "'" ? value[0] : "";
+    if (
+      !quote &&
+      !valueQuote &&
+      !separator.includes("=") &&
+      !CREDENTIAL_LIKE_VALUE.test(value)
+    ) {
+      // The name is never empty, so the scan still moves forward.
+      assignment.lastIndex = match.index + whole.length - value.length;
+      continue;
+    }
+    redacted += `${text.slice(copiedUpTo, match.index)}${quote}${name}${quote}${separator}${valueQuote}${REDACTED}${valueQuote}`;
+    copiedUpTo = match.index + whole.length;
+  }
+  return redacted + text.slice(copiedUpTo);
 }
 
 /**

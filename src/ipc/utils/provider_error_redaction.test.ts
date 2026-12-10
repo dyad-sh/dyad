@@ -70,6 +70,18 @@ describe("redactProviderErrorMessage", () => {
       `password: '[redacted]' secret: "[redacted]" ok`,
     ],
     [
+      // `token: password=` is kept as prose, so its value must be scanned
+      // again for the assignment it begins.
+      "a quoted assignment inside a prose colon field",
+      "Invalid token: password='secret123'",
+      "Invalid token: password='[redacted]'",
+    ],
+    [
+      "assignments inside prose colon fields without a digit",
+      `Invalid token: password=hunter key: secret="open sesame" ok`,
+      `Invalid token: password=[redacted] key: secret="[redacted]" ok`,
+    ],
+    [
       "secret query parameters",
       "https://example.com/cb?code=oauth-code&state=xyz&access_token=tok-1#frag",
       "https://example.com/cb?code=[redacted]&state=xyz&access_token=[redacted]",

@@ -78,6 +78,23 @@ describe("nativeToolConsent", () => {
       kind: "allow",
     });
   });
+
+  it("applies the read and search settings to Claude Code's read tools", () => {
+    for (const [tool, dyadTool] of [
+      ["Read", "read_file"],
+      ["Grep", "grep"],
+      ["Glob", "list_files"],
+      ["LS", "list_files"],
+    ]) {
+      expect(nativeToolConsent(tool, { [dyadTool]: "never" }).kind).toBe(
+        "deny",
+      );
+      expect(nativeToolConsent(tool, { [dyadTool]: "ask" })).toEqual({
+        kind: "ask",
+        dyadTool,
+      });
+    }
+  });
 });
 
 describe("saved Dyad approvals in native turns", () => {

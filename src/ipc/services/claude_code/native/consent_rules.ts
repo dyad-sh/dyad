@@ -19,6 +19,10 @@ export const NATIVE_TOOL_CONSENT_SOURCE: Readonly<Record<string, string>> = {
   MultiEdit: "search_replace",
   WebSearch: "web_search",
   WebFetch: "web_fetch",
+  Read: "read_file",
+  Grep: "grep",
+  Glob: "list_files",
+  LS: "list_files",
 };
 
 export type NativeConsentDecision =

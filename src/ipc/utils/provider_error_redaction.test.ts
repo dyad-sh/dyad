@@ -64,9 +64,25 @@ describe("redactProviderErrorMessage", () => {
       "password='[redacted]'\nnext line",
     ],
     [
+      // The digit check that keeps prose applies only when nothing is quoted.
+      "quoted colon field values without a digit",
+      `password: 'correct-horse-battery-staple' secret: "open sesame" ok`,
+      `password: '[redacted]' secret: "[redacted]" ok`,
+    ],
+    [
       "secret query parameters",
       "https://example.com/cb?code=oauth-code&state=xyz&access_token=tok-1#frag",
       "https://example.com/cb?code=[redacted]&state=xyz&access_token=[redacted]",
+    ],
+    [
+      "a query parameter password holding a comma",
+      "could not connect to postgresql://example.com/db?password=firstpart,secondpart",
+      "could not connect to postgresql://example.com/db?password=[redacted]",
+    ],
+    [
+      "query parameter values holding a semicolon and an apostrophe",
+      "https://example.com/cb?code=first;second&state=xyz&access_token=a'b,c&next=1",
+      "https://example.com/cb?code=[redacted]&state=xyz&access_token=[redacted]&next=1",
     ],
     [
       "bare JWT",
@@ -127,6 +143,7 @@ describe("redactProviderErrorMessage", () => {
     "status_code=400 error_code=invalid_redirect token_type=bearer",
     "Bearer authentication required",
     "See https://supabase.com/docs/guides/auth/redirect-urls for details",
+    "https://example.com/cb?state=a,b;c&error_code=invalid_request&error=access_denied",
     "getaddrinfo ENOTFOUND api.supabase.com",
     "User owner@example.com lacks access to project abcdefghijklmnop",
     '{"redirect_to":"https://example.com","email":"owner@example.com"}',
@@ -176,6 +193,21 @@ describe("redactProviderErrorMessage", () => {
         `${padding}postgresql://dbuser:firstpart${delimiter}secondpart1234567890@example.com/db`,
       );
       expect(result).toBe(padding);
+    },
+  );
+
+  it.each([",", ";", "'"])(
+    "redacts a query credential the input bound cuts after a %s in its value",
+    (delimiter) => {
+      // The cut falls in `secondpart`, so the walk back to a value delimiter
+      // keeps `?password=firstpart` and the delimiter after it.
+      const padding = paddingOf(3950);
+      const result = redactProviderErrorMessage(
+        `${padding}postgresql://example.com/db?password=firstpart${delimiter}secondpart1234567890`,
+      );
+      expect(result).toBe(
+        `${padding}postgresql://example.com/db?password=[redacted]`,
+      );
     },
   );
 

@@ -14,21 +14,39 @@ const VALUE_DELIMITER = /[\s"',;&]/;
 const CREDENTIAL_HEADER =
   /\b((?:proxy-)?authorization|set-cookie|cookie|(?:x-)?api-?key)(\s*:\s*)[^\r\n]*/gi;
 
-/**
- * `name=value` or `name: value` where the name ends in a word that marks a
- * secret; an unquoted `name: value` only counts when the value passes
- * `CREDENTIAL_LIKE_VALUE`. A quoted value may lack its closing quote (cut-off
- * provider text), so it then runs to the end of the line.
- */
-const SECRET_ASSIGNMENT =
-  /(?<![\w.-])(["']?)([\w.-]*?(?:key|token|secret|password|passwd|pwd|credentials?|cookie|authorization|signature|jwt))\1(\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|(?:Bearer|Basic|Token)\s+[^\s"',;&]+|[^\s"',;&]+)/gi;
+/** A field name that ends in a word marking a secret. */
+const SECRET_NAME = String.raw`[\w.-]*?(?:key|token|secret|password|passwd|pwd|credentials?|cookie|authorization|signature|jwt)`;
 
 /**
- * Whether an unquoted `name: value` holds a credential. Credentials carry a
- * digit; prose such as "Invalid token: it has expired" or GoTrue's "Invalid
- * Refresh Token: Refresh Token Not Found" does not, and keeps its explanation.
+ * `name=value` or `name: value` where the name is a `SECRET_NAME`; a
+ * `name: value` with neither the name nor the value quoted only counts when
+ * the value passes `CREDENTIAL_LIKE_VALUE`. A quoted value may lack its
+ * closing quote (cut-off provider text), so it then runs to the end of the
+ * line.
+ */
+const SECRET_ASSIGNMENT = new RegExp(
+  String.raw`(?<![\w.-])(["']?)(${SECRET_NAME})\1(\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|(?:Bearer|Basic|Token)\s+[^\s"',;&]+|[^\s"',;&]+)`,
+  "gi",
+);
+
+/**
+ * Whether a `name: value` with nothing quoted holds a credential. Credentials
+ * carry a digit; prose such as "Invalid token: it has expired" or GoTrue's
+ * "Invalid Refresh Token: Refresh Token Not Found" does not, and keeps its
+ * explanation. A quoted value is redacted whatever it holds: a passphrase
+ * such as `password: 'correct-horse-battery-staple'` has no digit.
  */
 const CREDENTIAL_LIKE_VALUE = /\d/;
+
+/**
+ * A secret query parameter, OAuth authorization codes included. Its value
+ * may legally hold `'`, `,` and `;`, so it ends only where the parameter or
+ * the URL does, not at the prose delimiters `SECRET_ASSIGNMENT` stops at.
+ */
+const URL_QUERY_SECRET = new RegExp(
+  String.raw`([?&](?:${SECRET_NAME}|code)=)[^&#\s"<>]+`,
+  "gi",
+);
 
 /** A bearer credential; real tokens contain a digit or punctuation. */
 const BEARER_TOKEN =
@@ -61,9 +79,6 @@ const URL_USERINFO = new RegExp(
 /** Characters of a URL scheme, read back from its `://`. */
 const URL_SCHEME_CHAR = /[a-z0-9+.-]/i;
 
-/** OAuth authorization codes in query strings. */
-const OAUTH_CODE_PARAM = /([?&]code=)[^&#\s"'<>]+/gi;
-
 /**
  * Removes credentials from a provider's (Supabase, Neon) error text before it
  * is shown in the renderer, while keeping the explanation, status, URLs and
@@ -77,9 +92,11 @@ const OAUTH_CODE_PARAM = /([?&]code=)[^&#\s"'<>]+/gi;
 export function redactProviderErrorMessage(text: string): string {
   // URL userinfo goes first: a password may hold text another pattern redacts
   // through to its end (`&token=123@host`), which would take the `@` that
-  // `URL_USERINFO` needs and leave the password's prefix behind.
+  // `URL_USERINFO` needs and leave the password's prefix behind. Query
+  // parameters go next, before `SECRET_ASSIGNMENT` stops a value at a `,`.
   return boundProviderErrorText(text)
     .replaceAll(URL_USERINFO, `$1${REDACTED}@`)
+    .replaceAll(URL_QUERY_SECRET, `$1${REDACTED}`)
     .replaceAll(CREDENTIAL_HEADER, `$1$2${REDACTED}`)
     .replaceAll(
       SECRET_ASSIGNMENT,
@@ -90,20 +107,20 @@ export function redactProviderErrorMessage(text: string): string {
         separator: string,
         value: string,
       ) => {
+        const valueQuote = value[0] === '"' || value[0] === "'" ? value[0] : "";
         if (
           !quote &&
+          !valueQuote &&
           !separator.includes("=") &&
           !CREDENTIAL_LIKE_VALUE.test(value)
         ) {
           return match;
         }
-        const valueQuote = value[0] === '"' || value[0] === "'" ? value[0] : "";
         return `${quote}${name}${quote}${separator}${valueQuote}${REDACTED}${valueQuote}`;
       },
     )
     .replaceAll(BEARER_TOKEN, `Bearer ${REDACTED}`)
-    .replaceAll(TOKEN_SHAPE, REDACTED)
-    .replaceAll(OAUTH_CODE_PARAM, `$1${REDACTED}`);
+    .replaceAll(TOKEN_SHAPE, REDACTED);
 }
 
 /**

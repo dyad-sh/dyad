@@ -217,15 +217,19 @@ describe("native change tracking", () => {
       else ctx.pendingFunctionDeploys.push("hello");
       return undefined;
     });
+    let entries = new Set(["hello"]);
+    deps.functionEntries.mockImplementation(async () => entries);
     await tracker.start();
     git.tree = "deployed";
     await tracker.afterTool("Write", {
       file_path: "supabase/functions/hello/index.ts",
     });
+    entries = new Set();
     git.tree = "deleted";
     await tracker.afterTool("Bash", {
       command: "rm -r supabase/functions/hello",
     });
+    entries = new Set(["hello"]);
     git.tree = "recreated";
     await tracker.afterTool("Write", {
       file_path: "supabase/functions/hello/index.ts",
@@ -490,6 +494,82 @@ describe("native change tracking", () => {
     await tracker.afterTool("Edit", { file_path: "README.md" });
     expect(deps.deployFunctions).toHaveBeenCalledTimes(1);
     expect(ctx.pendingFunctionDeletes).toEqual([]);
+  });
+
+  function deleteScheduler(
+    ctx: { pendingFunctionDeletes: string[] },
+    deps: ReturnType<typeof setup>["deps"],
+    entries: () => Set<string>,
+  ) {
+    deps.functionEntries.mockImplementation(async () => entries());
+    deps.scheduleSideEffects.mockImplementation((async (
+      _ctx: unknown,
+      start: Set<string> | undefined,
+    ) => {
+      for (const name of start ?? [])
+        if (!entries().has(name) && !ctx.pendingFunctionDeletes.includes(name))
+          ctx.pendingFunctionDeletes.push(name);
+      return undefined;
+    }) as never);
+  }
+
+  it("still deletes a function put back before its first delete ran", async () => {
+    const { git, ctx, deps, tracker } = setup({ supabase: true });
+    let entries = new Set(["hello"]);
+    deleteScheduler(ctx, deps, () => entries);
+    await tracker.start();
+    // A failed command deletes it, so the delete waits.
+    entries = new Set();
+    git.tree = "deleted";
+    await tracker.afterTool(
+      "Bash",
+      { command: "rm -r supabase/functions/hello && false" },
+      { failed: true },
+    );
+    // Put back before the delete runs: Supabase keeps it.
+    entries = new Set(["hello"]);
+    git.tree = "clean";
+    await tracker.afterTool("Bash", { command: "git checkout ." });
+    entries = new Set();
+    git.tree = "deleted-again";
+    await tracker.afterTool("Bash", {
+      command: "rm -r supabase/functions/hello",
+    });
+    expect(
+      (deps.deployFunctions.mock.calls.at(-1) as unknown[])[0],
+    ).toMatchObject({ pendingFunctionDeletes: ["hello"] });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
+  });
+
+  it("deploys a function put back while its delete was running", async () => {
+    const { git, ctx, deps, tracker } = setup({ supabase: true });
+    let entries = new Set(["hello"]);
+    deleteScheduler(ctx, deps, () => entries);
+    let finishDelete: (() => void) | undefined;
+    deps.deployFunctions.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishDelete = () => resolve({ success: true });
+        }),
+    );
+    await tracker.start();
+    entries = new Set();
+    git.tree = "deleted";
+    const deleting = tracker.afterTool("Bash", {
+      command: "rm -r supabase/functions/hello",
+    });
+    await vi.waitFor(() => expect(finishDelete).toBeDefined());
+    // A parallel command puts it back, then fails.
+    entries = new Set(["hello"]);
+    git.tree = "clean";
+    await tracker.afterTool(
+      "Bash",
+      { command: "git checkout . && false" },
+      { failed: true },
+    );
+    finishDelete!();
+    await deleting;
+    expect(ctx.pendingFunctionDeploys).toEqual(["hello"]);
   });
 
   it("does not deploy after a failed command and says so", async () => {

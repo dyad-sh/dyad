@@ -291,7 +291,17 @@ export function createNativeMutationTracker(
       startFunctionEntries?.add(name);
       deletedFunctions.delete(name);
     }
+    // A function put back before or during its delete is still the app's:
+    // keep tracking it and make sure Supabase has it.
+    const present = deletes.length
+      ? await deps.functionEntries(ctx.appPath, "after")
+      : undefined;
     for (const name of deletes) {
+      if (present?.has(name)) {
+        if (!ctx.pendingFunctionDeploys.includes(name))
+          ctx.pendingFunctionDeploys.push(name);
+        continue;
+      }
       deletedFunctions.add(name);
       // Deleted, or kept by settings: later checks must not queue it again.
       startFunctionEntries?.delete(name);

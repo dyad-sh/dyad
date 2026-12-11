@@ -375,6 +375,17 @@ export function createNativeMutationTracker(
       });
       return [note, deployed].filter(Boolean).join("\n") || undefined;
     },
+    /** After Dyad's pre-commit tool, which deletes the deployments of the
+     * functions its hooks removed: putting one back must deploy it again. */
+    async afterPreCommit(): Promise<void> {
+      if (!deployedFingerprints.size) return;
+      const present = await deps.functionEntries(ctx.appPath, "after");
+      for (const name of [...deployedFingerprints.keys()]) {
+        if (present?.has(name)) continue;
+        deployedFingerprints.delete(name);
+        if (present) deletedFunctions.add(name);
+      }
+    },
     /** Mark that something the hooks did not observe (a subagent, a tool
      * Dyad does not know) may have changed files. */
     markDirty() {

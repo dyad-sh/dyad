@@ -526,6 +526,10 @@ export class ClaudeCodeModel implements LanguageModelV3 {
             } finally {
               ctx.abortSignal = runSignal;
             }
+            if (mutations && name === "run_pre_commit")
+              await mutations.afterPreCommit().catch((error) => {
+                log.warn("Failed to check functions after pre-commit", error);
+              });
             if (cancellation.aborted && !runSignal.aborted) {
               // Tell the user why their pending input vanished: the result
               // below goes to a request the CLI already abandoned.

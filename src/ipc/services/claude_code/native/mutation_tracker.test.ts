@@ -240,6 +240,40 @@ describe("native change tracking", () => {
     });
   });
 
+  it("deploys a function again when restored after pre-commit deleted it", async () => {
+    const { git, ctx, deps, tracker, functionFiles } = setup({
+      supabase: true,
+    });
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    let entries = new Set(["hello"]);
+    deps.functionEntries.mockImplementation(async () => entries);
+    await tracker.start();
+    functionFiles.hello = "v2";
+    git.tree = "edited";
+    await tracker.afterTool("Write", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(1);
+    // The pre-commit tool's hook removed it and Dyad deleted its deployment.
+    entries = new Set();
+    delete functionFiles.hello;
+    git.tree = "deleted";
+    await tracker.afterPreCommit();
+    entries = new Set(["hello"]);
+    functionFiles.hello = "v2";
+    git.tree = "edited";
+    await tracker.afterTool("Write", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
+    expect((deps.deployFunctions.mock.calls[1] as unknown[])[0]).toMatchObject({
+      pendingFunctionDeploys: ["hello"],
+    });
+  });
+
   it("deploys a function again when it is put back as it was", async () => {
     const { git, ctx, deps, tracker, functionFiles } = setup({
       supabase: true,

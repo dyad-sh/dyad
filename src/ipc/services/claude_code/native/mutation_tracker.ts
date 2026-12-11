@@ -292,22 +292,26 @@ export function createNativeMutationTracker(
       deletedFunctions.delete(name);
     }
     // A function put back before or during its delete is still the app's:
-    // keep tracking it and make sure Supabase has it.
+    // keep tracking it and make sure Supabase has it. When Dyad cannot tell
+    // which functions exist, the deletes stay queued: running them again
+    // deploys a restored function and skips one that is already gone.
     const present = deletes.length
       ? await deps.functionEntries(ctx.appPath, "after")
       : undefined;
-    for (const name of deletes) {
-      if (present?.has(name)) {
-        if (!ctx.pendingFunctionDeploys.includes(name))
-          ctx.pendingFunctionDeploys.push(name);
-        continue;
+    if (present) {
+      for (const name of deletes) {
+        if (present.has(name)) {
+          if (!ctx.pendingFunctionDeploys.includes(name))
+            ctx.pendingFunctionDeploys.push(name);
+          continue;
+        }
+        deletedFunctions.add(name);
+        // Deleted, or kept by settings: later checks must not queue it again.
+        startFunctionEntries?.delete(name);
       }
-      deletedFunctions.add(name);
-      // Deleted, or kept by settings: later checks must not queue it again.
-      startFunctionEntries?.delete(name);
+      if (ctx.pendingFunctionDeletes)
+        removeAll(ctx.pendingFunctionDeletes, deletes);
     }
-    if (ctx.pendingFunctionDeletes)
-      removeAll(ctx.pendingFunctionDeletes, deletes);
     const deployed = deploys.length
       ? `Dyad deployed the Supabase function(s) ${deploys.join(", ")}.`
       : "";

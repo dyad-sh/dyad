@@ -572,6 +572,21 @@ describe("native change tracking", () => {
     expect(ctx.pendingFunctionDeploys).toEqual(["hello"]);
   });
 
+  it("keeps a delete queued when Dyad cannot tell which functions exist", async () => {
+    const { git, ctx, deps, tracker } = setup({ supabase: true });
+    let entries = new Set(["hello"]);
+    deleteScheduler(ctx, deps, () => entries);
+    await tracker.start();
+    entries = new Set();
+    deps.functionEntries.mockImplementation(async () => undefined as never);
+    git.tree = "deleted";
+    await tracker.afterTool("Bash", {
+      command: "rm -r supabase/functions/hello",
+    });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(1);
+    expect(ctx.pendingFunctionDeletes).toEqual(["hello"]);
+  });
+
   it("does not deploy after a failed command and says so", async () => {
     const { git, ctx, deps, tracker } = setup({ supabase: true });
     deps.scheduleSideEffects.mockImplementation(async () => {

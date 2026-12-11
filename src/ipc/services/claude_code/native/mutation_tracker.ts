@@ -378,10 +378,15 @@ export function createNativeMutationTracker(
     /** After Dyad's pre-commit tool, which deletes the deployments of the
      * functions its hooks removed: putting one back must deploy it again. */
     async afterPreCommit(): Promise<void> {
-      if (!deployedFingerprints.size) return;
+      const known = new Set([
+        ...deployedFingerprints.keys(),
+        ...(startFunctionEntries ?? []),
+      ]);
+      if (!known.size) return;
       const present = await deps.functionEntries(ctx.appPath, "after");
-      for (const name of [...deployedFingerprints.keys()]) {
+      for (const name of known) {
         if (present?.has(name)) continue;
+        // Forgetting a deployment can only cause an extra deploy.
         deployedFingerprints.delete(name);
         if (present) deletedFunctions.add(name);
       }

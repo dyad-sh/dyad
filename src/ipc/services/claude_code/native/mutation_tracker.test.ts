@@ -274,6 +274,27 @@ describe("native change tracking", () => {
     });
   });
 
+  it("deploys a function from an earlier turn restored after pre-commit deleted it", async () => {
+    const { git, deps, tracker } = setup({ supabase: true });
+    // Restored as it was when the turn began: nothing shows as changed.
+    deps.scheduleSideEffects.mockImplementation(async () => undefined);
+    let entries = new Set(["hello"]);
+    deps.functionEntries.mockImplementation(async () => entries);
+    await tracker.start();
+    entries = new Set();
+    git.tree = "deleted";
+    await tracker.afterPreCommit();
+    entries = new Set(["hello"]);
+    git.tree = "clean";
+    await tracker.afterTool("Write", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(1);
+    expect((deps.deployFunctions.mock.calls[0] as unknown[])[0]).toMatchObject({
+      pendingFunctionDeploys: ["hello"],
+    });
+  });
+
   it("deploys a function again when it is put back as it was", async () => {
     const { git, ctx, deps, tracker, functionFiles } = setup({
       supabase: true,

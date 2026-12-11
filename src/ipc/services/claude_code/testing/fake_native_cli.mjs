@@ -163,6 +163,11 @@ async function runTurn() {
     parent_tool_use_id: null,
     event: { delta: { type: "text_delta", text: "started" } },
   });
+  // --fake-burst-before-result: about 80 KB of events just before the
+  // result, more than one read of the CLI's output.
+  if (args.includes("--fake-burst-before-result"))
+    for (let i = 0; i < 40; i++)
+      write({ type: "system", subtype: "fake_burst", text: "x".repeat(2_000) });
   write({
     type: "result",
     subtype: "success",

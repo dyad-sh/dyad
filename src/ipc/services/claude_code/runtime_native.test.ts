@@ -350,6 +350,61 @@ describe("native Claude Code turns", () => {
     }
   }, 30_000);
 
+  it("reads the CLI's last output while a slow handler holds it back", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
+    directories.push(directory);
+    const pidFile = path.join(directory, "background.pid");
+    const seen: string[] = [];
+    let slowed = false;
+    try {
+      // The CLI exits right after its result while a child keeps the
+      // output open, and handling the burst before the result takes longer
+      // than the 5 s wait.
+      await runClaudeTurn({
+        cwd: directory,
+        prompt: "start a watcher",
+        model: "sonnet",
+        sessionId: "session-burst",
+        resume: false,
+        signal: new AbortController().signal,
+        mcpConfigPath: path.join(directory, "mcp.json"),
+        native,
+        command: {
+          executable: process.execPath,
+          args: [
+            fakeCli,
+            "--fake-pid-file",
+            pidFile,
+            "--fake-exit-after-result",
+            "--fake-child-holds-output",
+            "--fake-burst-before-result",
+          ],
+        },
+        onEvent: async (event) => {
+          seen.push(event.type);
+          if (event.subtype === "fake_burst" && !slowed) {
+            slowed = true;
+            await new Promise((resolve) => setTimeout(resolve, 6_000));
+          }
+        },
+        onControlRequest: async (request) =>
+          request.subtype === "can_use_tool"
+            ? { behavior: "allow", updatedInput: request.input }
+            : {},
+      });
+      expect(seen).toContain("result");
+    } finally {
+      const pid = Number(await readFile(pidFile, "utf8").catch(() => ""));
+      if (pid && isAlive(pid)) {
+        process.kill(pid);
+        await vi.waitFor(() => expect(isAlive(pid)).toBe(false), {
+          timeout: 5_000,
+          interval: 100,
+        });
+      }
+    }
+  }, 30_000);
+
   it("settles a stopped turn only after its running hook handlers finish", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
     directories.push(directory);

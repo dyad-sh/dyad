@@ -975,11 +975,17 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
         void stopProcessGroup(child.pid);
       // Dyad cannot reach a process outside the group (or any process on
       // Windows once the CLI is gone). After a grace period to read what the
-      // CLI wrote, stop waiting for it to close the output.
-      outputTimer = setTimeout(() => {
-        child.stdout?.destroy();
+      // CLI wrote, stop waiting for it to close the output. Output Dyad has
+      // not read yet, held back while slow event handlers run, is read first.
+      const closeOutput = () => {
+        if (child.stdout.isPaused() || child.stdout.readableLength > 0) {
+          outputTimer = setTimeout(closeOutput, 100);
+          return;
+        }
+        child.stdout.destroy();
         child.stderr?.destroy();
-      }, CLI_OUTPUT_CLOSE_GRACE_MS);
+      };
+      outputTimer = setTimeout(closeOutput, CLI_OUTPUT_CLOSE_GRACE_MS);
     });
     child.once("close", (code) => {
       running.delete(child);

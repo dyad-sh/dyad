@@ -149,6 +149,35 @@ describe("saved Dyad approvals in native turns", () => {
     });
   });
 
+  it("applies the saved approval before a rule that shows file contents", async () => {
+    const redacted = "Dyad keeps .env values out. Contents: API_KEY=[redacted]";
+    for (const tool of ["Read", "Grep"]) {
+      const dyadTool = tool === "Read" ? "read_file" : "grep";
+      // "Never": no contents at all.
+      settings.agentToolConsents = { [dyadTool]: "never" };
+      vi.mocked(nativeToolRefusal).mockResolvedValue(redacted);
+      const never = await handler()(preTool(tool), signal);
+      expect(never).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny" },
+      });
+      expect(JSON.stringify(never)).not.toContain("API_KEY");
+      // "Ask": the contents only after the user approves.
+      settings.agentToolConsents = { [dyadTool]: "ask" };
+      requireConsent.mockClear();
+      const answer = handler();
+      expect(await answer(preTool(tool), signal)).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "ask" },
+      });
+      expect(await answer(canUse(tool), signal)).toEqual({
+        behavior: "deny",
+        message: redacted,
+      });
+      expect(requireConsent).toHaveBeenCalledTimes(1);
+      vi.mocked(nativeToolRefusal).mockReset();
+      vi.mocked(nativeToolRefusal).mockResolvedValue(undefined);
+    }
+  });
+
   it("uses the latest setting when the approval request arrives", async () => {
     settings.agentToolConsents = { run_shell: "ask" };
     const answer = handler();

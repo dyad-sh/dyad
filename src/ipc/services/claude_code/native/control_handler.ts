@@ -191,15 +191,9 @@ export function createNativeControlHandler({
       const toolName = parsed.input.tool_name ?? "";
       const input = parsed.input.tool_input ?? {};
       if (parsed.callback_id === NATIVE_HOOK_IDS.PreToolUse[0]) {
-        const reason = await nativeToolRefusal(workspace, toolName, input);
-        if (reason)
-          return {
-            hookSpecificOutput: {
-              hookEventName: "PreToolUse",
-              permissionDecision: "deny",
-              permissionDecisionReason: reason,
-            },
-          };
+        // The saved approval comes first, as for Dyad's own tools: a rule's
+        // answer can carry file contents (a redacted .env). After an
+        // approval card, the rules run again before the tool does.
         const consent = nativeToolConsent(toolName, storedConsents());
         if (consent.kind === "deny")
           return {
@@ -221,6 +215,15 @@ export function createNativeControlHandler({
             },
           };
         }
+        const reason = await nativeToolRefusal(workspace, toolName, input);
+        if (reason)
+          return {
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              permissionDecisionReason: reason,
+            },
+          };
         const refused = await holdShell(toolName, parsed.tool_use_id, signal);
         if (refused)
           return {

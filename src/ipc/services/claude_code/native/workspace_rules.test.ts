@@ -262,6 +262,33 @@ describe("native workspace rules", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "redacts an uploaded .env file reached through a linked folder",
+    async () => {
+      const media = getDyadMediaDir(workspace.appPath);
+      await mkdir(media, { recursive: true });
+      await writeFile(path.join(media, "abc123"), "API_KEY=sk_linked_upload\n");
+      await appendAttachmentManifestEntries(workspace.appPath, [
+        {
+          logicalName: ".env",
+          originalName: ".env",
+          storedFileName: "abc123",
+          mimeType: "text/plain",
+          sizeBytes: 24,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      await symlink(media, path.join(workspace.appPath, "uploads"));
+      const search = await refusal("Grep", {
+        pattern: "API_KEY",
+        path: "uploads",
+        output_mode: "content",
+      });
+      expect(search).toMatch(/did not run this search/);
+      expect(search).not.toContain("sk_linked_upload");
+    },
+  );
+
   it("keeps .env values out of Grep, which searches hidden files", async () => {
     await mkdir(path.join(workspace.appPath, "src"), { recursive: true });
     await writeFile(

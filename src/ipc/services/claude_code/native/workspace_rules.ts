@@ -401,15 +401,26 @@ async function grepRefusal(
     splitGlobs(input.glob).length === 0
   )
     return undefined;
+  // Ripgrep does not follow links below the path it was given, so only
+  // that path can differ from the real one.
+  const realFile = (name: string) => {
+    const listed = path.resolve(workspace.appPath, name);
+    return isInside(listed, written.file)
+      ? path.join(target, path.relative(written.file, listed))
+      : listed;
+  };
   const result = await matchedFiles(
     getRgExecutablePath(),
     workspace.appPath,
     nativeGrepArgs(input, written.file),
     (name) =>
       name === written.file ||
-      isDotenvFilePath(name) ||
-      DYAD_FOLDER.test(name) ||
-      isGitMetadataPath(name),
+      [name, realFile(name)].some(
+        (file) =>
+          isDotenvFilePath(file) ||
+          DYAD_FOLDER.test(file) ||
+          isGitMetadataPath(file),
+      ),
   );
   if ("unchecked" in result)
     return `Dyad could not check which files this search matches (${result.unchecked}), so it did not run it. Search a narrower path, or add "!**/.env*" and "!.git" to the end of the glob.`;
@@ -420,12 +431,7 @@ async function grepRefusal(
   const lists = new Map<string, Promise<Set<string>>>();
   const dotenv: string[] = [];
   for (const name of result.files) {
-    // Ripgrep does not follow links below the path it was given, so only
-    // that path can differ from the real one.
-    const listed = path.resolve(workspace.appPath, name);
-    const file = isInside(listed, written.file)
-      ? path.join(target, path.relative(written.file, listed))
-      : listed;
+    const file = realFile(name);
     if (isGitMetadataPath(path.relative(root, file)))
       return 'Cannot access Git metadata through file tools. This search matches files in a .git folder; add "!.git" to the end of the glob.';
     const referenced = [...workspace.referencedApps].find(([, app]) =>

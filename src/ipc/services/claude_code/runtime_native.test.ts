@@ -317,7 +317,7 @@ describe("native Claude Code turns", () => {
           request.subtype === "can_use_tool"
             ? { behavior: "allow", updatedInput: request.input }
             : {},
-      }).catch(() => {});
+      });
       expect(treeKill).not.toHaveBeenCalled();
     } finally {
       Object.defineProperty(process, "platform", platform);

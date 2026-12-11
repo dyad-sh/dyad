@@ -55,16 +55,21 @@ export interface NativeWorkspaceContext {
 
 const MAX_REDACTED_DOTENV_CHARS = 8_000;
 
-/** Paths are case-insensitive on macOS and Windows by default. */
 /** Path functions for `platform` (tests simulate other platforms). */
 function pathsFor(platform: NodeJS.Platform) {
   if (platform === process.platform) return path;
   return platform === "win32" ? path.win32 : path.posix;
 }
 
-function comparable(p: string, platform = process.platform): string {
+/** Paths are case-insensitive on macOS and Windows by default. On macOS,
+ * `exactCase` keeps case, for volumes formatted case-sensitive. */
+function comparable(
+  p: string,
+  platform: NodeJS.Platform,
+  exactCase: boolean,
+): string {
   const resolved = pathsFor(platform).resolve(p);
-  return platform === "darwin" || platform === "win32"
+  return platform === "win32" || (platform === "darwin" && !exactCase)
     ? resolved.toLowerCase()
     : resolved;
 }
@@ -74,11 +79,12 @@ export function isInside(
   child: string,
   parent: string,
   platform = process.platform,
+  { exactCase = false }: { exactCase?: boolean } = {},
 ): boolean {
   const paths = pathsFor(platform);
   const relative = paths.relative(
-    comparable(parent, platform),
-    comparable(child, platform),
+    comparable(parent, platform, exactCase),
+    comparable(child, platform, exactCase),
   );
   return (
     relative === "" ||
@@ -250,6 +256,16 @@ async function resolvedWorkspace(
   };
 }
 
+/** Whether `file` is in `folder`, with exact case on macOS: on a
+ * case-sensitive volume, another app's folder can differ from the current
+ * app's only in case. Checks that refuse access still ignore case. */
+function isOwnedBy(file: string, folder: string | undefined): boolean {
+  return (
+    folder !== undefined &&
+    isInside(file, folder, process.platform, { exactCase: true })
+  );
+}
+
 async function pathRefusal(
   workspace: NativeWorkspaceContext,
   toolName: string,
@@ -259,7 +275,7 @@ async function pathRefusal(
   const referenced = [...workspace.referencedApps.entries()].find(([, app]) =>
     isInside(file, app),
   );
-  if (referenced && !isInside(file, workspace.appPath)) {
+  if (referenced && !isOwnedBy(file, workspace.appPath)) {
     const [name, appPath] = referenced;
     if (edits)
       return `"${name}" is a referenced app, which is read-only. Only edit files in the current app.`;
@@ -280,7 +296,8 @@ async function pathRefusal(
   const inside = (folder: string | undefined) =>
     folder !== undefined && isInside(file, folder);
   const own =
-    inside(workspace.appPath) || inside(workspace.repairRepositoryPath);
+    isOwnedBy(file, workspace.appPath) ||
+    isOwnedBy(file, workspace.repairRepositoryPath);
   if (edits && !own) {
     if (inside(workspace.originalAppPath))
       return `This chat works in its own copy of the app at ${workspace.appPath}; Dyad merges it into the app's folder when the work is done. Edit the file there instead.`;
@@ -437,7 +454,7 @@ async function grepRefusal(
     const referenced = [...workspace.referencedApps].find(([, app]) =>
       isInside(file, app),
     );
-    if (referenced && !isInside(file, workspace.appPath)) {
+    if (referenced && !isOwnedBy(file, workspace.appPath)) {
       const internal = refusal(() =>
         assertDyadInternalAccessAllowed({
           targetAppPath: referenced[1],

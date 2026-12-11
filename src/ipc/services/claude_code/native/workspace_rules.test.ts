@@ -612,4 +612,33 @@ describe("native workspace rules", () => {
       isInside("C:\\Users\\A\\Apps\\x.ts", "c:\\users\\a\\apps", "win32"),
     ).toBe(true);
   });
+
+  // This file system is case-sensitive, like a Mac volume formatted that way.
+  it.skipIf(process.platform !== "linux")(
+    "keeps apps apart that differ only in case on a case-sensitive Mac volume",
+    async () => {
+      const current = path.join(root, "apps", "Client");
+      const other = path.join(root, "apps", "client");
+      await mkdir(current, { recursive: true });
+      await mkdir(other, { recursive: true });
+      workspace = {
+        ...workspace,
+        appPath: current,
+        otherAppPaths: [other],
+        referencedApps: new Map(),
+      };
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { value: "darwin" });
+      try {
+        expect(
+          await refusal("Write", { file_path: path.join(other, "x.ts") }),
+        ).toMatch(/different Dyad app/);
+        expect(
+          await refusal("Write", { file_path: path.join(current, "x.ts") }),
+        ).toBeUndefined();
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    },
+  );
 });

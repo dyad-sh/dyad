@@ -243,6 +243,25 @@ describe("native workspace rules", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "checks a Grep through a linked folder with the path Claude wrote",
+    async () => {
+      const app = workspace.appPath;
+      await mkdir(path.join(app, "private"), { recursive: true });
+      await writeFile(path.join(app, "private", ".env"), "API_KEY=sk_dir_1\n");
+      await symlink(path.join(app, "private"), path.join(app, "config-link"));
+      // The glob names the link, so it only matches the path as written.
+      const search = await refusal("Grep", {
+        pattern: "API_KEY",
+        path: "config-link",
+        glob: "**/config-link/**",
+        output_mode: "content",
+      });
+      expect(search).toMatch(/did not run this search/);
+      expect(search).not.toContain("sk_dir_1");
+    },
+  );
+
   it("keeps .env values out of Grep, which searches hidden files", async () => {
     await mkdir(path.join(workspace.appPath, "src"), { recursive: true });
     await writeFile(

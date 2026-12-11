@@ -381,9 +381,10 @@ async function grepRefusal(
   written: { file: string; roots: string[] },
 ): Promise<string | undefined> {
   const roots = [...dotenvRoots(workspace), ...written.roots];
-  // Ripgrep follows a symlink Claude names outright, file or folder. A match
-  // is checked at its real path and at the path Claude wrote, so a .env
-  // file reached through a link is still caught.
+  // Ripgrep follows a symlink Claude names outright, file or folder. The
+  // check searches the path Claude wrote, since globs match against it, and
+  // each match is checked at that path and at its real one, so a .env file
+  // reached through a link is still caught.
   const names = (file: string) =>
     isInside(file, target)
       ? [file, path.join(written.file, path.relative(target, file))]
@@ -403,9 +404,9 @@ async function grepRefusal(
   const result = await matchedFiles(
     getRgExecutablePath(),
     workspace.appPath,
-    nativeGrepArgs(input, target),
+    nativeGrepArgs(input, written.file),
     (name) =>
-      name === target ||
+      name === written.file ||
       isDotenvFilePath(name) ||
       DYAD_FOLDER.test(name) ||
       isGitMetadataPath(name),
@@ -419,7 +420,12 @@ async function grepRefusal(
   const lists = new Map<string, Promise<Set<string>>>();
   const dotenv: string[] = [];
   for (const name of result.files) {
-    const file = path.resolve(workspace.appPath, name);
+    // Ripgrep does not follow links below the path it was given, so only
+    // that path can differ from the real one.
+    const listed = path.resolve(workspace.appPath, name);
+    const file = isInside(listed, written.file)
+      ? path.join(target, path.relative(written.file, listed))
+      : listed;
     if (isGitMetadataPath(path.relative(root, file)))
       return 'Cannot access Git metadata through file tools. This search matches files in a .git folder; add "!.git" to the end of the glob.';
     const referenced = [...workspace.referencedApps].find(([, app]) =>

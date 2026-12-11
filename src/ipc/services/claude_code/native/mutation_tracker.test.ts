@@ -33,6 +33,7 @@ describe("functionFingerprint", () => {
         await symlink(path.join(appPath, "v2.ts"), link);
         const after = await functionFingerprint(appPath, "hello");
         expect(before).toBeDefined();
+        expect(after).toBeDefined();
         expect(after).not.toBe(before);
       } finally {
         await rm(appPath, { recursive: true, force: true });

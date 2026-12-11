@@ -388,7 +388,12 @@ export function createNativeMutationTracker(
         if (present?.has(name)) continue;
         // Forgetting a deployment can only cause an extra deploy.
         deployedFingerprints.delete(name);
-        if (present) deletedFunctions.add(name);
+        if (!present) continue;
+        deletedFunctions.add(name);
+        // Deleted from Supabase: later checks must not delete it again. A
+        // failed delete stays queued for the end of the turn.
+        if (!ctx.pendingFunctionDeletes?.includes(name))
+          startFunctionEntries?.delete(name);
       }
     },
     /** Mark that something the hooks did not observe (a subagent, a tool

@@ -331,6 +331,27 @@ describe("native change tracking", () => {
     });
   });
 
+  it("does not delete a function again after pre-commit deleted it", async () => {
+    const { git, ctx, deps, tracker } = setup({ supabase: true });
+    let entries = new Set(["hello", "failed"]);
+    deps.functionEntries.mockImplementation(async () => entries);
+    await tracker.start();
+    // Pre-commit removed both; deleting "failed" from Supabase did not work.
+    entries = new Set();
+    ctx.pendingFunctionDeletes.push("failed");
+    await tracker.afterPreCommit();
+    let baseline: string[] = [];
+    deps.scheduleSideEffects.mockImplementationOnce(
+      async (...args: unknown[]) => {
+        baseline = [...((args[1] as Set<string> | undefined) ?? [])];
+        return undefined;
+      },
+    );
+    git.tree = "readme";
+    await tracker.afterTool("Edit", { file_path: "README.md" });
+    expect(baseline).toEqual(["failed"]);
+  });
+
   it("deploys a function again when it is put back as it was", async () => {
     const { git, ctx, deps, tracker, functionFiles } = setup({
       supabase: true,

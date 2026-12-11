@@ -41,7 +41,17 @@ const fakeCli = path.join(
 function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
+  } catch {
+    return false;
+  }
+  if (process.platform === "win32") return true;
+  // A killed process whose parent already exited stays a zombie until the
+  // system reaps it. It runs nothing, so it does not count.
+  try {
+    return !execFileSync("ps", ["-o", "stat=", "-p", String(pid)])
+      .toString()
+      .trim()
+      .startsWith("Z");
   } catch {
     return false;
   }
@@ -50,7 +60,17 @@ function isAlive(pid: number): boolean {
 const directories: string[] = [];
 afterEach(async () => {
   await Promise.all(
-    directories.splice(0).map((d) => rm(d, { recursive: true, force: true })),
+    // Windows can hold a folder briefly after the process in it exits.
+    directories
+      .splice(0)
+      .map((d) =>
+        rm(d, {
+          recursive: true,
+          force: true,
+          maxRetries: 10,
+          retryDelay: 100,
+        }),
+      ),
   );
 });
 

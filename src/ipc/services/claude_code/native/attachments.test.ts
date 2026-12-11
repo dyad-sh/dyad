@@ -7,7 +7,11 @@ import {
   appendAttachmentManifestEntries,
   getDyadMediaDir,
 } from "@/ipc/utils/media_path_utils";
-import { nativeAttachmentReminder, readsAttachment } from "./attachments";
+import {
+  nativeAttachmentReminder,
+  readsAttachment,
+  withNativeAttachmentPaths,
+} from "./attachments";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -44,6 +48,18 @@ describe("native attachment access", () => {
     expect(reminder).toContain("attachments:spec.pdf → ");
     expect(reminder).toContain(
       JSON.stringify(path.join(getDyadMediaDir(appPath), "stored-1.pdf")),
+    );
+  });
+
+  it("maps the attachments of a slash command and keeps the command first", async () => {
+    const appPath = await appWithAttachment();
+    const prompt = await withNativeAttachmentPaths(
+      appPath,
+      "/review\n\nAttachments available on disk:\n- attachments:spec.pdf (3 B, application/pdf)",
+    );
+    expect(prompt.startsWith("/review\n")).toBe(true);
+    expect(prompt).toContain(
+      `attachments:spec.pdf → ${JSON.stringify(path.join(getDyadMediaDir(appPath), "stored-1.pdf"))}`,
     );
   });
 

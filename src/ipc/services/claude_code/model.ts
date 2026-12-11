@@ -75,7 +75,7 @@ import {
 } from "./native/control_handler";
 import { planClaudeSession } from "./native/session";
 import { registerSteerTarget } from "./native/steer_registry";
-import { nativeAttachmentReminder } from "./native/attachments";
+import { withNativeAttachmentPaths } from "./native/attachments";
 
 /** How a bound Dyad turn should run on Claude Code. */
 export interface ClaudeCodeTurnOptions {
@@ -443,12 +443,12 @@ export class ClaudeCodeModel implements LanguageModelV3 {
             ),
           )
         : undefined;
-      const prompt =
-        command ??
-        (native
-          ? conversation.text +
-            (await nativeAttachmentReminder(ctx.appPath, conversation.text))
-          : conversation.text);
+      const prompt = native
+        ? await withNativeAttachmentPaths(
+            ctx.appPath,
+            command ?? conversation.text,
+          )
+        : conversation.text;
       const { tools: bridgeTools, systemPromptSection } =
         moveOversizedToolDescriptions(tools);
       await writeFile(

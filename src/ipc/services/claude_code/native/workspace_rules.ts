@@ -256,14 +256,43 @@ async function resolvedWorkspace(
   };
 }
 
-/** Whether `file` is in `folder`, with exact case on macOS: on a
- * case-sensitive volume, another app's folder can differ from the current
- * app's only in case. Checks that refuse access still ignore case. */
-function isOwnedBy(file: string, folder: string | undefined): boolean {
-  return (
-    folder !== undefined &&
-    isInside(file, folder, process.platform, { exactCase: true })
-  );
+const volumeIgnoresCase = new Map<string, Promise<boolean>>();
+
+/** Whether macOS ignores case for `folder`: its name with every letter's
+ * case swapped reaches the same folder. Assumed when Dyad cannot tell. */
+function ignoresCase(folder: string): Promise<boolean> {
+  let known = volumeIgnoresCase.get(folder);
+  if (!known) {
+    known = (async () => {
+      const name = path.basename(folder);
+      const swapped = [...name]
+        .map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()))
+        .join("");
+      if (swapped === name) return true;
+      const [own, other] = await Promise.all(
+        [folder, path.join(path.dirname(folder), swapped)].map((p) =>
+          stat(p).catch(() => undefined),
+        ),
+      );
+      if (!own) return true;
+      return own.dev === other?.dev && own.ino === other?.ino;
+    })();
+    volumeIgnoresCase.set(folder, known);
+  }
+  return known;
+}
+
+/** Whether `file` is in `folder`. On a case-sensitive Mac volume, another
+ * app's folder can differ from this one only in case, so case counts there.
+ * Checks that refuse access always ignore case on macOS. */
+async function isOwnedBy(
+  file: string,
+  folder: string | undefined,
+): Promise<boolean> {
+  if (folder === undefined) return false;
+  const exactCase =
+    process.platform === "darwin" && !(await ignoresCase(folder));
+  return isInside(file, folder, process.platform, { exactCase });
 }
 
 async function pathRefusal(
@@ -275,7 +304,7 @@ async function pathRefusal(
   const referenced = [...workspace.referencedApps.entries()].find(([, app]) =>
     isInside(file, app),
   );
-  if (referenced && !isOwnedBy(file, workspace.appPath)) {
+  if (referenced && !(await isOwnedBy(file, workspace.appPath))) {
     const [name, appPath] = referenced;
     if (edits)
       return `"${name}" is a referenced app, which is read-only. Only edit files in the current app.`;
@@ -296,8 +325,8 @@ async function pathRefusal(
   const inside = (folder: string | undefined) =>
     folder !== undefined && isInside(file, folder);
   const own =
-    isOwnedBy(file, workspace.appPath) ||
-    isOwnedBy(file, workspace.repairRepositoryPath);
+    (await isOwnedBy(file, workspace.appPath)) ||
+    (await isOwnedBy(file, workspace.repairRepositoryPath));
   if (edits && !own) {
     if (inside(workspace.originalAppPath))
       return `This chat works in its own copy of the app at ${workspace.appPath}; Dyad merges it into the app's folder when the work is done. Edit the file there instead.`;
@@ -454,7 +483,7 @@ async function grepRefusal(
     const referenced = [...workspace.referencedApps].find(([, app]) =>
       isInside(file, app),
     );
-    if (referenced && !isOwnedBy(file, workspace.appPath)) {
+    if (referenced && !(await isOwnedBy(file, workspace.appPath))) {
       const internal = refusal(() =>
         assertDyadInternalAccessAllowed({
           targetAppPath: referenced[1],

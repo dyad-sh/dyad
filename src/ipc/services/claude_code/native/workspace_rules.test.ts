@@ -641,4 +641,27 @@ describe("native workspace rules", () => {
       }
     },
   );
+
+  it.skipIf(process.platform !== "linux")(
+    "accepts the app's own path in another case on a default Mac volume",
+    async () => {
+      const current = path.join(root, "apps", "Client");
+      await mkdir(current, { recursive: true });
+      // The swapped-case name reaching the same folder is what a
+      // case-insensitive volume looks like.
+      await symlink(current, path.join(root, "apps", "cLIENT"));
+      workspace = { ...workspace, appPath: current };
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { value: "darwin" });
+      try {
+        expect(
+          await refusal("Write", {
+            file_path: path.join(root, "apps", "cLIENT", "x.ts"),
+          }),
+        ).toBeUndefined();
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    },
+  );
 });

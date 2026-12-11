@@ -100,8 +100,13 @@ async function runTurn() {
   const childScript = args.includes("--fake-stubborn-child")
     ? "process.on('SIGTERM', () => {}); process.on('SIGINT', () => {}); setInterval(() => {}, 1000)"
     : "setInterval(() => {}, 1000)";
+  // --fake-child-holds-output: the background child shares the CLI's
+  // output and leaves its process group, so it keeps the output open after
+  // the CLI exits.
+  const holdsOutput = args.includes("--fake-child-holds-output");
   const background = spawn(process.execPath, ["-e", childScript], {
-    stdio: "ignore",
+    stdio: holdsOutput ? ["ignore", "inherit", "inherit"] : "ignore",
+    detached: holdsOutput,
   });
   const pidFile = flag("--fake-pid-file");
   if (pidFile) writeFileSync(pidFile, String(background.pid));

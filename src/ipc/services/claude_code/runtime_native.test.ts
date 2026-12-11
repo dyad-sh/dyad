@@ -14,6 +14,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import treeKill from "tree-kill";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   claudeArguments,
@@ -22,6 +23,14 @@ import {
   type CliControlRequest,
   type CliEvent,
 } from "./runtime";
+
+// The real tree-kill, watched so a test can see which pids it is given.
+vi.mock("tree-kill", async (importOriginal) => {
+  const actual = await importOriginal<{
+    default: typeof import("tree-kill");
+  }>();
+  return { default: vi.fn(actual.default) };
+});
 
 const fakeCli = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -266,6 +275,55 @@ describe("native Claude Code turns", () => {
       if (pid && isAlive(pid)) {
         process.kill(pid);
         // It runs in the test folder, which Windows cannot remove while it is in use.
+        await vi.waitFor(() => expect(isAlive(pid)).toBe(false), {
+          timeout: 5_000,
+          interval: 100,
+        });
+      }
+    }
+  }, 30_000);
+
+  it("never kills an exited CLI's pid on Windows", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
+    directories.push(directory);
+    const pidFile = path.join(directory, "background.pid");
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    vi.mocked(treeKill).mockClear();
+    try {
+      // The CLI exits after its result, while its child keeps the output
+      // open past the 1.5 s stop that follows a result.
+      await runClaudeTurn({
+        cwd: directory,
+        prompt: "start a watcher",
+        model: "sonnet",
+        sessionId: "session-exited",
+        resume: false,
+        signal: new AbortController().signal,
+        mcpConfigPath: path.join(directory, "mcp.json"),
+        native,
+        command: {
+          executable: process.execPath,
+          args: [
+            fakeCli,
+            "--fake-pid-file",
+            pidFile,
+            "--fake-exit-after-result",
+            "--fake-child-holds-output",
+          ],
+        },
+        onEvent: async () => {},
+        onControlRequest: async (request) =>
+          request.subtype === "can_use_tool"
+            ? { behavior: "allow", updatedInput: request.input }
+            : {},
+      }).catch(() => {});
+      expect(treeKill).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      const pid = Number(await readFile(pidFile, "utf8").catch(() => ""));
+      if (pid && isAlive(pid)) {
+        process.kill(pid);
         await vi.waitFor(() => expect(isAlive(pid)).toBe(false), {
           timeout: 5_000,
           interval: 100,

@@ -825,11 +825,16 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
       handlerRuns.add(run);
       void run.finally(() => handlerRuns.delete(run));
     };
+    // Set on "exit", which can come well before "close".
+    let processExited = false;
     const signalProcess = (signal: NodeJS.Signals) => {
       try {
         if (process.platform !== "win32" && child.pid)
           process.kill(-child.pid, signal);
-        else if (child.pid) treeKill(child.pid, signal, () => {});
+        // Windows may already have given an exited CLI's pid to another
+        // process, so never kill it after "exit".
+        else if (child.pid && !processExited)
+          treeKill(child.pid, signal, () => {});
       } catch {
         /* already exited */
       }
@@ -837,6 +842,8 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     // When Dyad first had to stop the CLI (Windows stops are hard kills).
     let stopRequestedAt: number | undefined;
     const abort = () => {
+      // On Windows nothing is left that Dyad can stop.
+      if (processExited && process.platform === "win32") return;
       stopRequestedAt ??= Date.now();
       signalProcess("SIGINT");
       killTimer ??= setTimeout(() => signalProcess("SIGKILL"), 5000);
@@ -963,6 +970,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     // exits, which delays "close" until it ends. Stop the group now.
     let outputTimer: ReturnType<typeof setTimeout> | undefined;
     child.once("exit", () => {
+      processExited = true;
       if (turn.native && process.platform !== "win32" && child.pid)
         void stopProcessGroup(child.pid);
       // Dyad cannot reach a process outside the group (or any process on

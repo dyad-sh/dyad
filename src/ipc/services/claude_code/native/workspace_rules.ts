@@ -65,8 +65,8 @@ function pathsFor(platform: NodeJS.Platform) {
  * `exactCase` keeps case, for volumes formatted case-sensitive. */
 function comparable(
   p: string,
-  platform: NodeJS.Platform,
-  exactCase: boolean,
+  platform = process.platform,
+  exactCase = false,
 ): string {
   const resolved = pathsFor(platform).resolve(p);
   return platform === "win32" || (platform === "darwin" && !exactCase)

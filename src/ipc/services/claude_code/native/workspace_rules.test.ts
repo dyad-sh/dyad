@@ -643,6 +643,34 @@ describe("native workspace rules", () => {
   );
 
   it.skipIf(process.platform !== "linux")(
+    "keeps apps apart whose folder names have no letters on a case-sensitive Mac volume",
+    async () => {
+      const current = path.join(root, "apps", "Client", "123");
+      const other = path.join(root, "apps", "client", "123");
+      await mkdir(current, { recursive: true });
+      await mkdir(other, { recursive: true });
+      workspace = {
+        ...workspace,
+        appPath: current,
+        otherAppPaths: [other],
+        referencedApps: new Map(),
+      };
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { value: "darwin" });
+      try {
+        expect(
+          await refusal("Write", { file_path: path.join(other, "x.ts") }),
+        ).toMatch(/different Dyad app/);
+        expect(
+          await refusal("Write", { file_path: path.join(current, "x.ts") }),
+        ).toBeUndefined();
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== "linux")(
     "accepts the app's own path in another case on a default Mac volume",
     async () => {
       const current = path.join(root, "apps", "Client");

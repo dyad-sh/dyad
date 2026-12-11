@@ -258,24 +258,39 @@ async function resolvedWorkspace(
 
 const volumeIgnoresCase = new Map<string, Promise<boolean>>();
 
-/** Whether macOS ignores case for `folder`: its name with every letter's
- * case swapped reaches the same folder. Assumed when Dyad cannot tell. */
+/** Whether macOS ignores case for `folder`: the path with one name's letters
+ * case-swapped reaches the same folder. Uses the nearest name with letters on
+ * the folder's own volume; with none, case counts. Assumed when the folder
+ * cannot be read. */
 function ignoresCase(folder: string): Promise<boolean> {
   let known = volumeIgnoresCase.get(folder);
   if (!known) {
     known = (async () => {
-      const name = path.basename(folder);
-      const swapped = [...name]
-        .map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()))
-        .join("");
-      if (swapped === name) return true;
-      const [own, other] = await Promise.all(
-        [folder, path.join(path.dirname(folder), swapped)].map((p) =>
-          stat(p).catch(() => undefined),
-        ),
-      );
+      const own = await stat(folder).catch(() => undefined);
       if (!own) return true;
-      return own.dev === other?.dev && own.ino === other?.ino;
+      let ancestor = folder;
+      while (path.dirname(ancestor) !== ancestor) {
+        const name = path.basename(ancestor);
+        const swapped = [...name]
+          .map((c) =>
+            c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase(),
+          )
+          .join("");
+        if (swapped !== name) {
+          const other = await stat(
+            path.join(
+              path.dirname(ancestor),
+              swapped,
+              path.relative(ancestor, folder),
+            ),
+          ).catch(() => undefined);
+          return own.dev === other?.dev && own.ino === other?.ino;
+        }
+        ancestor = path.dirname(ancestor);
+        const parent = await stat(ancestor).catch(() => undefined);
+        if (parent?.dev !== own.dev) return false;
+      }
+      return false;
     })();
     volumeIgnoresCase.set(folder, known);
   }

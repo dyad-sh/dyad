@@ -1,9 +1,45 @@
 // @vitest-environment node
+import {
+  mkdir,
+  mkdtemp,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   createNativeMutationTracker,
+  functionFingerprint,
   type NativeMutationTrackerDeps,
 } from "./mutation_tracker";
+
+describe("functionFingerprint", () => {
+  it.skipIf(process.platform === "win32")(
+    "changes when a symlinked file points at other contents",
+    async () => {
+      const appPath = await mkdtemp(path.join(tmpdir(), "dyad-fingerprint-"));
+      try {
+        const dir = path.join(appPath, "supabase", "functions", "hello");
+        await mkdir(dir, { recursive: true });
+        await writeFile(path.join(appPath, "v1.ts"), "v1");
+        await writeFile(path.join(appPath, "v2.ts"), "v2");
+        const link = path.join(dir, "index.ts");
+        await symlink(path.join(appPath, "v1.ts"), link);
+        const before = await functionFingerprint(appPath, "hello");
+        await unlink(link);
+        await symlink(path.join(appPath, "v2.ts"), link);
+        const after = await functionFingerprint(appPath, "hello");
+        expect(before).toBeDefined();
+        expect(after).not.toBe(before);
+      } finally {
+        await rm(appPath, { recursive: true, force: true });
+      }
+    },
+  );
+});
 
 function setup(
   options: { supabase?: boolean; repairRepositoryPath?: string } = {},

@@ -39,7 +39,7 @@ function removeAll(list: string[], done: readonly string[]) {
 
 /** A fingerprint of a Supabase function's own files, or `undefined` when
  * they cannot be read. */
-async function functionFingerprint(
+export async function functionFingerprint(
   appPath: string,
   name: string,
 ): Promise<string | undefined> {
@@ -51,7 +51,7 @@ async function functionFingerprint(
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) await visit(full);
-      else if (entry.isFile())
+      else if (entry.isFile() || entry.isSymbolicLink())
         hash.update(path.relative(root, full)).update(await readFile(full));
     }
   };

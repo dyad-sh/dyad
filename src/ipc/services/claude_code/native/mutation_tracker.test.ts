@@ -343,6 +343,41 @@ describe("native change tracking", () => {
     expect(ctx.pendingFunctionDeploys).toEqual([]);
   });
 
+  it("keeps a function queued when a parallel edit puts back its deployed version", async () => {
+    const { git, ctx, deps, tracker, functionFiles } = setup({
+      supabase: true,
+    });
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      if (!ctx.pendingFunctionDeploys.includes("hello"))
+        ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    await tracker.start();
+    const edit = (files: string) => {
+      functionFiles.hello = files;
+      git.tree = files;
+      return tracker.afterTool("Edit", {
+        file_path: "supabase/functions/hello/index.ts",
+      });
+    };
+    await edit("v2");
+    // v3 is uploading when a parallel edit puts back v2, which was deployed.
+    let finishDeploy: (() => void) | undefined;
+    deps.deployFunctions.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishDeploy = () => resolve({ success: true });
+        }),
+    );
+    const upload = edit("v3");
+    await vi.waitFor(() => expect(finishDeploy).toBeDefined());
+    await edit("v2");
+    finishDeploy!();
+    await upload;
+    // Supabase may now run v3, so v2 must deploy again.
+    expect(ctx.pendingFunctionDeploys).toEqual(["hello"]);
+  });
+
   it("deploys a function again when its files cannot be read", async () => {
     const { git, ctx, deps, tracker, functionFiles } = setup({
       supabase: true,

@@ -230,6 +230,9 @@ export function createNativeMutationTracker(
     const deploys = [...ctx.pendingFunctionDeploys];
     const deletes = [...(ctx.pendingFunctionDeletes ?? [])];
     if (deploys.length === 0 && deletes.length === 0) return undefined;
+    // Until this deploy ends, Supabase may run either version: a parallel
+    // edit back to the last deployed files must still deploy.
+    for (const name of deploys) deployedFingerprints.delete(name);
     const messages: string[] = [];
     const result = await deps.deployFunctions({
       ...ctx,
@@ -276,6 +279,10 @@ export function createNativeMutationTracker(
       ctx.pendingFunctionDeploys,
       deploys.filter((name) => !changedSince.includes(name)),
     );
+    // A parallel check may have dropped one changed during the deploy.
+    for (const name of changedSince)
+      if (!ctx.pendingFunctionDeploys.includes(name))
+        ctx.pendingFunctionDeploys.push(name);
     for (const name of deploys) {
       const fingerprint = fingerprints.get(name);
       if (fingerprint !== undefined && !changedSince.includes(name))

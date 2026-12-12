@@ -332,7 +332,17 @@ export function createNativeMutationTracker(
       signal?.aborted ? undefined : deployPending(signal),
     );
     deploying = run.catch(() => undefined);
-    return run;
+    if (!signal) return run;
+    // Stop waiting once the call ends; the queue still follows the deploy.
+    return Promise.race([
+      run,
+      new Promise<undefined>((resolve) => {
+        if (signal.aborted) resolve(undefined);
+        signal.addEventListener("abort", () => resolve(undefined), {
+          once: true,
+        });
+      }),
+    ]);
   };
 
   return {

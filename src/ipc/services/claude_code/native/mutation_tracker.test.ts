@@ -476,6 +476,47 @@ describe("native change tracking", () => {
     expect(ctx.pendingFunctionDeploys).toEqual([]);
   });
 
+  it("stops waiting for an earlier deploy when the hook's call ends", async () => {
+    const { git, ctx, deps, tracker, functionFiles } = setup({
+      supabase: true,
+    });
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      if (!ctx.pendingFunctionDeploys.includes("hello"))
+        ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    // An upload already under way, which its signal does not stop.
+    let finishDeploy: (() => void) | undefined;
+    deps.deployFunctions.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishDeploy = () => resolve({ success: true });
+        }),
+    );
+    await tracker.start();
+    functionFiles.hello = "v1";
+    git.tree = "v1";
+    const first = tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    await vi.waitFor(() => expect(finishDeploy).toBeDefined());
+    functionFiles.hello = "v2";
+    git.tree = "v2";
+    const hook = new AbortController();
+    const second = tracker.afterTool(
+      "Edit",
+      { file_path: "supabase/functions/hello/index.ts" },
+      { signal: hook.signal },
+    );
+    hook.abort();
+    await second;
+    finishDeploy!();
+    await first;
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(1);
+    // v2 waits for the end of the turn.
+    expect(ctx.pendingFunctionDeploys).toEqual(["hello"]);
+  });
+
   it("deploys again when a parallel edit puts back the deployed version", async () => {
     const { git, ctx, deps, tracker, functionFiles } = setup({
       supabase: true,

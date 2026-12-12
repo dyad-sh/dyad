@@ -96,14 +96,12 @@ async function otherDyadApps(appId: number): Promise<Map<number, string>> {
   return new Map(rows.map((row) => [row.id, getDyadAppPath(row.path)]));
 }
 
-/** Where the other apps are now. A moved app's old folder stays protected
- * too, in case something else is put there. */
+/** Where the other apps are now; referenced apps keep their names. */
 export async function currentNativeAppPaths(
   appId: number,
   start: {
     referencedApps: ReadonlyMap<string, string>;
     referencedAppIds?: ReadonlyMap<string, number>;
-    otherAppPaths: readonly string[];
   },
 ): Promise<{
   referencedApps: ReadonlyMap<string, string>;
@@ -117,7 +115,7 @@ export async function currentNativeAppPaths(
   }
   return {
     referencedApps,
-    otherAppPaths: [...new Set([...start.otherAppPaths, ...now.values()])],
+    otherAppPaths: [...now.values()],
   };
 }
 

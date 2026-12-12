@@ -189,9 +189,7 @@ export async function nativeToolRefusal(
 
   const target = nativeToolPath(toolName, input);
   if (!target || (!edits && !reads)) return undefined;
-  const current = workspace.currentAppPaths
-    ? { ...workspace, ...(await workspace.currentAppPaths()) }
-    : workspace;
+  const current = await withCurrentAppPaths(workspace);
   const file = path.resolve(current.appPath, target);
   // Check the path as written and as the file system resolves it, as
   // Dyad's own tools do: a symlink inside the app must not reach another
@@ -208,6 +206,22 @@ export async function nativeToolRefusal(
         })
       : undefined)
   );
+}
+
+/** `workspace` with the other apps where they are now. A moved app's old
+ * folder stays protected too, in case something else is put there. */
+async function withCurrentAppPaths(
+  workspace: NativeWorkspaceContext,
+): Promise<NativeWorkspaceContext> {
+  if (!workspace.currentAppPaths) return workspace;
+  const now = await workspace.currentAppPaths();
+  return {
+    ...workspace,
+    referencedApps: now.referencedApps,
+    otherAppPaths: [
+      ...new Set([...workspace.otherAppPaths, ...now.otherAppPaths]),
+    ],
+  };
 }
 
 /** The real path of `file`, or of its nearest existing ancestor followed by

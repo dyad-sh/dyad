@@ -250,19 +250,29 @@ describe("native workspace rules", () => {
     const renamed = path.join(root, "apps", "ref-renamed");
     await mkdir(path.join(renamed, ".dyad"), { recursive: true });
     await writeFile(path.join(renamed, ".dyad", "notes.md"), "internal");
+    // Something else is put in the moved app's old folder.
+    const old = path.join(root, "imported");
+    await mkdir(old, { recursive: true });
+    await writeFile(path.join(old, ".env"), "TOKEN=sk_old_1\n");
+    const others = workspace.otherAppPaths;
     workspace = {
       ...workspace,
-      otherAppPaths: [...workspace.otherAppPaths, path.join(root, "imported")],
+      otherAppPaths: [...others, old],
       currentAppPaths: async () => ({
         referencedApps: new Map([["ref", renamed]]),
-        otherAppPaths: [...workspace.otherAppPaths, moved],
+        otherAppPaths: [...others, moved],
       }),
     };
-    const dotenv = await refusal("Read", {
-      file_path: path.join(moved, ".env"),
-    });
-    expect(dotenv).toBeDefined();
-    expect(dotenv).not.toContain("sk_moved_1");
+    for (const [folder, secret] of [
+      [moved, "sk_moved_1"],
+      [old, "sk_old_1"],
+    ]) {
+      const dotenv = await refusal("Read", {
+        file_path: path.join(folder, ".env"),
+      });
+      expect(dotenv).toBeDefined();
+      expect(dotenv).not.toContain(secret);
+    }
     expect(
       await refusal("Read", {
         file_path: path.join(renamed, ".dyad", "notes.md"),

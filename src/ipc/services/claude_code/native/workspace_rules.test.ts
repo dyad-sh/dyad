@@ -243,6 +243,33 @@ describe("native workspace rules", () => {
     },
   );
 
+  it("protects other apps where they are now after a move during the turn", async () => {
+    const moved = path.join(root, "imported-new");
+    await mkdir(moved, { recursive: true });
+    await writeFile(path.join(moved, ".env"), "TOKEN=sk_moved_1\n");
+    const renamed = path.join(root, "apps", "ref-renamed");
+    await mkdir(path.join(renamed, ".dyad"), { recursive: true });
+    await writeFile(path.join(renamed, ".dyad", "notes.md"), "internal");
+    workspace = {
+      ...workspace,
+      otherAppPaths: [...workspace.otherAppPaths, path.join(root, "imported")],
+      currentAppPaths: async () => ({
+        referencedApps: new Map([["ref", renamed]]),
+        otherAppPaths: [...workspace.otherAppPaths, moved],
+      }),
+    };
+    const dotenv = await refusal("Read", {
+      file_path: path.join(moved, ".env"),
+    });
+    expect(dotenv).toBeDefined();
+    expect(dotenv).not.toContain("sk_moved_1");
+    expect(
+      await refusal("Read", {
+        file_path: path.join(renamed, ".dyad", "notes.md"),
+      }),
+    ).toBeDefined();
+  });
+
   it.skipIf(process.platform === "win32")(
     "checks a Grep through a linked folder with the path Claude wrote",
     async () => {

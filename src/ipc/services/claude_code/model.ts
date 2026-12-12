@@ -90,11 +90,40 @@ export interface ClaudeCodeTurnOptions {
  * imported in place live outside the apps folder, so the folder alone is not
  * enough. */
 async function otherDyadAppPaths(appId: number): Promise<string[]> {
+  return [...(await otherDyadApps(appId)).values()];
+}
+
+async function otherDyadApps(appId: number): Promise<Map<number, string>> {
   const rows = await db
-    .select({ path: apps.path })
+    .select({ id: apps.id, path: apps.path })
     .from(apps)
     .where(ne(apps.id, appId));
-  return rows.map((row) => getDyadAppPath(row.path));
+  return new Map(rows.map((row) => [row.id, getDyadAppPath(row.path)]));
+}
+
+/** Where the other apps are now. A moved app's old folder stays protected
+ * too, in case something else is put there. */
+export async function currentNativeAppPaths(
+  appId: number,
+  start: {
+    referencedApps: ReadonlyMap<string, string>;
+    referencedAppIds?: ReadonlyMap<string, number>;
+    otherAppPaths: readonly string[];
+  },
+): Promise<{
+  referencedApps: ReadonlyMap<string, string>;
+  otherAppPaths: readonly string[];
+}> {
+  const now = await otherDyadApps(appId);
+  const referencedApps = new Map(start.referencedApps);
+  for (const [name, id] of start.referencedAppIds ?? []) {
+    const appPath = now.get(id);
+    if (appPath !== undefined) referencedApps.set(name, appPath);
+  }
+  return {
+    referencedApps,
+    otherAppPaths: [...new Set([...start.otherAppPaths, ...now.values()])],
+  };
 }
 
 /** A warning card for what Dyad's Supabase bookkeeping reported. */
@@ -569,14 +598,23 @@ export class ClaudeCodeModel implements LanguageModelV3 {
         manifestPath,
         manifestFor(previous, false),
       );
-      const workspace = native
+      const startAppPaths = native
+        ? {
+            referencedApps: ctx.referencedApps ?? new Map<string, string>(),
+            referencedAppIds: ctx.referencedAppIds,
+            otherAppPaths: await otherDyadAppPaths(ctx.appId),
+          }
+        : undefined;
+      const workspace = startAppPaths
         ? {
             appId: ctx.appId,
             appPath: ctx.appPath,
             chatId: ctx.chatId,
             enableAppBlueprint: ctx.enableAppBlueprint !== false,
-            referencedApps: ctx.referencedApps ?? new Map<string, string>(),
-            otherAppPaths: await otherDyadAppPaths(ctx.appId),
+            referencedApps: startAppPaths.referencedApps,
+            otherAppPaths: startAppPaths.otherAppPaths,
+            currentAppPaths: () =>
+              currentNativeAppPaths(ctx.appId, startAppPaths),
             appsRoot: turn.appsRoot,
             // In a chat worktree, the app's own folder and other chats'
             // worktrees are off limits, like other apps.

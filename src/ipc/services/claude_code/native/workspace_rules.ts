@@ -51,6 +51,11 @@ export interface NativeWorkspaceContext {
   repairRepositoryPath?: string;
   /** Whether Dyad's run_tests tool is offered (the app has testing on). */
   runTestsAvailable?: boolean;
+  /** Looks up where the other apps are now: the user can rename or move one
+   * during the turn. */
+  currentAppPaths?: () => Promise<
+    Pick<NativeWorkspaceContext, "referencedApps" | "otherAppPaths">
+  >;
 }
 
 const MAX_REDACTED_DOTENV_CHARS = 8_000;
@@ -184,19 +189,22 @@ export async function nativeToolRefusal(
 
   const target = nativeToolPath(toolName, input);
   if (!target || (!edits && !reads)) return undefined;
-  const file = path.resolve(workspace.appPath, target);
+  const current = workspace.currentAppPaths
+    ? { ...workspace, ...(await workspace.currentAppPaths()) }
+    : workspace;
+  const file = path.resolve(current.appPath, target);
   // Check the path as written and as the file system resolves it, as
   // Dyad's own tools do: a symlink inside the app must not reach another
   // app, a referenced app, Git metadata or a .env file.
-  const resolved = await resolvedWorkspace(workspace);
+  const resolved = await resolvedWorkspace(current);
   const real = await realTarget(file);
   return (
-    (await pathRefusal(workspace, toolName, file, edits)) ??
+    (await pathRefusal(current, toolName, file, edits)) ??
     (await pathRefusal(resolved, toolName, real, edits)) ??
     (toolName === "Grep"
       ? await grepRefusal(resolved, real, input, {
           file,
-          roots: dotenvRoots(workspace),
+          roots: dotenvRoots(current),
         })
       : undefined)
   );

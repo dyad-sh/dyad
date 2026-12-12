@@ -1,6 +1,6 @@
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, realpath } from "node:fs/promises";
 import log from "electron-log";
 import type { AgentContext } from "@/pro/main/ipc/handlers/local_agent/tools/types";
 import { trackWorkspaceMutation } from "@/pro/main/ipc/handlers/local_agent/tools/tool_invocation";
@@ -122,8 +122,11 @@ export function createNativeMutationTracker(
   const roots = [appRoot, ctx.repairRepositoryPath]
     .filter((root): root is string => !!root)
     .map((root) => path.resolve(root));
+  // Claude Code works in the real path, so it may spell an edit that way
+  // when the app folder is reached through a symlink.
+  let realRoots: string[] = [];
   const insideApp = (filePath: string) =>
-    roots.some((root) => {
+    [...roots, ...realRoots].some((root) => {
       const relative = path.relative(root, path.resolve(appRoot, filePath));
       return !relative.startsWith("..") && !path.isAbsolute(relative);
     });
@@ -319,10 +322,26 @@ export function createNativeMutationTracker(
     return `${deployed}${warning}`.trim() || undefined;
   };
 
+  // Parallel hooks deploy one at a time, so an older deploy cannot finish
+  // its bookkeeping after a newer one.
+  let deploying: Promise<unknown> = Promise.resolve();
+  const deployInTurn = (signal?: AbortSignal) => {
+    const run = deploying.then(() =>
+      // A hook whose call ended while it waited leaves this to the end of
+      // the turn.
+      signal?.aborted ? undefined : deployPending(signal),
+    );
+    deploying = run.catch(() => undefined);
+    return run;
+  };
+
   return {
     /** Capture the turn-start Git state before the CLI starts. */
     async start() {
       const start = await readState("before");
+      realRoots = await Promise.all(
+        roots.map((root) => realpath(root).catch(() => root)),
+      );
       startHead = start.head;
       lastState = start.state;
       startFunctionEntries = ctx.supabaseProjectId
@@ -369,7 +388,7 @@ export function createNativeMutationTracker(
           : undefined;
         return [note, waiting].filter(Boolean).join("\n") || undefined;
       }
-      const deployed = await deployPending(signal).catch((error) => {
+      const deployed = await deployInTurn(signal).catch((error) => {
         logger.warn("Failed to deploy native Supabase changes", error);
         return undefined;
       });

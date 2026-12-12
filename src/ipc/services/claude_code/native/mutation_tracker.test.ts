@@ -2,6 +2,7 @@
 import {
   mkdir,
   mkdtemp,
+  realpath,
   rm,
   symlink,
   unlink,
@@ -43,12 +44,16 @@ describe("functionFingerprint", () => {
 });
 
 function setup(
-  options: { supabase?: boolean; repairRepositoryPath?: string } = {},
+  options: {
+    supabase?: boolean;
+    repairRepositoryPath?: string;
+    appPath?: string;
+  } = {},
 ) {
   const git = { head: "c0", tree: "clean" };
   const functionFiles: Record<string, string> = { hello: "v1" };
   const ctx = {
-    appPath: "/apps/demo",
+    appPath: options.appPath ?? "/apps/demo",
     abortSignal: new AbortController().signal,
     supabaseProjectId: options.supabase ? "proj" : null,
     pendingFunctionDeploys: [] as string[],
@@ -132,6 +137,26 @@ describe("native change tracking", () => {
     await tracker.afterTool("Read", { file_path: "src/App.tsx" });
     expect(deps.trackMutation).not.toHaveBeenCalled();
   });
+
+  it.skipIf(process.platform === "win32")(
+    "counts edits spelled with the real path of a symlinked app folder",
+    async () => {
+      const root = await mkdtemp(path.join(tmpdir(), "dyad-tracker-"));
+      try {
+        await mkdir(path.join(root, "real", "demo"), { recursive: true });
+        await symlink(path.join(root, "real"), path.join(root, "link"));
+        const { deps, tracker } = setup({
+          appPath: path.join(root, "link", "demo"),
+        });
+        await tracker.start();
+        const cwd = await realpath(path.join(root, "real", "demo"));
+        await tracker.afterTool("Edit", { file_path: path.join(cwd, "a.ts") });
+        expect(deps.trackMutation).toHaveBeenCalledTimes(1);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("counts edits above a nested app while Dyad repairs a merge", async () => {
     const { deps, tracker } = setup({ repairRepositoryPath: "/apps" });
@@ -414,7 +439,7 @@ describe("native change tracking", () => {
     expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
   });
 
-  it("deploys the latest version when a parallel edit lands during a deploy", async () => {
+  it("deploys one at a time and then the latest version", async () => {
     const { git, ctx, deps, tracker, functionFiles } = setup({
       supabase: true,
     });
@@ -437,30 +462,21 @@ describe("native change tracking", () => {
       file_path: "supabase/functions/hello/index.ts",
     });
     await vi.waitFor(() => expect(finishDeploy).toBeDefined());
-    // A parallel edit; its own check reads the files only after the first
-    // deploy is done.
     functionFiles.hello = "v2";
     git.tree = "v2";
-    let readFiles: (() => void) | undefined;
-    deps.functionFingerprint.mockImplementationOnce(async (_app, name) => {
-      await new Promise<void>((resolve) => {
-        readFiles = resolve;
-      });
-      return functionFiles[name];
-    });
     const second = tracker.afterTool("Edit", {
       file_path: "supabase/functions/hello/index.ts",
     });
-    await vi.waitFor(() => expect(readFiles).toBeDefined());
+    // The parallel edit's deploy waits for the first one to finish.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(1);
     finishDeploy!();
-    await first;
-    readFiles!();
-    await second;
+    await Promise.all([first, second]);
     expect(deps.deployFunctions).toHaveBeenCalledTimes(2);
     expect(ctx.pendingFunctionDeploys).toEqual([]);
   });
 
-  it("keeps a function queued when a parallel edit puts back its deployed version", async () => {
+  it("deploys again when a parallel edit puts back the deployed version", async () => {
     const { git, ctx, deps, tracker, functionFiles } = setup({
       supabase: true,
     });
@@ -488,10 +504,53 @@ describe("native change tracking", () => {
     );
     const upload = edit("v3");
     await vi.waitFor(() => expect(finishDeploy).toBeDefined());
-    await edit("v2");
+    const putBack = edit("v2");
+    finishDeploy!();
+    await Promise.all([upload, putBack]);
+    // Supabase ran v3, so v2 deployed again.
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(3);
+    expect(ctx.pendingFunctionDeploys).toEqual([]);
+  });
+
+  it("keeps a version put back by a failed command during a deploy queued", async () => {
+    const { git, ctx, deps, tracker, functionFiles } = setup({
+      supabase: true,
+    });
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      if (!ctx.pendingFunctionDeploys.includes("hello"))
+        ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    await tracker.start();
+    const put = (files: string) => {
+      functionFiles.hello = files;
+      git.tree = files;
+    };
+    put("v1");
+    await tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    let finishDeploy: (() => void) | undefined;
+    deps.deployFunctions.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishDeploy = () => resolve({ success: true });
+        }),
+    );
+    put("v2");
+    const upload = tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    await vi.waitFor(() => expect(finishDeploy).toBeDefined());
+    put("v1");
+    await tracker.afterTool(
+      "Bash",
+      { command: "git checkout -- supabase && false" },
+      { failed: true },
+    );
     finishDeploy!();
     await upload;
-    // Supabase may now run v3, so v2 must deploy again.
+    // Supabase runs v2, so v1 waits for the end of the turn.
     expect(ctx.pendingFunctionDeploys).toEqual(["hello"]);
   });
 

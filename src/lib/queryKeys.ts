@@ -35,6 +35,7 @@ export const queryKeys = {
     nativeTheme: ["system", "nativeTheme"] as const,
     platform: ["system", "platform"] as const,
     claudeCodeStatus: ["system", "claudeCodeStatus"] as const,
+    claudeCodeCommands: ["system", "claudeCodeCommands"] as const,
     claudeCodeModels: ["system", "claudeCodeModels"] as const,
     claudeCodeUsage: ["system", "claudeCodeUsage"] as const,
     subscriptionStatus: ["system", "subscriptionStatus"] as const,

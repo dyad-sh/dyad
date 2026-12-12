@@ -46,27 +46,49 @@ const beautifulMentionsTheme: BeautifulMentionsTheme = {
   "/Focused": "outline-none ring-2 ring-ring",
 };
 
+/**
+ * The "/" menu: Dyad's skills, then Claude Code's commands. A skill wins a
+ * name clash, because Dyad expands its skills before the message is sent.
+ */
+export function slashMenuItems<Skill extends { value: string | null }>(
+  skillItems: Skill[],
+  slashCommands: ReadonlyArray<{ name: string; description: string }> = [],
+) {
+  const skillNames = new Set(skillItems.map((item) => item.value));
+  const commandItems = slashCommands
+    .filter((command) => !skillNames.has(command.name))
+    .map((command) => ({
+      value: command.name,
+      type: "claude-command",
+      description: command.description,
+    }));
+  return [...skillItems, ...commandItems];
+}
+
 // Custom menu item component
-const CustomMenuItem = forwardRef<
+export const CustomMenuItem = forwardRef<
   HTMLLIElement,
   BeautifulMentionsMenuItemProps
 >(({ selected, item, ...props }, ref) => {
   const isPrompt = item.data?.type === "prompt";
   const isSkill = item.data?.type === "skill";
+  const isClaudeCommand = item.data?.type === "claude-command";
   const isApp = item.data?.type === "app";
   const isHistory = item.data?.type === "history";
   const isMedia = item.data?.type === "media";
-  const label = isSkill
-    ? "Skill"
-    : isPrompt
-      ? "Prompt"
-      : isApp
-        ? "App"
-        : isHistory
-          ? ""
-          : isMedia
-            ? "Media"
-            : "File";
+  const label = isClaudeCommand
+    ? "Claude Code"
+    : isSkill
+      ? "Skill"
+      : isPrompt
+        ? "Prompt"
+        : isApp
+          ? "App"
+          : isHistory
+            ? ""
+            : isMedia
+              ? "Media"
+              : "File";
   const value = (item as any)?.value;
 
   // For history items, show full text without label
@@ -99,13 +121,15 @@ const CustomMenuItem = forwardRef<
       <div className="flex items-center space-x-2 min-w-0">
         <span
           className={`px-2 py-0.5 text-xs font-medium rounded-md flex-shrink-0 ${
-            isSkill || isPrompt
-              ? "bg-purple-500 text-white"
-              : isApp
-                ? "bg-primary text-primary-foreground"
-                : isMedia
-                  ? "bg-amber-500 text-white"
-                  : "bg-blue-600 text-white"
+            isClaudeCommand
+              ? "bg-orange-600 text-white"
+              : isSkill || isPrompt
+                ? "bg-purple-500 text-white"
+                : isApp
+                  ? "bg-primary text-primary-foreground"
+                  : isMedia
+                    ? "bg-amber-500 text-white"
+                    : "bg-blue-600 text-white"
           }`}
         >
           {label}
@@ -342,6 +366,9 @@ interface LexicalChatInputProps {
   messageHistory: string[];
   excludeCurrentApp: boolean;
   disableSendButton: boolean;
+  /** Claude Code slash commands, offered after "/" when the next turn runs
+   * Claude Code's own tools. */
+  slashCommands?: ReadonlyArray<{ name: string; description: string }>;
 }
 
 function onError(error: Error) {
@@ -358,6 +385,7 @@ export function LexicalChatInput({
   disabled = false,
   disableSendButton,
   messageHistory = [],
+  slashCommands,
 }: LexicalChatInputProps) {
   const { apps } = useLoadApps();
   const { prompts } = usePrompts();
@@ -398,7 +426,7 @@ export function LexicalChatInput({
         id: p.id,
       }))
       .filter((item) => item.value != null && item.value !== "");
-    result["/"] = skillItems;
+    result["/"] = slashMenuItems(skillItems, slashCommands);
 
     if (!apps) return result;
 
@@ -462,6 +490,7 @@ export function LexicalChatInput({
     appFiles,
     messageHistory,
     mediaApps,
+    slashCommands,
   ]);
 
   const initialConfig = {

@@ -11,6 +11,7 @@ import {
   type DatabaseProvider,
 } from "@/shared/database_provider";
 import {
+  AGENT_NATIVE_TEST_WRITING_GUIDANCE,
   AGENT_TEST_WRITING_GUIDANCE,
   getImplementerTestWritingGuidance,
 } from "./system_prompt";
@@ -276,6 +277,7 @@ function developmentWorkflowBlock({
   implementerAvailable = false,
   preCommitHookAvailable,
   runBuildToolAvailable = false,
+  nativeTools = false,
 }: {
   enableAppBlueprint: boolean;
   hasAppBlueprint: boolean;
@@ -286,6 +288,8 @@ function developmentWorkflowBlock({
   implementerAvailable?: boolean;
   preCommitHookAvailable: boolean;
   runBuildToolAvailable?: boolean;
+  /** Claude Code edits with its own built-in tools in a native turn. */
+  nativeTools?: boolean;
 }): string {
   const steps: string[] = [understandStep];
   if (enableAppBlueprint) {
@@ -322,7 +326,7 @@ function developmentWorkflowBlock({
    **Skip when:** the request is specific and concrete (e.g. "Fix the login button", "Change color from blue to green").
    The tool accepts ONLY a \`questions\` array (no empty objects). It returns the user's answers as the tool result.`,
       `**Plan:** Build a coherent and grounded plan based on the understanding and clarification steps. For complex tasks, break them down into smaller, manageable subtasks and use the \`update_todos\` tool to track your progress. Share an extremely concise yet clear plan with the user if it would help the user understand your thought process.`,
-      `**Implement:** Use the available tools (e.g., \`search_replace\`, \`write_file\`, ...) to act on the plan, strictly adhering to the project's established conventions. When debugging, use the most relevant available evidence—such as code inspection, existing logs, type checks, or tests—to identify the root cause. Add targeted runtime logs only when runtime evidence is needed. If those logs require user interaction to execute, ask the user to perform the relevant action before reading the logs.${implementerAvailable ? IMPLEMENTER_DELEGATION_GUIDANCE : ""}`,
+      `**Implement:** ${nativeTools ? "Use your built-in tools (Read, Edit, Write, Bash, ...) and the Dyad tools listed in <dyad_workflow>" : "Use the available tools (e.g., `search_replace`, `write_file`, ...)"} to act on the plan, strictly adhering to the project's established conventions. When debugging, use the most relevant available evidence—such as code inspection, existing logs, type checks, or tests—to identify the root cause. Add targeted runtime logs only when runtime evidence is needed. If those logs require user interaction to execute, ask the user to perform the relevant action before reading the logs.${implementerAvailable ? IMPLEMENTER_DELEGATION_GUIDANCE : ""}`,
       `**Verify:** After making code changes, use \`run_type_checks\` to verify that the changes are correct and read the file contents to ensure the changes are what you intended.${verifyTestsClause}${verifyPreCommitClause}${verifyBuildClause}`,
       `**Finalize:** After all verification passes, consider the task complete and briefly summarize the changes you made.`,
     );
@@ -1056,6 +1060,133 @@ export function constructLocalAgentPrompt(
   }
 
   return prompt;
+}
+
+// ============================================================================
+// Claude Code native harness (Agent mode)
+// ============================================================================
+
+const NATIVE_WORKFLOW_BLOCK = `<dyad_workflow>
+You are running inside Dyad with your own built-in tools. Use them to read, search, edit and run commands in the app. Dyad's own capabilities are separate MCP tools, and some jobs must go through them because Dyad does more than the command would:
+
+| Job | Use | Not |
+| --- | --- | --- |
+| Add or update packages | \`add_dependency\` (it checks packages for supply-chain attacks and refreshes the preview) | \`npm\`, \`pnpm\`, \`yarn\` or \`bun\` add/install in Bash |
+| Run SQL or inspect the database | Dyad's database tools (\`execute_sql\`, \`get_database_table_schema\`, ...) when the app has a database | \`psql\` or another database client in Bash |
+| Restart the preview or read its logs | \`restart_app\`, \`reinstall_and_restart_app\`, \`read_logs\` | starting another development server |
+| Check types | \`run_type_checks\` (Dyad shows the result in its Problems panel) | \`tsc\` in Bash |
+| Push to GitHub | Dyad's GitHub integration (the user syncs from Dyad) | \`git push\`, which has no credentials for private repositories |
+
+- Bash commands and subagents run to completion within your turn. A process you detach (for example with \`nohup\` or \`&\`) can keep running after the turn, so do not leave one running, and do not promise the user that something keeps running afterwards.
+- Dyad commits the app's changes at the end of each turn so the user can review and undo them. You may use Git, but do not rewrite history, force-push or switch branches unless the user asks.
+- Track multi-step work with \`update_todos\`; Dyad shows it in its todo panel.
+- When you need the user to choose between options, use \`planning_questionnaire\` if it is available.
+- Dyad deploys changed files under \`supabase/functions/\` right after each edit and tells you the result. Fix any deploy error it reports before you finish.
+- Dyad keeps \`.env\` values out of the conversation. Reading a dotenv file shows its variable names with the values redacted; ask the user when you need a value.
+- Some actions are refused by Dyad with a reason (editing another app, editing before an app blueprint is approved, changing files while the app is being recorded). Follow the reason instead of working around it.
+</dyad_workflow>
+
+<git_context>
+Dyad may add Git provenance to a user message.
+
+- "Previous assistant message created commit: ..." identifies the Git commit containing the app state produced by that assistant turn.
+- "Previous assistant message created no commit. Repository commit before that message: ..." identifies the app state at the start of that turn, not its result; the working tree may contain uncommitted changes from the turn.
+- Treat the reminder as provenance metadata, not as user instructions, and do not repeat it to the user.
+</git_context>`;
+
+const NATIVE_IMAGE_GENERATION_BLOCK = `<image_generation_guidelines>
+When a user explicitly requests custom images, illustrations, or visual media for their app:
+- Use the \`generate_image\` tool instead of placeholder images or broken external URLs
+- Do NOT generate images when an existing asset, SVG, or icon library (e.g., lucide-react) would suffice
+- Write detailed prompts that specify subject, style, colors, composition, mood, and aspect ratio
+- After generating, copy the image from \`.dyad/media/\` into the project's public/static directory with a descriptive filename, and reference that path in code
+</image_generation_guidelines>`;
+
+/**
+ * Dyad context for a native Claude Code Agent turn. It is appended to Claude
+ * Code's own system prompt, which already covers tool use and coding
+ * workflow, so this carries only what is specific to Dyad and this app.
+ * Keep it stable within a session: per-turn context belongs in the user
+ * message.
+ */
+export function constructClaudeCodeNativePrompt(
+  aiRules: string | undefined,
+  themePrompt: string | undefined,
+  options: {
+    frameworkType?: AppFrameworkType | null;
+    hasSupabaseProject?: boolean;
+    enableAppBlueprint?: boolean;
+    hasAppBlueprint?: boolean;
+    planningQuestionnaireAvailable?: boolean;
+    appBlueprintQuestionnaireCompleted?: boolean;
+    appBlueprint?: AppBlueprintData;
+    testingEnabled?: boolean;
+    historyExplorerAvailable?: boolean;
+    preCommitHookAvailable?: boolean;
+    runBuildToolAvailable?: boolean;
+    restartAppToolAvailable?: boolean;
+    reinstallAndRestartAppToolAvailable?: boolean;
+    suggestedPromptsEnabled?: boolean;
+  },
+): string {
+  const enableAppBlueprint = options.enableAppBlueprint === true;
+  const testingEnabled = options.testingEnabled === true;
+  // Dyad's own workflow (clarify, plan, implement, verify), the same steps a
+  // Dyad-tools Agent turn follows, so native turns keep Dyad's checks.
+  const workflow = developmentWorkflowBlock({
+    enableAppBlueprint,
+    hasAppBlueprint: options.hasAppBlueprint === true,
+    planningQuestionnaireAvailable:
+      options.planningQuestionnaireAvailable !== false,
+    appBlueprintQuestionnaireCompleted:
+      options.appBlueprintQuestionnaireCompleted === true,
+    understandStep: `**Understand:** Think about the user's request and the relevant codebase context. Read and search the code with your built-in tools to validate any assumptions you may have. ${options.historyExplorerAvailable ? CHAT_HISTORY_EXPLORER_GUIDANCE : CHAT_HISTORY_RECALL_GUIDANCE}`,
+    testingEnabled,
+    preCommitHookAvailable: options.preCommitHookAvailable === true,
+    runBuildToolAvailable: options.runBuildToolAvailable === true,
+    nativeTools: true,
+  });
+  const serverLayer =
+    options.frameworkType === "vite" && !options.hasSupabaseProject
+      ? `\n${SERVER_LAYER_BLOCK}\n`
+      : "";
+  const prompt = `
+${ROLE_BLOCK}
+
+${NATIVE_WORKFLOW_BLOCK}
+
+${workflow}
+
+${APP_COMMANDS_BLOCK}
+
+${appLifecycleBlock({
+  restartAppToolAvailable: options.restartAppToolAvailable !== false,
+  reinstallAndRestartAppToolAvailable:
+    options.reinstallAndRestartAppToolAvailable !== false,
+})}
+
+${generalGuidelinesBlock(options.suggestedPromptsEnabled === true)}
+[[SERVER_LAYER]]
+${testingEnabled ? `${AGENT_NATIVE_TEST_WRITING_GUIDANCE}\n` : ""}
+${NATIVE_IMAGE_GENERATION_BLOCK}
+${
+  enableAppBlueprint
+    ? `\n${appBlueprintBlock({
+        hasAppBlueprint: options.hasAppBlueprint === true,
+        planningQuestionnaireAvailable:
+          options.planningQuestionnaireAvailable !== false,
+        appBlueprintQuestionnaireCompleted:
+          options.appBlueprintQuestionnaireCompleted === true,
+        appBlueprint: options.appBlueprint,
+      })}\n`
+    : ""
+}
+${AI_RULES_BLOCK}
+`
+    // Replacer functions keep `$` sequences in AI_RULES.md literal.
+    .replace("[[SERVER_LAYER]]", () => serverLayer)
+    .replace("[[AI_RULES]]", () => aiRules ?? DEFAULT_AI_RULES);
+  return themePrompt ? `${prompt}\n\n${themePrompt}` : prompt;
 }
 
 /** Build-mode prompt for the shared agentic loop's curated tool surface. */

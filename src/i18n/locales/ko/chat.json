@@ -535,5 +535,21 @@
     "deleteWorktreeCancel": "취소",
     "deleteWorktreeDone": "워크트리를 삭제했습니다",
     "deleteWorktreeFailed": "워크트리를 삭제할 수 없습니다"
+  },
+  "claudeNativeTool": {
+    "runningCommand": "{{command}} 실행 중",
+    "ranCommand": "{{command}} 실행함",
+    "searching": "{{pattern}} 검색 중",
+    "searched": "{{pattern}} 검색함",
+    "searchingWeb": "웹에서 {{query}} 검색 중",
+    "searchedWeb": "웹에서 {{query}} 검색함",
+    "runningSubagent": "하위 에이전트가 {{task}} 작업 중",
+    "ranSubagent": "하위 에이전트가 {{task}} 완료함",
+    "usingTool": "{{tool}} 사용 중",
+    "usedTool": "{{tool}} 사용함",
+    "stopped": "중지됨: {{what}}",
+    "failed": "실패: {{what}}",
+    "steps": "단계",
+    "compacted": "Claude Code가 대화를 압축했습니다"
   }
 }

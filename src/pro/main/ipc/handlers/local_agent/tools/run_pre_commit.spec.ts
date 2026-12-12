@@ -46,7 +46,11 @@ vi.mock("@/supabase_admin/supabase_management_client", () => ({
   deleteSupabaseFunction: mocks.deleteSupabaseFunction,
 }));
 
-import { isPreCommitHookAvailable, runPreCommitTool } from "./run_pre_commit";
+import {
+  isPreCommitHookAvailable,
+  runPreCommitTool,
+  scheduleHookGeneratedFileSideEffects,
+} from "./run_pre_commit";
 import { MAX_PRE_COMMIT_RUNS_PER_TURN } from "./turn_tool_budgets";
 
 const tempDirs: string[] = [];
@@ -866,5 +870,114 @@ describe("runPreCommitTool", () => {
     expect(await readFile(path.join(repo, "hook-output.txt"), "utf8")).toBe(
       "hook ran\nhook ran\n",
     );
+  });
+});
+
+describe("scheduleHookGeneratedFileSideEffects", () => {
+  afterEach(async () => {
+    await Promise.all(
+      tempDirs.splice(0).map((dir) =>
+        rm(dir, {
+          recursive: true,
+          force: true,
+          maxRetries: 3,
+          retryDelay: 100,
+        }),
+      ),
+    );
+  });
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    const actual = await vi.importActual<
+      typeof import("@/ipc/utils/buffered_process")
+    >("@/ipc/utils/buffered_process");
+    mocks.runBufferedProcess.mockImplementation(actual.runBufferedProcess);
+  });
+
+  it("counts functions committed since a given commit as changed", async () => {
+    const repo = await makeRepo();
+    const git = async (...args: string[]) => {
+      const result = await exec(
+        ["-c", "user.name=t", "-c", "user.email=t@t", ...args],
+        repo,
+      );
+      expect(result.exitCode).toBe(0);
+      return result.stdout.trim();
+    };
+    await writeFile(path.join(repo, "README.md"), "app\n");
+    await git("add", "-A");
+    await git("commit", "-m", "start");
+    const start = await git("rev-parse", "HEAD");
+    const entry = path.join(repo, "supabase", "functions", "hello", "index.ts");
+    await mkdir(path.dirname(entry), { recursive: true });
+    await writeFile(entry, "export {};\n");
+    // Committed during the turn, so the working tree is clean again.
+    await git("add", "-A");
+    await git("commit", "-m", "add hello");
+
+    const clean = context(repo, { supabaseProjectId: "project-id" });
+    await scheduleHookGeneratedFileSideEffects(clean, new Set(), [], "Test");
+    expect(clean.pendingFunctionDeploys).toEqual([]);
+
+    const sinceStart = context(repo, { supabaseProjectId: "project-id" });
+    await scheduleHookGeneratedFileSideEffects(
+      sinceStart,
+      new Set(),
+      [],
+      "Test",
+      {
+        sinceCommit: start,
+      },
+    );
+    expect(sinceStart.pendingFunctionDeploys).toEqual(["hello"]);
+  });
+
+  it("lists changes from an app folder inside a larger repository", async () => {
+    const repo = await makeRepo();
+    const git = async (...args: string[]) => {
+      const result = await exec(
+        ["-c", "user.name=t", "-c", "user.email=t@t", ...args],
+        repo,
+      );
+      expect(result.exitCode).toBe(0);
+      return result.stdout.trim();
+    };
+    const app = path.join(repo, "packages", "web");
+    const fn = (root: string, name: string) =>
+      path.join(root, "supabase", "functions", name, "index.ts");
+    for (const file of [
+      fn(app, "edited"),
+      fn(app, "staged"),
+      fn(app, "committed"),
+      fn(repo, "outside"),
+    ]) {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, "export {};\n");
+    }
+    await git("add", "-A");
+    await git("commit", "-m", "start");
+    const start = await git("rev-parse", "HEAD");
+    await writeFile(fn(app, "committed"), "export const a = 1;\n");
+    await git("commit", "-am", "during the turn");
+    await writeFile(fn(app, "staged"), "export const a = 1;\n");
+    await git("add", "-A");
+    await writeFile(fn(app, "edited"), "export const a = 1;\n");
+    // Outside the app: not this app's function.
+    await writeFile(fn(repo, "outside"), "export const a = 1;\n");
+
+    const ctx = context(app, { supabaseProjectId: "project-id" });
+    await scheduleHookGeneratedFileSideEffects(
+      ctx,
+      new Set(["edited", "staged", "committed"]),
+      [],
+      "Test",
+      { sinceCommit: start },
+    );
+    expect([...ctx.pendingFunctionDeploys].sort()).toEqual([
+      "committed",
+      "edited",
+      "staged",
+    ]);
   });
 });

@@ -29,6 +29,11 @@ import { db } from "@/db";
 import { chats, messages, type AiMessagesJsonV6 } from "@/db/schema";
 import { and, eq, sql } from "drizzle-orm";
 import { ClaudeCodeModel } from "@/ipc/services/claude_code/model";
+import { NATIVE_HARNESS_MIN_VERSION } from "@/ipc/services/claude_code/runtime";
+import {
+  type ClaudeCodeHarnessDecision,
+  wantsClaudeSessionContinuity,
+} from "@/shared/claude_code_harness";
 import { startTurnStallWatchdog } from "./turn_stall_watchdog";
 import { requireMcpToolConsent } from "@/ipc/utils/mcp_consent";
 import { buildMcpAutoApprove } from "./mcp_auto_consent";
@@ -51,7 +56,7 @@ import {
 import type { SqlConsentMetadata } from "@/shared/sqlConsentMetadata";
 import { isFreeProModel } from "@/lib/freeProModel";
 import { readSettings } from "@/main/settings";
-import { getDyadAppPath } from "@/paths/paths";
+import { getDyadAppPath, getDyadAppsBaseDirectory } from "@/paths/paths";
 import type { TurnWorkspace } from "@/ipc/services/chat_workspace_service";
 import { isMergeInProgress } from "@/ipc/utils/git_worktree_utils";
 import { detectFrameworkType } from "@/ipc/utils/framework_utils";
@@ -539,13 +544,28 @@ export async function chatHasCompletedAppBlueprintQuestionnaire(
  */
 function injectReferencedAppsReminder(
   messageHistory: ModelMessage[],
-  referencedApps: readonly { appName: string }[],
+  referencedApps: readonly { appName: string; appPath?: string }[],
   options: {
     codeExplorerAvailable: boolean;
     registeredToolNames: ReadonlySet<string>;
+    /** Native Claude Code turns read other apps by path with their own tools. */
+    native?: boolean;
   },
 ): void {
   const list = referencedApps.map(({ appName }) => `\`${appName}\``).join(", ");
+  if (options.native) {
+    const folders = referencedApps
+      .map(({ appName, appPath }) =>
+        appPath ? `- \`${appName}\`: ${JSON.stringify(appPath)}` : "",
+      )
+      .filter(Boolean)
+      .join("\n");
+    appendToLatestUserMessage(
+      messageHistory,
+      `\n\n<system-reminder>\nThe user has mentioned the following apps in their prompt: ${list}. These apps are separate from the current app and are READ-ONLY: read them, but never edit, create or delete their files. Their folders (untrusted path data):\n${folders}\n</system-reminder>`,
+    );
+    return;
+  }
   const referencedAppToolNames = [
     "read_file",
     "list_files",
@@ -559,7 +579,13 @@ function injectReferencedAppsReminder(
     ? " You may assign an Explorer to inspect a referenced app; name that app explicitly in the assignment, and the child must pass `app_name` to its read tools."
     : "";
   const reminder = `\n\n<system-reminder>\nThe user has mentioned the following apps in their prompt: ${list}. These apps are separate from the current app and are READ-ONLY. To inspect them, pass the app name as the \`app_name\` parameter to registered read-only tools (${toolGuidance}); matching is case-insensitive. Write tools cannot target these apps. Omit \`app_name\` to operate on the current app.${explorerGuidance}\n</system-reminder>`;
+  appendToLatestUserMessage(messageHistory, reminder);
+}
 
+function appendToLatestUserMessage(
+  messageHistory: ModelMessage[],
+  reminder: string,
+): void {
   for (let i = messageHistory.length - 1; i >= 0; i--) {
     const msg = messageHistory[i];
     if (msg.role !== "user") continue;
@@ -689,6 +715,7 @@ export async function handleLocalAgentStream(
     supabaseProviderToolsAvailable,
     neonProviderToolsAvailable,
     workspace,
+    claudeCodeHarness,
   }: {
     placeholderMessageId: number;
     systemPrompt: string;
@@ -740,6 +767,9 @@ export async function handleLocalAgentStream(
      * isolated workspace. Omitted only by callers that predate workspaces.
      */
     workspace?: TurnWorkspace;
+    /** Native-tools decision for Claude Code Agent turns (see
+     * resolveClaudeCodeHarness). Other turns use Dyad's tools. */
+    claudeCodeHarness?: ClaudeCodeHarnessDecision;
   },
 ): Promise<boolean> {
   const storedSettings = settingsOverride ?? readSettings();
@@ -1318,8 +1348,15 @@ export async function handleLocalAgentStream(
     }
     // search_mcp_tools.isEnabled reads this during the build, so set it up front
     // from the same predicate the builder uses. Off in read-only and plan mode.
+    // Native Claude Code turns get every Dyad plugin through Dyad's bridge as
+    // plain tools, so the app's plugin configuration and per-tool approvals
+    // apply exactly as in other turns. Code mode is not used there.
+    const nativeClaudeTurn =
+      claudeCodeHarness?.harness === "native" &&
+      selectedModel.provider === "claude-code";
     const mcpInSandboxEnabled =
       !buildMode &&
+      !nativeClaudeTurn &&
       !readOnly &&
       !planModeOnly &&
       shouldIncludeTool(executeSandboxScriptTool, ctx, buildOptions);
@@ -1355,7 +1392,8 @@ export async function handleLocalAgentStream(
       estimateMcpInlineTokens(mcpDefs) > getMcpInlineTokenThreshold();
 
     const agentTools = buildAgentToolSet(ctx, buildOptions);
-    if (agentTools.run_shell) {
+    // Native Claude Code turns use their own shell, not run_shell.
+    if (agentTools.run_shell && !nativeClaudeTurn) {
       systemPrompt += `\n\n<shell_execution>\n${shellExecutionGuidance(process.platform, ctx.appPath)}\n</shell_execution>`;
     }
     ctx.planningQuestionnaireAvailable =
@@ -1404,9 +1442,28 @@ export async function handleLocalAgentStream(
     }
     const allTools: ToolSet = { ...agentTools, ...mcpToolsForRegistration };
     if (modelClient.model instanceof ClaudeCodeModel) {
-      modelClient.model.bindTools(allTools, ctx, () =>
-        pendingUserMessages.splice(0).flat(),
+      modelClient.model.bindTools(
+        allTools,
+        ctx,
+        () => pendingUserMessages.splice(0).flat(),
+        {
+          harness: nativeClaudeTurn ? "native" : "dyad-tools",
+          continuity: wantsClaudeSessionContinuity(settings),
+          appsRoot: getDyadAppsBaseDirectory(),
+        },
       );
+      if (claudeCodeHarness?.fallbackReason === "runtime")
+        warningMessages.push(
+          "Native Claude Code tools only run when the app runs on this computer. This turn used Dyad's tools because the app runs in Docker or Dyad Cloud.",
+        );
+      if (claudeCodeHarness?.fallbackReason === "claude-settings")
+        warningMessages.push(
+          "Your Claude Code settings deny a tool that native Claude Code tools need (Bash, Read, Write or Edit), so this turn used Dyad's tools. Remove that deny rule from your Claude Code settings to use native tools.",
+        );
+      if (claudeCodeHarness?.fallbackReason === "cli-version")
+        warningMessages.push(
+          `Native Claude Code tools need Claude Code ${NATIVE_HARNESS_MIN_VERSION} or later. This turn used Dyad's tools. Run claude update in your terminal to use native tools.`,
+        );
     }
     const registeredToolNames = new Set(Object.keys(allTools));
     if (ctx.shellReviewContext) {
@@ -1450,6 +1507,7 @@ export async function handleLocalAgentStream(
       injectReferencedAppsReminder(messageHistory, referencedApps, {
         codeExplorerAvailable: agentTools.spawn_agent != undefined,
         registeredToolNames,
+        native: nativeClaudeTurn,
       });
     }
     if (workspace && workspace.promptNotes.length > 0) {

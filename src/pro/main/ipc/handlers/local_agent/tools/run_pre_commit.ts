@@ -122,13 +122,41 @@ export async function tryCollectSupabaseFunctionEntryPoints(
 async function collectCurrentChangedPaths(
   appPath: string,
   signal?: AbortSignal,
+  sinceCommit?: string,
 ): Promise<Set<string>> {
   const paths = new Set<string>();
   let exceededPathLimit = false;
+  // `--relative` lists paths from the app's folder, which can sit inside a
+  // larger repository, and leaves out changes outside it. `ls-files` does
+  // both already.
   const commands = [
-    ["diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--"],
-    ["diff", "--name-only", "-z", "--no-ext-diff", "--"],
+    [
+      "diff",
+      "--cached",
+      "--relative",
+      "--name-only",
+      "-z",
+      "--no-ext-diff",
+      "--",
+    ],
+    ["diff", "--relative", "--name-only", "-z", "--no-ext-diff", "--"],
     ["ls-files", "--others", "--exclude-standard", "-z", "--"],
+    // Changes already committed since `sinceCommit` (e.g. a Claude Code turn
+    // that ran git commit itself) are no longer dirty but still changed.
+    ...(sinceCommit
+      ? [
+          [
+            "diff",
+            "--relative",
+            "--name-only",
+            "-z",
+            "--no-ext-diff",
+            sinceCommit,
+            "HEAD",
+            "--",
+          ],
+        ]
+      : []),
   ];
 
   await waitForAll(
@@ -185,6 +213,10 @@ export async function scheduleHookGeneratedFileSideEffects(
   beforeFunctionEntries: Set<string> | undefined,
   removedFunctionNamesOut: string[],
   operation = "Pre-commit",
+  options: {
+    /** Also count files committed since this commit as changed. */
+    sinceCommit?: string;
+  } = {},
 ): Promise<string | undefined> {
   // Isolated workspace edits reach the app's sandbox once merged.
   queueCloudSandboxSnapshotSync({
@@ -202,6 +234,7 @@ export async function scheduleHookGeneratedFileSideEffects(
     changedPaths = await collectCurrentChangedPaths(
       ctx.appPath,
       ctx.abortSignal,
+      options.sinceCommit,
     );
   } catch (error) {
     logger.warn(

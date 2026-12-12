@@ -1,0 +1,569 @@
+import path from "node:path";
+import { lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
+import { isDyadError } from "@/errors/dyad_error";
+import { assertNoActiveRecording } from "@/ipc/services/recording_registry";
+import { assertAppBlueprintApproved } from "@/pro/main/ipc/handlers/local_agent/tools/tool_invocation";
+import { assertDyadInternalAccessAllowed } from "@/pro/main/ipc/handlers/local_agent/tools/resolve_app_context";
+import {
+  isDotenvAttachment,
+  isDotenvFilePath,
+  redactDotenvValues,
+} from "@/utils/dotenv_redaction";
+import { isGitMetadataPath } from "@/ipc/utils/path_utils";
+import { getRgExecutablePath } from "@/ipc/utils/ripgrep_utils";
+import { matchedFiles, nativeGrepArgs, splitGlobs } from "./grep_guard";
+import { listStoredAttachments } from "@/ipc/utils/media_path_utils";
+import {
+  NATIVE_FILE_EDIT_TOOLS,
+  NATIVE_FILE_READ_TOOLS,
+  NATIVE_SHELL_TOOLS,
+} from "./tool_policy";
+
+/**
+ * Dyad's workspace rules for Claude Code's own tools.
+ *
+ * Every rule calls the same check Dyad's own tools use (Git metadata and
+ * referenced-app `.dyad/` blocking, the app blueprint gate, recordings,
+ * dotenv redaction), so one policy covers both kinds of turn. Rules apply to
+ * the tools Dyad can read the target of; arbitrary shell commands cannot be
+ * parsed reliably, so Bash gets only the checks that do not depend on its
+ * command text, plus a redirect for package installs.
+ */
+
+/** What Dyad needs to know about the turn to apply its rules. */
+export interface NativeWorkspaceContext {
+  appId: number;
+  appPath: string;
+  chatId: number;
+  /** Whether this turn uses the app-blueprint approval flow. */
+  enableAppBlueprint: boolean;
+  /** Apps mentioned with `@app:` (read-only), by name. */
+  referencedApps: ReadonlyMap<string, string>;
+  /** Every other Dyad app's folder, including apps imported in place. */
+  otherAppPaths: readonly string[];
+  /** The Dyad apps folder. */
+  appsRoot?: string;
+  /** The app's own folder when this turn works in a chat worktree. */
+  originalAppPath?: string;
+  /** Where Dyad keeps every chat's worktree. */
+  chatWorkspacesRoot?: string;
+  /** The worktree's root, editable while Dyad repairs a merge in it. */
+  repairRepositoryPath?: string;
+  /** Whether Dyad's run_tests tool is offered (the app has testing on). */
+  runTestsAvailable?: boolean;
+  /** Looks up where the other apps are now: the user can rename or move one
+   * during the turn. */
+  currentAppPaths?: () => Promise<
+    Pick<NativeWorkspaceContext, "referencedApps" | "otherAppPaths">
+  >;
+}
+
+const MAX_REDACTED_DOTENV_CHARS = 8_000;
+
+/** Path functions for `platform` (tests simulate other platforms). */
+function pathsFor(platform: NodeJS.Platform) {
+  if (platform === process.platform) return path;
+  return platform === "win32" ? path.win32 : path.posix;
+}
+
+/** Paths are case-insensitive on macOS and Windows by default. On macOS,
+ * `exactCase` keeps case, for volumes formatted case-sensitive. */
+function comparable(
+  p: string,
+  platform = process.platform,
+  exactCase = false,
+): string {
+  const resolved = pathsFor(platform).resolve(p);
+  return platform === "win32" || (platform === "darwin" && !exactCase)
+    ? resolved.toLowerCase()
+    : resolved;
+}
+
+/** Whether `child` is `parent` or inside it. */
+export function isInside(
+  child: string,
+  parent: string,
+  platform = process.platform,
+  { exactCase = false }: { exactCase?: boolean } = {},
+): boolean {
+  const paths = pathsFor(platform);
+  const relative = paths.relative(
+    comparable(parent, platform, exactCase),
+    comparable(child, platform, exactCase),
+  );
+  return (
+    relative === "" ||
+    (relative !== ".." &&
+      !relative.startsWith(`..${paths.sep}`) &&
+      !paths.isAbsolute(relative))
+  );
+}
+
+/** The path a file tool acts on, if Dyad can tell. */
+export function nativeToolPath(
+  toolName: string,
+  input: Record<string, unknown>,
+): string | undefined {
+  for (const key of ["file_path", "notebook_path", "path"]) {
+    const value = input[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  // Grep and Glob search the app folder when no path is given.
+  return NATIVE_FILE_READ_TOOLS.has(toolName) ? "." : undefined;
+}
+
+/** A Bash command that adds a package, which must go through Dyad. */
+const PACKAGE_INSTALL =
+  /(?:^|[;&|(]\s*|\s)(?:npm|pnpm|yarn|bun)\s+(?:install|i|add)\b(?:\s+-{1,2}[\w-]+(?:=\S+)?)*\s+(?!-)[^\s;&|]+/;
+
+export function isPackageInstallCommand(command: string): boolean {
+  return PACKAGE_INSTALL.test(command);
+}
+
+/** A Bash command that runs the app's Playwright tests directly. */
+const PLAYWRIGHT_TEST =
+  /(?:^|[;&|(]\s*|\s)(?:(?:npx|bunx|pnpm\s+(?:exec|dlx)|yarn|npm\s+exec(?:\s+--)?)\s+)?playwright\s+test\b/;
+
+export function isPlaywrightTestCommand(command: string): boolean {
+  return PLAYWRIGHT_TEST.test(command);
+}
+
+/** Run one of Dyad's assert-style checks; return its message if it refused. */
+function refusal(check: () => void): string | undefined {
+  try {
+    check();
+    return undefined;
+  } catch (error) {
+    if (isDyadError(error)) return error.message;
+    throw error;
+  }
+}
+
+async function redactedDotenv(file: string): Promise<string | undefined> {
+  try {
+    const info = await stat(file);
+    if (!info.isFile()) return undefined;
+    const content = await readFile(file, "utf8");
+    return redactDotenvValues(content).slice(0, MAX_REDACTED_DOTENV_CHARS);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Decide whether a Claude Code tool call may run. Returns the reason to show
+ * Claude when Dyad refuses it, or `undefined` to let it run.
+ */
+export async function nativeToolRefusal(
+  workspace: NativeWorkspaceContext,
+  toolName: string,
+  input: Record<string, unknown>,
+): Promise<string | undefined> {
+  const edits = NATIVE_FILE_EDIT_TOOLS.has(toolName);
+  const shell = NATIVE_SHELL_TOOLS.has(toolName);
+  const reads = NATIVE_FILE_READ_TOOLS.has(toolName);
+
+  if (edits || shell) {
+    const recording = refusal(() =>
+      assertNoActiveRecording(workspace.appId, "change this app's files"),
+    );
+    if (recording) return recording;
+    const blueprint = refusal(() =>
+      assertAppBlueprintApproved({
+        toolName,
+        chatId: workspace.chatId,
+        enabled: workspace.enableAppBlueprint,
+      }),
+    );
+    if (blueprint) return blueprint;
+  }
+
+  if (shell) {
+    const command = typeof input.command === "string" ? input.command : "";
+    if (isPackageInstallCommand(command))
+      return "Add packages with mcp__dyad__add_dependency instead of a package manager command. Dyad installs them with supply-chain checks and refreshes the preview.";
+    if (workspace.runTestsAvailable && isPlaywrightTestCommand(command))
+      return "Run the app's end-to-end tests with mcp__dyad__run_tests instead of Playwright directly. Dyad isolates test data (Supabase test users, Neon cleanup) and shows the results in the Tests panel.";
+    return undefined;
+  }
+
+  const target = nativeToolPath(toolName, input);
+  if (!target || (!edits && !reads)) return undefined;
+  const current = await withCurrentAppPaths(workspace);
+  // Check the path as written and as the file system resolves it, as
+  // Dyad's own tools do: a symlink inside the app must not reach another
+  // app, a referenced app, Git metadata or a .env file.
+  const resolved = await resolvedWorkspace(current);
+  const file = asAppPath(
+    path.resolve(current.appPath, target),
+    current.appPath,
+    resolved.appPath,
+  );
+  const real = await realTarget(file);
+  return (
+    (await pathRefusal(current, toolName, file, edits)) ??
+    (await pathRefusal(resolved, toolName, real, edits)) ??
+    (toolName === "Grep"
+      ? await grepRefusal(resolved, real, input, {
+          file,
+          roots: dotenvRoots(current),
+        })
+      : undefined)
+  );
+}
+
+/** `file` spelled under `appPath` when it is under the app folder's real
+ * path. Claude Code works in the real path, so it may write paths that way
+ * when the app folder is reached through a symlink. */
+export function asAppPath(
+  file: string,
+  appPath: string,
+  realAppPath: string,
+): string {
+  if (isInside(file, appPath) || !isInside(file, realAppPath)) return file;
+  // `isInside` may ignore case, so cut the prefix by length.
+  return path.join(
+    appPath,
+    path.resolve(file).slice(path.resolve(realAppPath).length),
+  );
+}
+
+/** `workspace` with the other apps where they are now. A moved app's old
+ * folder stays protected too, in case something else is put there. */
+async function withCurrentAppPaths(
+  workspace: NativeWorkspaceContext,
+): Promise<NativeWorkspaceContext> {
+  if (!workspace.currentAppPaths) return workspace;
+  const now = await workspace.currentAppPaths();
+  return {
+    ...workspace,
+    referencedApps: now.referencedApps,
+    otherAppPaths: [
+      ...new Set([...workspace.otherAppPaths, ...now.otherAppPaths]),
+    ],
+  };
+}
+
+/** The real path of `file`, or of its nearest existing ancestor followed by
+ * the segments that do not exist yet. */
+export async function realTarget(file: string): Promise<string> {
+  const missing: string[] = [];
+  let existing = file;
+  for (let hops = 0; ; ) {
+    try {
+      return path.join(await realpath(existing), ...missing);
+    } catch {
+      // A symlink to something that does not exist yet still decides where
+      // a write lands: follow it.
+      const link = await lstat(existing).catch(() => undefined);
+      if (link?.isSymbolicLink() && hops++ < 40) {
+        existing = path.resolve(
+          path.dirname(existing),
+          await readlink(existing),
+        );
+        continue;
+      }
+      const parent = path.dirname(existing);
+      if (parent === existing) return file;
+      missing.unshift(path.basename(existing));
+      existing = parent;
+    }
+  }
+}
+
+async function resolvedWorkspace(
+  workspace: NativeWorkspaceContext,
+): Promise<NativeWorkspaceContext> {
+  const real = (p: string) => realTarget(p);
+  return {
+    ...workspace,
+    appPath: await real(workspace.appPath),
+    referencedApps: new Map(
+      await Promise.all(
+        [...workspace.referencedApps].map(
+          async ([name, app]) => [name, await real(app)] as const,
+        ),
+      ),
+    ),
+    otherAppPaths: await Promise.all(workspace.otherAppPaths.map(real)),
+    appsRoot: workspace.appsRoot && (await real(workspace.appsRoot)),
+    originalAppPath:
+      workspace.originalAppPath && (await real(workspace.originalAppPath)),
+    chatWorkspacesRoot:
+      workspace.chatWorkspacesRoot &&
+      (await real(workspace.chatWorkspacesRoot)),
+    repairRepositoryPath:
+      workspace.repairRepositoryPath &&
+      (await real(workspace.repairRepositoryPath)),
+  };
+}
+
+const volumeIgnoresCase = new Map<string, Promise<boolean>>();
+
+/** Whether macOS ignores case for `folder`: the path with one name's letters
+ * case-swapped reaches the same folder. Uses the nearest name with letters on
+ * the folder's own volume; with none, case counts. Assumed when the folder
+ * cannot be read. */
+function ignoresCase(folder: string): Promise<boolean> {
+  let known = volumeIgnoresCase.get(folder);
+  if (!known) {
+    known = (async () => {
+      const own = await stat(folder).catch(() => undefined);
+      if (!own) return true;
+      let ancestor = folder;
+      while (path.dirname(ancestor) !== ancestor) {
+        const name = path.basename(ancestor);
+        const swapped = [...name]
+          .map((c) =>
+            c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase(),
+          )
+          .join("");
+        if (swapped !== name) {
+          const other = await stat(
+            path.join(
+              path.dirname(ancestor),
+              swapped,
+              path.relative(ancestor, folder),
+            ),
+          ).catch(() => undefined);
+          return own.dev === other?.dev && own.ino === other?.ino;
+        }
+        ancestor = path.dirname(ancestor);
+        const parent = await stat(ancestor).catch(() => undefined);
+        if (parent?.dev !== own.dev) return false;
+      }
+      return false;
+    })();
+    volumeIgnoresCase.set(folder, known);
+  }
+  return known;
+}
+
+/** Whether `file` is in `folder`. On a case-sensitive Mac volume, another
+ * app's folder can differ from this one only in case, so case counts there.
+ * Checks that refuse access always ignore case on macOS. */
+async function isOwnedBy(
+  file: string,
+  folder: string | undefined,
+): Promise<boolean> {
+  if (folder === undefined) return false;
+  const exactCase =
+    process.platform === "darwin" && !(await ignoresCase(folder));
+  return isInside(file, folder, process.platform, { exactCase });
+}
+
+async function pathRefusal(
+  workspace: NativeWorkspaceContext,
+  toolName: string,
+  file: string,
+  edits: boolean,
+): Promise<string | undefined> {
+  const referenced = [...workspace.referencedApps.entries()].find(([, app]) =>
+    isInside(file, app),
+  );
+  if (referenced && !(await isOwnedBy(file, workspace.appPath))) {
+    const [name, appPath] = referenced;
+    if (edits)
+      return `"${name}" is a referenced app, which is read-only. Only edit files in the current app.`;
+    return (
+      refusal(() =>
+        assertDyadInternalAccessAllowed({
+          targetAppPath: appPath,
+          fullFilePath: file,
+          appName: name,
+        }),
+      ) ??
+      (toolName === "Read"
+        ? await readDotenvRefusal(workspace, file)
+        : undefined)
+    );
+  }
+
+  const inside = (folder: string | undefined) =>
+    folder !== undefined && isInside(file, folder);
+  const own =
+    (await isOwnedBy(file, workspace.appPath)) ||
+    (await isOwnedBy(file, workspace.repairRepositoryPath));
+  if (edits && !own) {
+    if (inside(workspace.originalAppPath))
+      return `This chat works in its own copy of the app at ${workspace.appPath}; Dyad merges it into the app's folder when the work is done. Edit the file there instead.`;
+    if (inside(workspace.chatWorkspacesRoot))
+      return "This folder is another chat's copy of a Dyad app. Only edit files in the current app.";
+    if (
+      workspace.otherAppPaths.some((app) => isInside(file, app)) ||
+      inside(workspace.appsRoot)
+    )
+      return "This file belongs to a different Dyad app. Only edit files in the current app.";
+    return `This file is outside the app. Only edit files in the app's folder, ${workspace.appPath}.`;
+  }
+
+  // Git metadata can hold credentials and hooks wherever it is: a chat
+  // worktree's lives in the app's own repository, outside the worktree.
+  if (isGitMetadataPath(file))
+    return "Cannot access Git metadata through file tools.";
+
+  // .env files in any Dyad app, or in a chat's copy of one, are redacted.
+  if (toolName === "Read" && dotenvRoots(workspace).some(inside))
+    return readDotenvRefusal(workspace, file);
+  return undefined;
+}
+
+/** The folders whose .env files Dyad keeps out of the conversation. */
+function dotenvRoots(workspace: NativeWorkspaceContext): string[] {
+  return [
+    workspace.appPath,
+    workspace.repairRepositoryPath,
+    workspace.originalAppPath,
+    workspace.chatWorkspacesRoot,
+    workspace.appsRoot,
+    ...workspace.otherAppPaths,
+    ...workspace.referencedApps.values(),
+  ].filter((folder): folder is string => folder !== undefined);
+}
+
+/** The app whose `.dyad/media` folder holds `file`. */
+// Case-insensitive, as Windows and macOS paths are.
+const MEDIA_FILE = /^(.*)[\\/]\.dyad[\\/]media[\\/]/i;
+
+/**
+ * Uploaded files are stored under a hash, so an uploaded .env file is known
+ * only from its app's attachment list. Any Dyad app's uploads count.
+ * `lists` caches each app's list across calls.
+ */
+async function isStoredDotenvUpload(
+  workspace: NativeWorkspaceContext,
+  file: string,
+  lists = new Map<string, Promise<Set<string>>>(),
+): Promise<boolean> {
+  const app = MEDIA_FILE.exec(file)?.[1];
+  if (!app || !dotenvRoots(workspace).some((root) => isInside(app, root)))
+    return false;
+  const key = comparable(app);
+  let list = lists.get(key);
+  if (!list) {
+    list = listStoredAttachments(app)
+      .catch(() => [])
+      .then(
+        (attachments) =>
+          new Set(
+            attachments
+              .filter(isDotenvAttachment)
+              .map((attachment) => comparable(attachment.filePath)),
+          ),
+      );
+    lists.set(key, list);
+  }
+  return (await list).has(comparable(file));
+}
+
+async function readDotenvRefusal(
+  workspace: NativeWorkspaceContext,
+  file: string,
+): Promise<string | undefined> {
+  if (!isDotenvFilePath(file) && !(await isStoredDotenvUpload(workspace, file)))
+    return undefined;
+  const redacted = await redactedDotenv(file);
+  return redacted === undefined
+    ? "Dyad keeps .env values out of the conversation. Ask the user for a value you need."
+    : `Dyad keeps .env values out of the conversation, so it did not read this file directly. Its contents with values redacted:\n\n${redacted}`;
+}
+
+/** A path inside a `.dyad` folder. */
+const DYAD_FOLDER = /(^|[\\/])\.dyad([\\/]|$)/;
+
+/**
+ * Refuses a Grep that would show lines from a protected .env file, Git
+ * metadata or a referenced app's internal files. Dyad runs the same ripgrep search first,
+ * listing only the matching files, so ripgrep itself decides which files the
+ * pattern, globs and file type reach.
+ */
+async function grepRefusal(
+  workspace: NativeWorkspaceContext,
+  target: string,
+  input: Record<string, unknown>,
+  written: { file: string; roots: string[] },
+): Promise<string | undefined> {
+  const roots = [...dotenvRoots(workspace), ...written.roots];
+  // Ripgrep follows a symlink Claude names outright, file or folder. The
+  // check searches the path Claude wrote, since globs match against it, and
+  // each match is checked at that path and at its real one, so a .env file
+  // reached through a link is still caught.
+  const names = (file: string) =>
+    isInside(file, target)
+      ? [file, path.join(written.file, path.relative(target, file))]
+      : [file];
+  // Claude Code skips .git folders unless the call's own glob brings them
+  // back, since a later glob wins.
+  if (
+    !roots.some(
+      (root) =>
+        isInside(target, root) ||
+        isInside(root, target) ||
+        isInside(written.file, root),
+    ) &&
+    splitGlobs(input.glob).length === 0
+  )
+    return undefined;
+  // Ripgrep does not follow links below the path it was given, so only
+  // that path can differ from the real one.
+  const realFile = (name: string) => {
+    const listed = path.resolve(workspace.appPath, name);
+    return isInside(listed, written.file)
+      ? path.join(target, path.relative(written.file, listed))
+      : listed;
+  };
+  const result = await matchedFiles(
+    getRgExecutablePath(),
+    workspace.appPath,
+    nativeGrepArgs(input, written.file),
+    (name) =>
+      name === written.file ||
+      [name, realFile(name)].some(
+        (file) =>
+          isDotenvFilePath(file) ||
+          DYAD_FOLDER.test(file) ||
+          isGitMetadataPath(file),
+      ),
+  );
+  if ("unchecked" in result)
+    return `Dyad could not check which files this search matches (${result.unchecked}), so it did not run it. Search a narrower path, or add "!**/.env*" and "!.git" to the end of the glob.`;
+
+  const root = (await stat(target).catch(() => undefined))?.isDirectory()
+    ? target
+    : path.dirname(target);
+  const lists = new Map<string, Promise<Set<string>>>();
+  const dotenv: string[] = [];
+  for (const name of result.files) {
+    const file = realFile(name);
+    if (isGitMetadataPath(path.relative(root, file)))
+      return 'Cannot access Git metadata through file tools. This search matches files in a .git folder; add "!.git" to the end of the glob.';
+    const referenced = [...workspace.referencedApps].find(([, app]) =>
+      isInside(file, app),
+    );
+    if (referenced && !(await isOwnedBy(file, workspace.appPath))) {
+      const internal = refusal(() =>
+        assertDyadInternalAccessAllowed({
+          targetAppPath: referenced[1],
+          fullFilePath: file,
+          appName: referenced[0],
+        }),
+      );
+      if (internal) return internal;
+    }
+    if (!names(file).some((name) => roots.some((root) => isInside(name, root))))
+      continue;
+    if (
+      names(file).some(isDotenvFilePath) ||
+      (await isStoredDotenvUpload(workspace, file, lists))
+    )
+      dotenv.push(file);
+  }
+  if (!dotenv.length) return undefined;
+  const shown = await Promise.all(
+    dotenv.slice(0, 20).map(async (file) => {
+      const redacted = (await redactedDotenv(file)) ?? "";
+      return `${path.relative(root, file) || path.basename(file)}:\n${redacted.trimEnd()}`;
+    }),
+  );
+  return `Dyad keeps .env values out of the conversation, so it did not run this search: it matches .env files. Their contents with values redacted:\n\n${shown.join("\n\n")}\n\nTo search the other files, add "!**/.env*" to the glob.`;
+}

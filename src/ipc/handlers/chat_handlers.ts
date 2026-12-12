@@ -1,5 +1,6 @@
 import {
   claudeStatus,
+  listClaudeCommands,
   listClaudeModels,
 } from "@/ipc/services/claude_code/runtime";
 import { getClaudeUsageLimits } from "@/ipc/services/claude_code/usage_limits";
@@ -142,6 +143,11 @@ export function registerChatHandlers() {
   createTypedHandler(chatContracts.claudeCodeStatus, async (_, options) => {
     assertClaudeExperiment();
     return claudeStatus(options);
+  });
+  createTypedHandler(chatContracts.claudeCodeCommands, async () => {
+    assertClaudeExperiment();
+    // Suggestions are optional: a CLI that cannot be probed offers none.
+    return listClaudeCommands().catch(() => []);
   });
   createTypedHandler(
     chatContracts.observeSubmissionStopPolicy,

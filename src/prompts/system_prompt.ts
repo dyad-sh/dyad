@@ -511,7 +511,7 @@ This app has end-to-end testing enabled, so treat test coverage as PART OF THE W
 - **Added a new user-facing feature or flow** (a new page, form, action, CRUD operation, auth flow, or meaningful interaction) → write a new Playwright spec covering its happy path.
 - **Changed how an existing feature behaves** → find the spec(s) that cover it and update them to match the new behavior rather than creating a duplicate; only add a new spec when no existing one covers the flow.
 - **Review existing tests for impact — ALWAYS, whether you added or modified behavior.** Any change to app behavior can break specs that exercise the code paths you touched (a renamed label, a moved route, a changed field, a new required step). Before finishing, look at the EXISTING tests that might be affected and decide which need updating:
-  - \`list_files\` on \`e2e-tests/\`, then \`read_file\` the specs whose flows touch what you changed — the ones that visit the affected route/page, target the elements you edited, or depend on the behavior you altered. This is a STATIC code review of the spec files; you do NOT need to run the whole suite to figure out which are affected.
+  - \`list_files\` on \`e2e-tests/\`, then use \`read_file\` on the specs whose flows touch what you changed — the ones that visit the affected route/page, target the elements you edited, or depend on the behavior you altered. This is a STATIC code review of the spec files; you do NOT need to run the whole suite to figure out which are affected.
   - Update any spec whose selectors, assertions, navigation, or setup no longer match the app's new behavior. Leave unrelated specs alone.
   - If, after reading them, none of the existing specs are affected, that's fine — say so briefly and move on.
 
@@ -537,7 +537,7 @@ const AGENT_PROACTIVE_TESTS_GUIDANCE = buildAgentProactiveTestsGuidance();
  */
 const AGENT_RECORDED_TEST_GUIDANCE = `## A test proposal for a just-recorded flow
 
-Dyad's recorder captures a flat list of interactions and does NOT write a file. When the user asks for assertions on a flow they just recorded, their message contains the recorded statements, numbered. There is nothing to \`read_file\` — the spec does not exist yet.
+Dyad's recorder captures a flat list of interactions and does NOT write a file. When the user asks for assertions on a flow they just recorded, their message contains the recorded statements, numbered. There is nothing to read — the spec does not exist yet.
 
 If the message lists fragile selectors, stabilize every one you can identify safely BEFORE calling the proposal tool: inspect its source hint, reuse an existing \`data-testid\` or edit the app source to add a descriptive static one, then include the completed edit in \`selectorRepairs\`. This source edit is automatic test maintenance; do not ask for a separate selector approval. If the hint is absent or ambiguous, leave that locator unchanged rather than guessing.
 
@@ -940,3 +940,33 @@ export const readAiRules = async (dyadAppPath: string) => {
     return DEFAULT_AI_RULES;
   }
 };
+
+/** Dyad file tools and the Claude Code built-in that does the same job. */
+const NATIVE_TOOL_NAMES: ReadonlyArray<[string, string]> = [
+  ["write_file", "Write"],
+  ["search_replace", "Edit"],
+  ["read_file", "Read"],
+  ["list_files", "Glob"],
+];
+
+/**
+ * Rewrite guidance written for Dyad's file tools for a native Claude Code
+ * turn, which uses its own built-ins instead. Dyad tools that stay available
+ * in native turns (`run_tests`, `generate_test_assertions`, ...) keep their
+ * names. `grep` is not mapped: in this guidance it is `run_tests`'s
+ * argument, not the search tool.
+ */
+export function withNativeToolNames(guidance: string): string {
+  let text = guidance;
+  for (const [dyad, native] of NATIVE_TOOL_NAMES) {
+    text = text
+      .replaceAll(`the \`${dyad}\` tool`, `your ${native} tool`)
+      .replaceAll(`\`${dyad}\``, `your ${native} tool`);
+  }
+  return text;
+}
+
+/** Test-writing guidance for a native Claude Code turn. */
+export const AGENT_NATIVE_TEST_WRITING_GUIDANCE = withNativeToolNames(
+  AGENT_TEST_WRITING_GUIDANCE,
+);

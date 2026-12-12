@@ -1,5 +1,12 @@
 // @vitest-environment node
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -187,6 +194,28 @@ describe("native workspace rules", () => {
     ])
       expect(isPlaywrightTestCommand(command)).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "accepts the real path of an app folder reached through a symlink",
+    async () => {
+      const real = path.join(root, "real", "linked-app");
+      await mkdir(path.join(real, ".git"), { recursive: true });
+      await writeFile(path.join(real, ".env"), "TOKEN=secret-value\n");
+      await symlink(path.join(root, "real"), path.join(root, "link"));
+      workspace.appPath = path.join(root, "link", "linked-app");
+      // Claude Code reports the real path as its working folder.
+      const cwd = await realpath(real);
+      expect(
+        await refusal("Write", { file_path: path.join(cwd, "src", "a.ts") }),
+      ).toBeUndefined();
+      expect(
+        await refusal("Write", { file_path: path.join(cwd, ".git", "config") }),
+      ).toMatch(/Git metadata/i);
+      const env = await refusal("Read", { file_path: path.join(cwd, ".env") });
+      expect(env).toMatch(/redacted/);
+      expect(env).not.toContain("secret-value");
+    },
+  );
 
   // Symlinks need extra privileges on Windows.
   it.skipIf(process.platform === "win32")(

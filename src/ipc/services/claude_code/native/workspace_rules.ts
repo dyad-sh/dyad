@@ -190,11 +190,15 @@ export async function nativeToolRefusal(
   const target = nativeToolPath(toolName, input);
   if (!target || (!edits && !reads)) return undefined;
   const current = await withCurrentAppPaths(workspace);
-  const file = path.resolve(current.appPath, target);
   // Check the path as written and as the file system resolves it, as
   // Dyad's own tools do: a symlink inside the app must not reach another
   // app, a referenced app, Git metadata or a .env file.
   const resolved = await resolvedWorkspace(current);
+  const file = asAppPath(
+    path.resolve(current.appPath, target),
+    current.appPath,
+    resolved.appPath,
+  );
   const real = await realTarget(file);
   return (
     (await pathRefusal(current, toolName, file, edits)) ??
@@ -205,6 +209,22 @@ export async function nativeToolRefusal(
           roots: dotenvRoots(current),
         })
       : undefined)
+  );
+}
+
+/** `file` spelled under `appPath` when it is under the app folder's real
+ * path. Claude Code works in the real path, so it may write paths that way
+ * when the app folder is reached through a symlink. */
+export function asAppPath(
+  file: string,
+  appPath: string,
+  realAppPath: string,
+): string {
+  if (isInside(file, appPath) || !isInside(file, realAppPath)) return file;
+  // `isInside` may ignore case, so cut the prefix by length.
+  return path.join(
+    appPath,
+    path.resolve(file).slice(path.resolve(realAppPath).length),
   );
 }
 

@@ -547,7 +547,6 @@
     "stopped": "已停止：{{what}}",
     "failed": "失败：{{what}}",
     "steps": "步骤",
-    "compacted": "Claude Code 已压缩对话",
-    "steered": "你在 Claude 工作时发送的消息"
+    "compacted": "Claude Code 已压缩对话"
   }
 }

@@ -56,10 +56,8 @@ function firstLine(value: string | undefined): string {
  * Plain-text form of a native Claude Code tool card (the escaped JSON inside
  * a `<dyad-claude-tool>` tag), for chat search, `read_chat` and copy.
  *
- * A message the user sent into a running turn ("Send now") keeps its full
- * text: those are the user's own words. Every other card is reduced to which
- * tool ran on which file or command, never its output. Returns `undefined`
- * when the content is not a card.
+ * A card is reduced to which tool ran on which file or command, never its
+ * output. Returns `undefined` when the content is not a card.
  */
 export function claudeToolCardText(json: string): string | undefined {
   let value: unknown;
@@ -71,8 +69,6 @@ export function claudeToolCardText(json: string): string | undefined {
   const parsed = claudeToolCardSchema.safeParse(value);
   if (!parsed.success) return undefined;
   const card = parsed.data;
-  if (card.tool === "steer")
-    return `[sent while Claude was working] ${card.body}`;
   const name = firstLine(card.title) || card.tool || card.kind;
   const path = firstLine(card.path);
   const subject = firstLine(card.subject);

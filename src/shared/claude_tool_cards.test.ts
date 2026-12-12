@@ -45,14 +45,6 @@ describe("claudeToolCardText", () => {
     expect(text).toBe(`[Bash: ${"a".repeat(199)}…]`);
   });
 
-  it("keeps the full text of a message sent into a running turn", () => {
-    expect(
-      claudeToolCardText(
-        card({ kind: "status", tool: "steer", body: "Also add a footer" }),
-      ),
-    ).toBe("[sent while Claude was working] Also add a footer");
-  });
-
   it("returns undefined for anything that is not a card", () => {
     expect(claudeToolCardText("not json")).toBeUndefined();
     expect(

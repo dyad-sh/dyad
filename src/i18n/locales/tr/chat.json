@@ -550,7 +550,6 @@
     "stopped": "Durduruldu: {{what}}",
     "failed": "Başarısız: {{what}}",
     "steps": "Adımlar",
-    "compacted": "Claude Code konuşmayı sıkıştırdı",
-    "steered": "Claude çalışırken gönderdiğiniz mesaj"
+    "compacted": "Claude Code konuşmayı sıkıştırdı"
   }
 }

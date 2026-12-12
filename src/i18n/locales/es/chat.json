@@ -548,7 +548,6 @@
     "stopped": "Detenido: {{what}}",
     "failed": "Falló: {{what}}",
     "steps": "Pasos",
-    "compacted": "Claude Code compactó la conversación",
-    "steered": "Tú, mientras Claude trabajaba"
+    "compacted": "Claude Code compactó la conversación"
   }
 }

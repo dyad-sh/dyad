@@ -550,7 +550,6 @@
     "stopped": "중지됨: {{what}}",
     "failed": "실패: {{what}}",
     "steps": "단계",
-    "compacted": "Claude Code가 대화를 압축했습니다",
-    "steered": "Claude가 작업하는 동안 보낸 메시지"
+    "compacted": "Claude Code가 대화를 압축했습니다"
   }
 }

@@ -36,8 +36,6 @@ export const queryKeys = {
     platform: ["system", "platform"] as const,
     claudeCodeStatus: ["system", "claudeCodeStatus"] as const,
     claudeCodeCommands: ["system", "claudeCodeCommands"] as const,
-    claudeCodeSteerable: (chatId: number | undefined) =>
-      ["system", "claudeCodeSteerable", chatId] as const,
     claudeCodeModels: ["system", "claudeCodeModels"] as const,
     claudeCodeUsage: ["system", "claudeCodeUsage"] as const,
     subscriptionStatus: ["system", "subscriptionStatus"] as const,

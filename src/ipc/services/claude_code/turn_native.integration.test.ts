@@ -59,11 +59,6 @@ async function nativeTurn(turn: BackendTurn) {
     tools: ["Read", "Write", "Edit", "Bash", ...(turn.dyadTools ?? [])],
     mcp_servers: [{ name: "dyad", status: "connected" }],
   });
-  const steered: string[] = [];
-  turn.onInputReady?.((text) => {
-    steered.push(text);
-    return true;
-  });
   const filePath = path.join(turn.cwd, `native-${uuidCounter}.txt`);
   const input = { file_path: filePath, content: "written natively" };
   await turn.onEvent({
@@ -99,7 +94,7 @@ async function nativeTurn(turn: BackendTurn) {
       ],
     },
   });
-  await calls.during(turn, steered);
+  await calls.during(turn);
   const lastUuid = `assistant-${++uuidCounter}`;
   await turn.onEvent({
     type: "assistant",
@@ -273,26 +268,6 @@ it("starts a fresh session from Dyad's history when the last answer is gone", as
     where: eq(chats.id, chatId),
   });
   expect(chat?.claudeSessionId).toBe(next.sessionId);
-});
-
-it("delivers Send now messages into the running turn and shows them inline", async () => {
-  const chatId = await ipc.chat.createChat({
-    appId: harness.appId,
-    initialChatMode: "local-agent",
-  });
-  calls.during.mockImplementationOnce(async (_turn, steered: string[]) => {
-    await expect(
-      ipc.chat.claudeCodeSteer({ chatId, text: "Also add a footer" }),
-    ).resolves.toEqual({ delivered: true });
-    expect(steered).toEqual(["Also add a footer"]);
-  });
-  await harness.streamChat("Build a page", { chatId });
-  const [assistant] = await assistantMessages(chatId);
-  expect(assistant.content).toMatch(/"tool":"steer"[\s\S]*Also add a footer/);
-  // Once the turn is over, nothing can be steered into it.
-  await expect(
-    ipc.chat.claudeCodeSteer({ chatId, text: "Too late" }),
-  ).resolves.toEqual({ delivered: false });
 });
 
 it("keeps Dyad's tools when the app does not run on this computer", async () => {

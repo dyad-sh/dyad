@@ -85,11 +85,6 @@ export function ClaudeCodeToolCard({ content }: { content: string }) {
     case "status":
       if (card.tool === "compact_boundary")
         return status(t("claudeNativeTool.compacted"), []);
-      if (card.tool === "steer")
-        return status(
-          `${t("claudeNativeTool.steered")} — ${oneLine(card.body, 80)}`,
-          [card.body],
-        );
       return (
         <DyadStatus node={node}>
           {[card.summary, card.body].filter(Boolean).join("\n")}

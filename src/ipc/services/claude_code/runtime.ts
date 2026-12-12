@@ -639,9 +639,6 @@ export interface BackendTurn {
     request: CliControlRequest,
     signal: AbortSignal,
   ): Promise<Record<string, unknown>>;
-  /** Receives a sender for additional user messages while the turn runs
-   * (steering). It returns false once the turn can no longer accept input. */
-  onInputReady?(send: (text: string) => boolean): void;
   /** Test seam: run a different executable (e.g. node + fake CLI script). */
   command?: { executable: string; args: string[] };
 }
@@ -848,19 +845,8 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
       signalProcess("SIGINT");
       killTimer ??= setTimeout(() => signalProcess("SIGKILL"), 5000);
     };
-    // Decided on the raw stream, before the ordered event handlers run: they
-    // await database writes and lag the CLI, so a message accepted in that
-    // window could arrive after Claude finished and be lost.
-    let steeringOpen = true;
     const consume = (line: string) => {
       if (!line.trim()) return;
-      if (steeringOpen) {
-        try {
-          if (closesSteering(JSON.parse(line))) steeringOpen = false;
-        } catch {
-          /* Malformed lines fail in the ordered handler below. */
-        }
-      }
       events = events
         .then(async () => {
           if (failure) return;
@@ -1074,39 +1060,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
         content: [{ type: "text", text: turn.prompt }, ...(turn.content ?? [])],
       },
     });
-    // A stopped turn gives no answer, so a message sent while the CLI shuts
-    // down would be lost.
-    turn.onInputReady?.((text) =>
-      !steeringOpen || resultReceived || turn.signal.aborted
-        ? false
-        : writeLine({
-            type: "user",
-            message: { role: "user", content: [{ type: "text", text }] },
-          }),
-    );
   });
-}
-
-/**
- * Whether this CLI event ends the turn for steering purposes. A user message
- * written after the main thread's final `end_turn` would start a second
- * answer that nobody waits for, so steering stops there.
- */
-export function closesSteering(event: CliEvent): boolean {
-  if (event.type === "result") return true;
-  const stopReason =
-    typeof event.parent_tool_use_id !== "string" &&
-    event.type === "stream_event" &&
-    event.event?.type === "message_delta"
-      ? event.event.delta?.stop_reason
-      : undefined;
-  // Any final reason (end_turn, max_tokens, refusal, ...) ends the answer;
-  // tool_use and pause_turn continue it.
-  return (
-    typeof stopReason === "string" &&
-    stopReason !== "tool_use" &&
-    stopReason !== "pause_turn"
-  );
 }
 
 /**

@@ -23,7 +23,7 @@ function user(content: string) {
 }
 
 describe("projectChatMessageForSearch", () => {
-  it("keeps which Claude Code tool ran on what, and Send now text, but no output", () => {
+  it("keeps which Claude Code tool ran on what, but no output", () => {
     const card = (value: Record<string, unknown>) =>
       `<dyad-claude-tool>${escapeXmlContent(
         JSON.stringify({ state: "finished", body: "", ...value }),
@@ -37,12 +37,10 @@ describe("projectChatMessageForSearch", () => {
           subject: "npm test",
           body: "PASS 12",
         }),
-        card({ kind: "status", tool: "steer", body: "also make it blue" }),
       ].join("\n"),
     );
     expect(text).toContain("Fixing the header.");
     expect(text).toContain("[Bash: npm test]");
-    expect(text).toContain("also make it blue");
     expect(text).not.toContain("PASS 12");
   });
 

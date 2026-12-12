@@ -13,7 +13,6 @@ const copy: Record<string, string> = {
   "claudeNativeTool.usedTool": "Used {{tool}}",
   "claudeNativeTool.steps": "Steps",
   "claudeNativeTool.compacted": "Claude Code compacted the conversation",
-  "claudeNativeTool.steered": "You, while Claude was working",
 };
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -103,23 +102,10 @@ it("labels searches, web lookups and other tools", () => {
   expect(screen.getByText("Used linear / create_issue")).toBeTruthy();
 });
 
-it("shows compaction and messages sent while Claude was working", () => {
-  render(
-    <>
-      {card({ kind: "status", state: "finished", tool: "compact_boundary" })}
-      {card({
-        kind: "status",
-        state: "finished",
-        tool: "steer",
-        body: "Also add a footer",
-      })}
-    </>,
-  );
+it("shows compaction", () => {
+  render(card({ kind: "status", state: "finished", tool: "compact_boundary" }));
   expect(
     screen.getByText("Claude Code compacted the conversation"),
-  ).toBeTruthy();
-  expect(
-    screen.getByText("You, while Claude was working — Also add a footer"),
   ).toBeTruthy();
 });
 

@@ -4,10 +4,6 @@ import {
   listClaudeModels,
 } from "@/ipc/services/claude_code/runtime";
 import { getClaudeUsageLimits } from "@/ipc/services/claude_code/usage_limits";
-import {
-  canSteerChat,
-  steerChat,
-} from "@/ipc/services/claude_code/native/steer_registry";
 import { db } from "../../db";
 import { chats, messages } from "../../db/schema";
 import { desc, eq, and, like } from "drizzle-orm";
@@ -152,14 +148,6 @@ export function registerChatHandlers() {
     assertClaudeExperiment();
     // Suggestions are optional: a CLI that cannot be probed offers none.
     return listClaudeCommands().catch(() => []);
-  });
-  createTypedHandler(chatContracts.claudeCodeCanSteer, async (_, input) => {
-    assertClaudeExperiment();
-    return { steerable: canSteerChat(input.chatId) };
-  });
-  createTypedHandler(chatContracts.claudeCodeSteer, async (_, input) => {
-    assertClaudeExperiment();
-    return { delivered: steerChat(input.chatId, input.text) };
   });
   createTypedHandler(
     chatContracts.observeSubmissionStopPolicy,

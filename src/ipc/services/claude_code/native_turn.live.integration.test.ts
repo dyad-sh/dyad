@@ -469,7 +469,7 @@ describe.skipIf(!live)("native Claude Code turns (live CLI)", () => {
     }, 300_000);
   });
 
-  describe("Send now and Stop", () => {
+  describe("Stop", () => {
     /** Start a turn without waiting for it, once Claude has called `tool`. */
     async function startTurn(prompt: string, chatId: number, tool: string) {
       recorder.turns.length = 0;
@@ -491,26 +491,6 @@ describe.skipIf(!live)("native Claude Code turns (live CLI)", () => {
       // Wrapped, so awaiting this does not wait for the whole turn.
       return { done };
     }
-
-    it("delivers a Send now message into the running turn", async () => {
-      const chatId = await newChat();
-      const { done } = await startTurn(
-        "Use the Bash tool to run exactly this command: sleep 12. When it finishes, do whatever my next message asks, then reply DONE.",
-        chatId,
-        "Bash",
-      );
-      await expect(
-        ipc.chat.claudeCodeSteer({
-          chatId,
-          text: 'Also use the Write tool to create the file steered.txt in the current directory containing "steered-ok".',
-        }),
-      ).resolves.toEqual({ delivered: true });
-      await done;
-      expect(
-        fs.readFileSync(path.join(harness.appDir, "steered.txt"), "utf8"),
-      ).toContain("steered-ok");
-      expect((await lastAnswer(chatId))?.content).toMatch(/"tool":"steer"/);
-    }, 300_000);
 
     it("stops a running Bash command when the user stops the turn", async () => {
       const chatId = await newChat();

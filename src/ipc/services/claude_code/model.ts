@@ -27,7 +27,6 @@ import {
   listClaudeCommands,
   runClaudeTurn,
   safeClaudeDiagnostic,
-  closesSteering,
   type CliEvent,
 } from "./runtime";
 import { allowsSuggestedPrompts, claudeTextFilter } from "./text";
@@ -62,10 +61,7 @@ import {
   keepsDyadMcpTool,
   validateNativeInventory,
 } from "./native/tool_policy";
-import {
-  createNativeEventProjector,
-  nativeCardXml,
-} from "./native/event_projector";
+import { createNativeEventProjector } from "./native/event_projector";
 import { createNativeMutationTracker } from "./native/mutation_tracker";
 import { createNativeShellLocks } from "./native/shell_locks";
 import { runWorkspaceScopedOperation } from "@/ipc/services/workspace_coordination";
@@ -74,7 +70,6 @@ import {
   createNativeControlHandler,
 } from "./native/control_handler";
 import { planClaudeSession } from "./native/session";
-import { registerSteerTarget } from "./native/steer_registry";
 import { withNativeAttachmentPaths } from "./native/attachments";
 
 /** How a bound Dyad turn should run on Claude Code. */
@@ -340,8 +335,6 @@ export class ClaudeCodeModel implements LanguageModelV3 {
       signal.addEventListener("abort", commitStoppedCards, { once: true });
     const mutations = native ? createNativeMutationTracker(ctx) : undefined;
     const shellLocks = native ? createNativeShellLocks(ctx) : undefined;
-    let unregisterSteer: (() => void) | undefined;
-    let steerClosed = false;
     try {
       const chat = await db.query.chats.findFirst({
         where: eq(chats.id, ctx.chatId),
@@ -680,23 +673,6 @@ export class ClaudeCodeModel implements LanguageModelV3 {
                   mutations: mutations!,
                   shellLocks,
                 }),
-                onInputReady: (send: (text: string) => boolean) => {
-                  unregisterSteer = registerSteerTarget(ctx.chatId, (value) => {
-                    // Once Claude is finishing its final reply, a new message
-                    // could start a second answer that the turn would not
-                    // wait for. Leave it queued for the next turn instead.
-                    if (steerClosed || !send(value)) return false;
-                    card(
-                      nativeCardXml({
-                        kind: "status",
-                        state: "finished",
-                        tool: "steer",
-                        body: value,
-                      }),
-                    );
-                    return true;
-                  });
-                },
               }
             : {}),
           onEvent: async (event) => {
@@ -791,7 +767,6 @@ export class ClaudeCodeModel implements LanguageModelV3 {
               }
               text(delta);
             }
-            if (closesSteering(event)) steerClosed = true;
             projector?.onEvent(event);
             // Every call ends with a result, even one refused after Dyad's
             // hook let it through, so its shell claims never outlive it.
@@ -852,7 +827,6 @@ export class ClaudeCodeModel implements LanguageModelV3 {
     } finally {
       signal.removeEventListener("abort", commitStoppedCards);
       shellLocks?.releaseAll();
-      unregisterSteer?.();
       // A stopped or failed native turn can leave a running tool's live card.
       if (projector) ctx.onXmlStream("");
       // Releases tools the session leaves outstanding; they report why.

@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 import {
   claudeArguments,
   claudeEnvironment,
-  closesSteering,
   nativeClaudeEnvironment,
   nativeToolsDeniedByClaudeSettings,
   wholeToolRule,
@@ -145,37 +144,6 @@ describe("Claude Code execution policy", () => {
     expect(executionBackendForModel({ provider: "claude-code" })).toBe(
       "claude-code",
     );
-  });
-});
-
-describe("steering", () => {
-  it("closes at the main thread's end_turn or the result, not a subagent's", () => {
-    const endTurn = {
-      type: "stream_event",
-      event: { type: "message_delta", delta: { stop_reason: "end_turn" } },
-    };
-    expect(closesSteering(endTurn)).toBe(true);
-    expect(closesSteering({ type: "result" })).toBe(true);
-    expect(closesSteering({ ...endTurn, parent_tool_use_id: "task-1" })).toBe(
-      false,
-    );
-    expect(
-      closesSteering({
-        type: "stream_event",
-        event: { type: "message_delta", delta: { stop_reason: "tool_use" } },
-      }),
-    ).toBe(false);
-  });
-
-  it("closes at any other final stop reason, so a late message is never lost", () => {
-    const stop = (stop_reason: string) => ({
-      type: "stream_event",
-      event: { type: "message_delta", delta: { stop_reason } },
-    });
-    for (const reason of ["max_tokens", "refusal", "stop_sequence"])
-      expect(closesSteering(stop(reason))).toBe(true);
-    // A server tool paused the answer; it continues.
-    expect(closesSteering(stop("pause_turn"))).toBe(false);
   });
 });
 

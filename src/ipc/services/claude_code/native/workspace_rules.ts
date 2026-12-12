@@ -194,18 +194,16 @@ export async function nativeToolRefusal(
   // Dyad's own tools do: a symlink inside the app must not reach another
   // app, a referenced app, Git metadata or a .env file.
   const resolved = await resolvedWorkspace(current);
-  const file = asAppPath(
-    path.resolve(current.appPath, target),
-    current.appPath,
-    resolved.appPath,
-  );
+  const written = path.resolve(current.appPath, target);
+  const file = await asAppPath(written, current.appPath, resolved.appPath);
   const real = await realTarget(file);
   return (
     (await pathRefusal(current, toolName, file, edits)) ??
     (await pathRefusal(resolved, toolName, real, edits)) ??
     (toolName === "Grep"
-      ? await grepRefusal(resolved, real, input, {
-          file,
+      ? // Ripgrep matches globs against the path as Claude wrote it.
+        await grepRefusal(resolved, real, input, {
+          file: written,
           roots: dotenvRoots(current),
         })
       : undefined)
@@ -215,13 +213,14 @@ export async function nativeToolRefusal(
 /** `file` spelled under `appPath` when it is under the app folder's real
  * path. Claude Code works in the real path, so it may write paths that way
  * when the app folder is reached through a symlink. */
-export function asAppPath(
+async function asAppPath(
   file: string,
   appPath: string,
   realAppPath: string,
-): string {
-  if (isInside(file, appPath) || !isInside(file, realAppPath)) return file;
-  // `isInside` may ignore case, so cut the prefix by length.
+): Promise<string> {
+  if ((await isOwnedBy(file, appPath)) || !(await isOwnedBy(file, realAppPath)))
+    return file;
+  // The volume may ignore case, so cut the prefix by length.
   return path.join(
     appPath,
     path.resolve(file).slice(path.resolve(realAppPath).length),

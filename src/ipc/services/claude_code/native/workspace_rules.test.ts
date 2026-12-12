@@ -217,6 +217,56 @@ describe("native workspace rules", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "checks a search of a symlinked app's real path as Claude wrote it",
+    async () => {
+      const real = path.join(root, "source", "project");
+      await mkdir(real, { recursive: true });
+      await writeFile(path.join(real, ".env"), "API_KEY=sk_real_path_1\n");
+      await symlink(real, path.join(root, "apps", "my-app"));
+      workspace.appPath = path.join(root, "apps", "my-app");
+      // The glob hides the app's own spelling, not the real one.
+      const search = await refusal("Grep", {
+        pattern: "API_KEY",
+        path: await realpath(real),
+        glob: "!**/my-app/**",
+        output_mode: "content",
+      });
+      expect(search).toMatch(/did not run this search/);
+      expect(search).not.toContain("sk_real_path_1");
+    },
+  );
+
+  // This file system is case-sensitive, like a Mac volume formatted that way.
+  it.skipIf(process.platform !== "linux")(
+    "does not treat a sibling that differs in case as a symlinked app's own folder",
+    async () => {
+      const real = path.join(root, "source", "Client");
+      const sibling = path.join(root, "source", "client");
+      await mkdir(real, { recursive: true });
+      await mkdir(sibling, { recursive: true });
+      await symlink(real, path.join(root, "apps", "alias"));
+      workspace = {
+        ...workspace,
+        appPath: path.join(root, "apps", "alias"),
+        otherAppPaths: [sibling],
+        referencedApps: new Map(),
+      };
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { value: "darwin" });
+      try {
+        expect(
+          await refusal("Write", { file_path: path.join(sibling, "x.ts") }),
+        ).toMatch(/different Dyad app/);
+        expect(
+          await refusal("Write", { file_path: path.join(real, "x.ts") }),
+        ).toBeUndefined();
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    },
+  );
+
   // Symlinks need extra privileges on Windows.
   it.skipIf(process.platform === "win32")(
     "follows symlinks inside the app like Dyad's own tools do",

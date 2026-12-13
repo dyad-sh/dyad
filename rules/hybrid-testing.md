@@ -351,6 +351,13 @@ database foreign-key constraint before the behavior under test can run.
   cross-origin `Authorization` header, and strips the key from failed
   requests. Never print a raw Neon API error in a live suite: log
   `getNeonErrorMessage(error)` or assert on its status.
+- Neon behaviors the mocks don't show: adding a Neon Auth trusted domain the
+  branch already has fails with a bare 400 (`"request failed"`), not 409, so
+  list the domains to tell a duplicate apart; a new branch's Neon Auth has
+  `allow_localhost: true`, so any `localhost`/`127.0.0.1` origin signs in
+  without registration (turn it off with `updateNeonAuthAllowLocalhost` to
+  test registration); and a branch's `updated_at` does not change when SQL
+  writes to its database.
 
 ## Headless real-engine runs (benchmarks, evals through the chat-flow harness)
 

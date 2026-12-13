@@ -55,8 +55,6 @@ useNodeNetworking();
 
 /** How long a user might read the preview before applying it. */
 const REVIEW_PAUSE_MS = 30_000;
-/** How long Neon may take to report a write on the production branch. */
-const PRODUCTION_UPDATE_WAIT_MS = 60_000;
 
 describe.skipIf(!LIVE_NEON_API_KEY)(
   "Neon schema migration (live Neon API)",
@@ -231,27 +229,17 @@ describe.skipIf(!LIVE_NEON_API_KEY)(
     it(
       "refuses to apply a preview once production has changed",
       async () => {
-        const { appId, projectId, prod, dev } = await createNeonApp("drift");
+        const { appId, prod, dev } = await createNeonApp("drift");
         await dev.query(
           `create table drafts (id serial primary key, body text)`,
         );
         const preview = await ipc.migration.preview({ appId });
         expect(preview.statements.join("\n")).toContain("drafts");
-        const { updatedAt: previewedAt } =
-          await getProductionBranchId(projectId);
 
-        // Someone changes production after the preview.
+        // Someone changes production's schema after the preview. Neon doesn't
+        // advance the branch's updated_at for SQL, so only a check of the
+        // schema itself can notice.
         await prod.query(`create table hotfix (id int)`);
-        let updatedAt = previewedAt;
-        const deadline = Date.now() + PRODUCTION_UPDATE_WAIT_MS;
-        while (updatedAt === previewedAt && Date.now() < deadline) {
-          await sleep(5000);
-          ({ updatedAt } = await getProductionBranchId(projectId));
-        }
-        expect(
-          updatedAt,
-          "Neon didn't advance the production branch's updated_at after a schema change, so Dyad can't tell production changed since the preview",
-        ).not.toBe(previewedAt);
 
         await expect(
           ipc.migration.migrate({ appId, migrationId: preview.migrationId }),

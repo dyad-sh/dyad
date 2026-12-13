@@ -152,12 +152,25 @@ export async function neonAuthBaseUrl(
   return data.base_url;
 }
 
+/** Whether Neon Auth on the branch already trusts `origin`. */
+async function isTrustedOrigin(
+  projectId: string,
+  branchId: string,
+  origin: string,
+): Promise<boolean> {
+  const { data } = await setup(() =>
+    liveNeon.listBranchNeonAuthTrustedDomains(projectId, branchId),
+  );
+  return data.domains.some(({ domain }) => domain === origin);
+}
+
 /** Trusts `origin` for Neon Auth on the branch. Already trusted is fine. */
 export async function trustOrigin(
   projectId: string,
   branchId: string,
   origin = TRUSTED_TEST_ORIGIN,
 ): Promise<void> {
+  if (await isTrustedOrigin(projectId, branchId, origin)) return;
   try {
     await setup(() =>
       liveNeon.addBranchNeonAuthTrustedDomain(projectId, branchId, {
@@ -166,7 +179,9 @@ export async function trustOrigin(
       }),
     );
   } catch (error) {
-    if (neonStatus(error) !== 409) throw error;
+    // Neon answers adding a domain it already has with a bare 400, not a 409:
+    // check whether the domain is there now.
+    if (!(await isTrustedOrigin(projectId, branchId, origin))) throw error;
   }
 }
 

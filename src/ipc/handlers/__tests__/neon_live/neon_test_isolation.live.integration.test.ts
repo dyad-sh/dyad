@@ -73,6 +73,7 @@ import {
   liveProjectName,
   neonAuthBaseUrl,
   readableRowCounts,
+  setup,
   trustOrigin,
 } from "@/testing/neon_live_harness";
 
@@ -400,6 +401,14 @@ describe.skipIf(!LIVE_NEON_API_KEY)(
           branchId: mainBranch.id,
         }))!;
         expect(baseUrl).toBeTruthy();
+        // A new branch's Neon Auth accepts every localhost origin
+        // (allow_localhost), which Dyad leaves as it is. Turn it off, so only
+        // registration can let the test server's origin in.
+        await setup(() =>
+          liveNeon.updateNeonAuthAllowLocalhost(projectId, mainBranch.id, {
+            allow_localhost: false,
+          }),
+        );
         const origin = `http://127.0.0.1:${40_000 + Math.floor(Math.random() * 20_000)}`;
         const signUp = (email: string) =>
           authRequest({ baseUrl, route: "sign-up", email, origin });
@@ -465,7 +474,8 @@ describe.skipIf(!LIVE_NEON_API_KEY)(
             appPathOverride: sandbox,
             restartApp: false,
           });
-          expect(prepared.infraError).toBeUndefined();
+          // The message, so a failure shows why setup failed.
+          expect(prepared.infraError?.message).toBeUndefined();
           expect(prepared.isolation.mode).toBe("neon-branch");
           const lifecycle = prepared.testCaseLifecycle!;
           const sandboxEnv = await envOf(sandbox);

@@ -724,6 +724,29 @@ describe("Neon database revert (integration)", { timeout: 30_000 }, () => {
     );
   });
 
+  it("copies a trusted domain that another window adds to the new branch at the same time", async () => {
+    await legacyLayout(1);
+    fakeNeon
+      .byName("development")
+      .auth.trustedDomains.push("https://myapp.example.com");
+    const { appId } = await connectApp();
+    const add = fakeNeon.client().addBranchNeonAuthTrustedDomain;
+    fakeNeon.failures.addBranchNeonAuthTrustedDomain = (...args) => {
+      // The other window's add lands first; Dyad's then hits the duplicate.
+      delete fakeNeon.failures.addBranchNeonAuthTrustedDomain;
+      void add(...(args as Parameters<typeof add>));
+    };
+
+    const result = await migrate(appId);
+
+    expect(
+      fakeNeon
+        .byName("development")
+        .auth.trustedDomains.filter((d) => d === "https://myapp.example.com"),
+    ).toHaveLength(1);
+    expect(result.warning ?? "").not.toMatch(/trusted domain/);
+  });
+
   it("reports nothing to migrate for root development branches", async () => {
     rootLayout();
     const { appId } = await connectApp();

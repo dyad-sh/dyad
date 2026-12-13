@@ -137,7 +137,7 @@
     "lucide-react": "^0.487.0",
     "monaco-editor": "^0.52.2",
     "mustardscript": "^0.3.1",
-    "node-pty": "^1.1.0",
+    "node-pty": "1.2.0-beta.19",
     "perfect-freehand": "^1.2.2",
     "pg-schema-classifier": "file:packages/pg-schema-classifier",
     "posthog-js": "^1.265.1",

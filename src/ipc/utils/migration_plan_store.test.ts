@@ -11,12 +11,12 @@ const target = (
   overrides: Partial<{
     projectId: string;
     prodBranchId: string;
-    prodUpdatedAt: string;
+    prodSchemaFingerprint: string;
   }> = {},
 ) => ({
   projectId: "proj-1",
   prodBranchId: "br-prod",
-  prodUpdatedAt: "2026-04-01T00:00:00Z",
+  prodSchemaFingerprint: "schema-a",
   ...overrides,
 });
 
@@ -68,7 +68,7 @@ describe("migration_plan_store", () => {
 
   it("storing a new plan for the same appId evicts the prior plan", () => {
     const oldId = storePreview(99, ["SELECT 'old'"], target());
-    const newTarget = target({ prodUpdatedAt: "2026-04-02T00:00:00Z" });
+    const newTarget = target({ prodSchemaFingerprint: "schema-b" });
     const newId = storePreview(99, ["SELECT 'new'"], newTarget);
 
     expect(oldId).not.toBe(newId);

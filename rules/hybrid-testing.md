@@ -369,3 +369,27 @@ database foreign-key constraint before the behavior under test can run.
   reads as a perfect pass. Zero-credit anything whose buildStatus isn't "ok",
   and exclude partially-scored cells from composites instead of counting their
   unscored parts as zeros.
+
+## Live Supabase suites
+
+- `supabase.live.integration.test.ts` (`npm run test:live:supabase`) and
+  `supabase_edge_logs.live.integration.test.ts`
+  (`npm run test:live:supabase-logs`) run against the real Management API.
+  They need `SUPABASE_ACCESS_TOKEN` and `SUPABASE_ORG_SLUG` for a test
+  organization and are skipped unless their own flag is set
+  (`DYAD_LIVE_SUPABASE=1`, `DYAD_LIVE_SUPABASE_LOGS=1`), which the scripts set.
+  Leave `E2E_TEST_BUILD` unset: every Supabase call returns a stub in the test
+  build.
+- A free organization allows two active projects, and a new project takes
+  minutes to come up. Each file creates one project in `beforeAll` and shares
+  it across its tests. `supabase.live` names its project `dyad-livetest-supabase-*`
+  and deletes any such project older than 3 hours at the start of a run.
+- Run them in the Node environment (`// @vitest-environment node`), not
+  happy-dom. Use `setupHandlerTestHarness` and mock `@/main/settings` with the
+  harness's settings. Store the token as an organization credential with a
+  long `expiresIn` (`organizationSettings` in `supabase_live_fixture.ts`): a
+  personal access token has no refresh token.
+- `getDyadAppPath` uses an absolute app `path` as is, so `createLiveApp` puts
+  each app in a committed git repository in a temp folder. It isn't linked to
+  a project: link it through `supabase:create-project` or by writing the app
+  row.

@@ -3,7 +3,7 @@
  * Provides Electron app launching and PageObject initialization.
  */
 
-import { test as base, type TestInfo } from "@playwright/test";
+import { test as base, type Page, type TestInfo } from "@playwright/test";
 import * as eph from "electron-playwright-helpers";
 import { ElectronApplication, _electron as electron } from "playwright";
 import os from "os";
@@ -329,7 +329,7 @@ export const test = base.extend<{
         console.log(`Electron app closed listener:`);
       });
 
-      electronApp.on("window", async (page) => {
+      function logWindow(page: Page) {
         const filename = page.url()?.split("/").pop();
         console.log(`Window opened: ${filename}`);
 
@@ -341,8 +341,11 @@ export const test = base.extend<{
         page.on("console", (msg) => {
           console.log(msg.text());
         });
-      });
+      }
 
+      // launchElectronApp already waited for the first window's preload.
+      electronApp.on("window", logWindow);
+      electronApp.windows().forEach(logWindow);
       await use(electronApp);
       if (electronConfig.postLaunchHook) {
         await electronConfig.postLaunchHook();

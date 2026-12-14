@@ -49,10 +49,9 @@ does not establish Windows, Linux, or Intel compatibility.
 
 ## Remaining release gates
 
-- Electron 44+ requires **macOS 13+**. Confirm download/support messaging and
-  prevent the existing update service from offering this build to macOS 12.
-  Release tag preparation blocks Electron 44+ builds until the update service
-  protects clients already on Electron 40.
+- Electron 45 builds require **macOS 13 or later**. Document this minimum on
+  the download page and in release notes. Support for macOS 12 ends with
+  this upgrade.
 - Require the existing hosted old-Electron-40-to-candidate Keychain E2Es to pass
   with no skipped upgrade cases. These tests swap the default Keychain and
   must never run on a shared workstation.

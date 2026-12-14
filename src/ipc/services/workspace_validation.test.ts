@@ -36,6 +36,7 @@ import {
 import { spawnStreaming } from "@/ipc/utils/spawn_streaming";
 import { runCleanPackageInstall } from "./isolated_package_install";
 import { validateCommit, validateWorkspace } from "./workspace_validation";
+import { selectWorkspaceValidationMode } from "./workspace_validation_policy";
 import { startWorkspaceValidationTiming } from "./workspace_validation_timing";
 
 function git(cwd: string, ...args: string[]): string {
@@ -60,6 +61,10 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
       await fs.mkdtemp(path.join(os.tmpdir(), "dyad-validation-")),
     );
     h.userDataPath = path.join(root, "userData");
+    const globalConfig = path.join(root, "gitconfig");
+    await fs.writeFile(globalConfig, "");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     repo = path.join(root, "app");
     workspace = path.join(root, "chat");
     await fs.mkdir(repo);
@@ -70,6 +75,7 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     vi.clearAllMocks();
     await fs.rm(root, {
       recursive: true,
@@ -173,6 +179,151 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
       timedOut: false,
     });
   }
+
+  it("classifies committed changes across the entire repository of a nested app", async () => {
+    const appSubpath = path.join("packages", "app");
+    await commitAndBranch({
+      "package.json": "{}",
+      "packages/app/src/App.tsx": "export {};",
+    });
+    const target = git(workspace, "rev-parse", "HEAD");
+    const row = {
+      path: workspace,
+      appSubpath,
+      lastIntegratedCommit: target,
+      repairAttempts: 0,
+    };
+    const commit = () => {
+      git(workspace, "add", "-A");
+      git(workspace, "commit", "-m", "edit");
+      return git(workspace, "rev-parse", "HEAD");
+    };
+    await fs.writeFile(
+      path.join(workspace, appSubpath, "src/App.tsx"),
+      "export const n = 1;",
+    );
+    const sourceOnly = commit();
+    await fs.writeFile(
+      path.join(workspace, "package.json"),
+      '{"dependencies":{}}',
+    );
+    // An uncommitted manifest edit isn't part of the validated tree.
+    expect(await selectWorkspaceValidationMode(row, sourceOnly, target)).toBe(
+      "type-check",
+    );
+    expect(
+      await selectWorkspaceValidationMode(
+        { ...row, repairAttempts: 1 },
+        sourceOnly,
+        target,
+      ),
+    ).toBe("full");
+    expect(await selectWorkspaceValidationMode(row, commit(), target)).toBe(
+      "full",
+    );
+    // The rename must expose the deleted manifest even if the new name
+    // looks eligible and the contents are identical to the target.
+    await fs.writeFile(path.join(workspace, "package.json"), "{}");
+    git(workspace, "mv", "package.json", "packages/app/src/renamed.ts");
+    expect(await selectWorkspaceValidationMode(row, commit(), target)).toBe(
+      "full",
+    );
+    expect(await selectWorkspaceValidationMode(row, "missing", target)).toBe(
+      "full",
+    );
+  });
+
+  it.each([
+    "src/App.test.tsx",
+    "src/__tests__/app.ts",
+    "src/env.d.ts",
+    "src/config.ts",
+    "src/theme.css",
+    "vite.config.ts",
+    "pnpm-lock.yaml",
+  ])("runs full checks for %s", async (file) => {
+    await commitAndBranch({ "package.json": "{}" });
+    const target = git(workspace, "rev-parse", "HEAD");
+    const dest = path.join(workspace, file);
+    await fs.mkdir(path.dirname(dest), { recursive: true });
+    await fs.writeFile(dest, "change");
+    git(workspace, "add", "-A");
+    git(workspace, "commit", "-m", "edit");
+    expect(
+      await selectWorkspaceValidationMode(
+        {
+          path: workspace,
+          appSubpath: "",
+          lastIntegratedCommit: target,
+          repairAttempts: 0,
+        },
+        git(workspace, "rev-parse", "HEAD"),
+        target,
+      ),
+    ).toBe("full");
+  });
+
+  it("skips scripts only after a successful lightweight check and always runs them for restores", async () => {
+    await commitAndBranch({
+      "package.json": JSON.stringify({
+        scripts: { build: "build-app", test: "vitest run" },
+      }),
+      "tsconfig.json": "{}",
+      "src/App.tsx": "export {};",
+    });
+    succeed();
+    const commit = git(workspace, "rev-parse", "HEAD");
+    const result = await validateWorkspace({
+      appPath: workspace,
+      commit,
+      mode: "type-check",
+    });
+    expect(result.passed).toBe(true);
+    expect(result.checks.map(({ name, outcome }) => [name, outcome])).toEqual([
+      ["install", "passed"],
+      ["type-check", "passed"],
+      ["build", "skipped"],
+      ["test", "skipped"],
+    ]);
+    expect(runCleanPackageInstall).toHaveBeenCalledOnce();
+    expect(runTypeScriptCheck).toHaveBeenCalledOnce();
+    expect(spawnStreaming).not.toHaveBeenCalled();
+
+    await validateCommit({ appPath: workspace, commit });
+    expect(
+      vi.mocked(spawnStreaming).mock.calls.map(([input]) => input.args),
+    ).toEqual([
+      ["run", "build"],
+      ["run", "test"],
+    ]);
+  });
+
+  it("keeps the build and tests when a lightweight check has no TypeScript config", async () => {
+    await commitAndBranch({
+      "package.json": JSON.stringify({
+        scripts: { build: "build-app", test: "vitest run" },
+      }),
+    });
+    succeed();
+    vi.mocked(spawnStreaming).mockResolvedValueOnce({
+      code: 1,
+      stdout: "",
+      stderr: "build failed",
+      aborted: false,
+      timedOut: false,
+    });
+    const result = await validateWorkspace({
+      appPath: workspace,
+      mode: "type-check",
+    });
+    expect(result.passed).toBe(false);
+    expect(result.checks.map((check) => check.outcome)).toEqual([
+      "passed",
+      "missing",
+      "failed",
+      "passed",
+    ]);
+  });
 
   it("builds committed source with the worktree's ignored environment", async () => {
     await commitAndBranch({
@@ -393,11 +544,13 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
         .mockResolvedValueOnce({ problems: [problem, problem] })
         .mockResolvedValueOnce({ problems: [problem] });
 
-      const { checks } = await validateWorkspace({
+      const { checks, passed } = await validateWorkspace({
         appPath: workspace,
         baselineCommit: git(repo, "rev-parse", "HEAD"),
+        mode: "type-check",
       });
 
+      expect(passed).toBe(false);
       expect(typeCheck(checks)).toMatchObject({
         outcome: "failed",
         summary: "1 new TypeScript error.",

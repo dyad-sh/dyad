@@ -503,7 +503,7 @@
     "statusResolvingConflicts": "Çakışmalar çözülüyor",
     "statusResolvingConflictsTooltip": "Bu sohbet ve başka bir çalışma aynı satırları değiştirdi. Ajan ikisini bu sohbetin çalışma alanında birleştiriyor.",
     "statusValidating": "Birleşik değişiklikler kontrol ediliyor",
-    "statusValidatingTooltip": "Dyad, {{target}} dalına birleştirmeden önce birleşik kod üzerinde tür denetimi, derleme ve testleri çalıştırıyor.",
+    "statusValidatingTooltip": "Dyad, {{target}} dalına birleştirmeden önce birleşik kodu denetliyor. Yalnızca TypeScript kodu değiştiğinde derleme ve testler atlanabilir.",
     "statusIntegrating": "{{target}} dalına birleştiriliyor",
     "statusIntegratingTooltip": "Birleşik kod kontrollerden geçti ve {{target}} dalına birleştiriliyor.",
     "statusMerged": "{{target}} dalına birleştirildi",

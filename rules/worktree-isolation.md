@@ -381,6 +381,12 @@ worktree use the app's original folder.
   the app's folder. Resolve them against `workspace.path` for file checks and
   show the agent `toAppRelativePath(workspace, file)`; run per-file Git
   commands from `workspace.path`.
+- `selectWorkspaceValidationMode` permits skipping build and test scripts
+  only for linear TypeScript source edits under the app's `src/` on an
+  unchanged target, after install and type-check both pass. Non-source
+  changes, deletions, merges, repairs, uncertain history and rebuilt Restore
+  commits get full checks. Compare the target to `lastIntegratedCommit`,
+  which can be a merge recording the same tree after a squash.
 - An attempt that restarts after `WAITING` re-merges, but `validate` skips a
   tree that already passed (`passedTrees`), so blocked integration never
   loops through install/build/test. A tree that failed type-check, build, or
@@ -397,7 +403,9 @@ worktree use the app's original folder.
   Before installing dependencies in either snapshot, `syncEnvironmentFiles`
   copies the source workspace's ignored environment files into the snapshot's
   app folder. Both snapshots take their source code from their respective
-  commits. Cached verdicts apply to the same combined tree and target commit;
+  commits. Cached verdicts apply to the same combined tree and target commit.
+  A lightweight pass also requires the original workspace HEAD and checkpoint
+  with no pending repair, at both lookup and fast-forward. The
   copied environment files are not part of that key, so a changed `.env*`
   file needs Retry (`forgetValidation`) to re-run checks.
 - For a slow “Checking combined changes”, look for `workspace_validation` in

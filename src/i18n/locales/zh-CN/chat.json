@@ -500,7 +500,7 @@
     "statusResolvingConflicts": "正在解决冲突",
     "statusResolvingConflictsTooltip": "此聊天与其他工作修改了相同的代码行。智能体正在此聊天的工作区中合并两者。",
     "statusValidating": "正在检查合并后的更改",
-    "statusValidatingTooltip": "在合并到 {{target}} 之前，Dyad 正在对合并后的代码运行类型检查、构建和测试。",
+    "statusValidatingTooltip": "在合并到 {{target}} 之前，Dyad 正在检查合并后的代码。如果仅更改了 TypeScript 代码，Dyad 可能会跳过构建和测试。",
     "statusIntegrating": "正在合并到 {{target}}",
     "statusIntegratingTooltip": "合并后的代码已通过检查，正在合并到 {{target}}。",
     "statusMerged": "已合并到 {{target}}",

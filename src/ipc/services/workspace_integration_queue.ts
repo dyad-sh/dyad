@@ -86,6 +86,7 @@ import {
   describeValidationFailure,
   validateWorkspace,
 } from "./workspace_validation";
+import { selectWorkspaceValidationMode } from "./workspace_validation_policy";
 import {
   startWorkspaceValidationTiming,
   type WorkspaceValidationTiming,
@@ -459,7 +460,13 @@ export class WorkspaceIntegrationQueue {
    */
   private readonly passedTrees = new Map<
     number,
-    { tree: string; targetCommit: string; checks: WorkspaceValidationCheck[] }
+    {
+      tree: string;
+      targetCommit: string;
+      checks: WorkspaceValidationCheck[];
+      /** A lighter pass also depends on the history we classified. */
+      lightweight?: { head: string; checkpoint: string };
+    }
   >();
   /**
    * The squash made for an attempt, reused while the target and the files
@@ -1160,6 +1167,26 @@ export class WorkspaceIntegrationQueue {
     }
   }
 
+  /** Apply the same guard at lookup and just before the fast-forward. */
+  private passedChecks(
+    workspace: ChatWorkspaceRow,
+    head: string,
+    tree: string,
+    targetCommit: string,
+  ): WorkspaceValidationCheck[] | undefined {
+    const passed = this.passedTrees.get(workspace.id);
+    if (passed?.tree !== tree || passed.targetCommit !== targetCommit) return;
+    if (
+      passed.lightweight &&
+      (passed.lightweight.head !== head ||
+        passed.lightweight.checkpoint !== workspace.lastIntegratedCommit ||
+        workspace.repairAttempts > 0)
+    ) {
+      return;
+    }
+    return passed.checks;
+  }
+
   private async validate(
     workspace: ChatWorkspaceRow,
     signal: AbortSignal,
@@ -1179,10 +1206,10 @@ export class WorkspaceIntegrationQueue {
     const tree = await getCommitTree({ path: appPath, ref: head });
     // Queuing this attempt cleared the stored results; a remembered verdict
     // is still its checks'.
-    const passed = this.passedTrees.get(workspace.id);
-    if (passed?.tree === tree && passed.targetCommit === targetCommit) {
-      timing.recordChecks(passed.checks, true);
-      updateWorkspace(workspace.id, { validationJson: passed.checks });
+    const passed = this.passedChecks(workspace, head, tree, targetCommit);
+    if (passed) {
+      timing.recordChecks(passed, true);
+      updateWorkspace(workspace.id, { validationJson: passed });
       return { event: { type: "VALIDATION_PASSED" } };
     }
     const failed = this.failedTrees.get(workspace.id);
@@ -1196,8 +1223,10 @@ export class WorkspaceIntegrationQueue {
         },
       };
     }
+    // Don't let an older lightweight pass supersede a later full failure.
+    this.passedTrees.delete(workspace.id);
     timing.setPhase("resource wait");
-    const result = await runWorkspaceScopedOperation(
+    const { mode, result } = await runWorkspaceScopedOperation(
       {
         appId: workspace.appId,
         workspaceKey: workspaceRuntimeId(workspace.id),
@@ -1205,14 +1234,22 @@ export class WorkspaceIntegrationQueue {
         appResources: [readAppResource("app-path")],
         workspaceResources: [readAppResource("repository")],
       },
-      () =>
-        validateWorkspace({
+      async () => {
+        const mode = await selectWorkspaceValidationMode(
+          workspace,
+          head,
+          targetCommit,
+        );
+        const result = await validateWorkspace({
           appPath,
           commit: head,
           baselineCommit: targetCommit,
+          mode,
           signal,
           timing,
-        }),
+        });
+        return { mode, result };
+      },
     );
     timing.recordChecks(result.checks);
     updateWorkspace(workspace.id, { validationJson: result.checks });
@@ -1222,6 +1259,10 @@ export class WorkspaceIntegrationQueue {
         tree,
         targetCommit,
         checks: result.checks,
+        lightweight:
+          mode === "type-check"
+            ? { head, checkpoint: workspace.lastIntegratedCommit }
+            : undefined,
       });
       this.failedTrees.delete(workspace.id);
     } else if (
@@ -1388,8 +1429,7 @@ export class WorkspaceIntegrationQueue {
       path: originalPath,
       ref: workspaceHead,
     });
-    const passed = this.passedTrees.get(workspace.id);
-    if (passed?.tree !== tree || passed.targetCommit !== targetCommit) {
+    if (!this.passedChecks(workspace, workspaceHead, tree, targetCommit)) {
       return { event: { type: "TARGET_ADVANCED", targetCommit } };
     }
     const previous = this.squashes.get(workspace.id);

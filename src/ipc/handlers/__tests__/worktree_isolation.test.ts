@@ -901,6 +901,12 @@ describe("worktree isolation (integration)", () => {
       checkpoint.restore();
     }
     // The resolution from the resumed chat landed, keeping both intents.
+    expect(validateWorkspace).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        appPath: getWorkspaceAppPath(getWorkspaceForChat(isolatedChatId)!),
+        mode: "full",
+      }),
+    );
     expect(harness.readAppFile("src/shared.ts")).toBe(
       'export const shared = "A and B";\n',
     );
@@ -2305,8 +2311,47 @@ describe("worktree isolation (integration)", () => {
     expect(
       validate.mock.calls
         .slice(previousCalls)
-        .map(([input]) => input.baselineCommit),
-    ).toEqual([firstTarget, nextTarget]);
+        .map(([input]) => [input.baselineCommit, input.mode]),
+    ).toEqual([
+      [firstTarget, "type-check"],
+      [nextTarget, "full"],
+    ]);
+    await discardWorkspace(chatId);
+  }, 60_000);
+
+  it("requires full checks if a merge replaces a lightweight pass with the same files", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    const validate = vi.mocked(validateWorkspace);
+    const previousCalls = validate.mock.calls.length;
+    validate.mockImplementationOnce(async ({ appPath }) => {
+      // Simulate a merge completing between validation and publication. The
+      // files and target didn't change, but the pending history now has a merge.
+      const merged = git(
+        [
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com",
+          "commit-tree",
+          "HEAD^{tree}",
+          "-p",
+          "HEAD",
+          "-p",
+          "HEAD^",
+          "-m",
+          "Merged",
+        ],
+        appPath,
+      );
+      git(["update-ref", "HEAD", merged], appPath);
+      return { passed: true, checks: [] };
+    });
+    await landTurn(chatId, { "src/same-tree.ts": "export {};\n" });
+    await waitForMerged(chatId);
+    expect(
+      validate.mock.calls.slice(previousCalls).map(([input]) => input.mode),
+    ).toEqual(["type-check", "full"]);
     await discardWorkspace(chatId);
   }, 60_000);
 
@@ -2459,6 +2504,10 @@ describe("worktree isolation (integration)", () => {
       callsBefore + 1,
     );
     expect(harness.readAppFile("src/validated.ts")).toBe("second\n");
+    // The previous squash is already recorded in the workspace checkpoint.
+    expect(validateWorkspace).toHaveBeenLastCalledWith(
+      expect.objectContaining({ appPath: workspacePath, mode: "type-check" }),
+    );
     await discardWorkspace(chatId);
   }, 60_000);
 
@@ -2546,6 +2595,12 @@ describe("worktree isolation (integration)", () => {
     );
     await waitForMerged(chatId);
     expect(harness.readAppFile("src/deps.ts")).toContain("deps");
+    expect(validateWorkspace).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        appPath: getWorkspaceAppPath(getWorkspaceForChat(chatId)!),
+        mode: "full",
+      }),
+    );
     expect(harness.readAppFile("pnpm-lock.yaml")).toContain(
       "# normalized by install",
     );

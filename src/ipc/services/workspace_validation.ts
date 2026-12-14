@@ -24,6 +24,7 @@ import {
   runCleanPackageInstall,
 } from "./isolated_package_install";
 import { syncEnvironmentFiles } from "./workspace_environment";
+import type { WorkspaceValidationMode } from "./workspace_validation_policy";
 import type { WorkspaceValidationTiming } from "./workspace_validation_timing";
 
 const logger = log.scope("workspace_validation");
@@ -391,7 +392,7 @@ async function runScript(
 }
 
 /**
- * Installs dependencies, then runs the type-check, build, and unit tests
+ * Installs dependencies, then runs the applicable checks
  * against the combined workspace as committed: `commit` (by default the
  * checkout's HEAD), checked out in a disposable snapshot. Integration squashes
  * exactly that tree, so uncommitted source changes in the worktree (a preview's
@@ -399,15 +400,18 @@ async function runScript(
  * failed install because every later check would fail for the same reason.
  */
 export async function validateWorkspace(
-  input: ValidationRunInput & { commit?: string },
+  input: ValidationRunInput & {
+    commit?: string;
+    mode?: WorkspaceValidationMode;
+  },
 ): Promise<ValidationResult> {
   const commit =
     input.commit ?? (await getCurrentCommitHash({ path: input.appPath }));
-  return validateSnapshotOf(input, commit);
+  return validateSnapshotOf(input, commit, input.mode ?? "full");
 }
 
 /**
- * The same checks for a commit that no checkout has, such as a version
+ * Always run full checks for a commit that no checkout has, such as a version
  * rebuilt for Restore code & fork chat: it is checked out in a disposable
  * snapshot of `appPath`'s repository, and type errors are compared against
  * `baselineCommit`'s.
@@ -415,12 +419,13 @@ export async function validateWorkspace(
 export function validateCommit(
   input: ValidationRunInput & { commit: string },
 ): Promise<ValidationResult> {
-  return validateSnapshotOf(input, input.commit);
+  return validateSnapshotOf(input, input.commit, "full");
 }
 
 function validateSnapshotOf(
   input: ValidationRunInput,
   commit: string,
+  mode: WorkspaceValidationMode,
 ): Promise<ValidationResult> {
   const { baselineCommit } = input;
   const readBaseline = baselineCommit
@@ -431,7 +436,8 @@ function validateSnapshotOf(
     input,
     commit,
     "combined",
-    (snapshot, install) => runWorkspaceChecks(snapshot, install, readBaseline),
+    (snapshot, install) =>
+      runWorkspaceChecks(snapshot, install, mode, readBaseline),
   );
 }
 
@@ -498,6 +504,7 @@ async function withValidationSnapshot<T>(
 async function runWorkspaceChecks(
   input: ValidationRunInput,
   install: SnapshotInstall,
+  mode: WorkspaceValidationMode,
   readBaseline?: () => ReturnType<typeof checkBaseline>,
 ): Promise<ValidationResult> {
   const checks: WorkspaceValidationCheck[] = [];
@@ -509,13 +516,27 @@ async function runWorkspaceChecks(
   }
   input.timing?.setPhase("type-check");
   const scripts = await readPackageScripts(input.appPath);
-  checks.push(await runTypeCheck(input, readBaseline));
-  if (input.signal?.aborted) return { checks, passed: false };
-  input.timing?.setPhase("build");
-  checks.push(await runScript("build", input, scripts, install));
-  if (input.signal?.aborted) return { checks, passed: false };
-  input.timing?.setPhase("test");
-  checks.push(await runScript("test", input, scripts, install));
+  const typeCheck = await runTypeCheck(input, readBaseline);
+  checks.push(typeCheck);
+  // A missing TypeScript toolchain must not remove an app's only checks.
+  const lightweight =
+    mode === "type-check" &&
+    installCheck.outcome === "passed" &&
+    typeCheck.outcome === "passed";
+  for (const name of ["build", "test"] as const) {
+    if (input.signal?.aborted) return { checks, passed: false };
+    if (lightweight && scripts?.[name]) {
+      checks.push({
+        name,
+        outcome: "skipped",
+        summary:
+          "Only TypeScript source changed on an unchanged target. The type-check passed.",
+      });
+      continue;
+    }
+    input.timing?.setPhase(name);
+    checks.push(await runScript(name, input, scripts, install));
+  }
   // Missing and skipped checks are reported, never counted as passes, but
   // they do not block: an app without a test script can still integrate.
   return {

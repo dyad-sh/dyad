@@ -425,6 +425,11 @@ database foreign-key constraint before the behavior under test can run.
   harness's settings. Store the token as an organization credential with a
   long `expiresIn` (`organizationSettings` in `supabase_live_fixture.ts`): a
   personal access token has no refresh token.
+- Supabase behaviors the stubs don't show: a new project's secrets API lists
+  none of the built-in `SUPABASE_*` variables (Edge Functions still get
+  them), and the table-schema tool's output from a real database adds each
+  column's collation (`text COLLATE "pg_catalog"."default"`) and Supabase's
+  default grants to `anon`, `authenticated` and `service_role`.
 - `getDyadAppPath` uses an absolute app `path` as is, so `createLiveApp` puts
   each app in a committed git repository in a temp folder. It isn't linked to
   a project: link it through `supabase:create-project` or by writing the app

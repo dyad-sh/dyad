@@ -145,6 +145,8 @@ export function toProblemReportError(
   return error instanceof Error ? error : new Error(message);
 }
 
+export class TypeCheckTimeoutError extends Error {}
+
 const TSC_TIMEOUT_MS = 5 * 60 * 1000;
 const TSC_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const CONFIG_NAMES = ["tsconfig.app.json", "tsconfig.json"] as const;
@@ -543,7 +545,9 @@ export async function runTypeScriptCheck({
       const result = await runCli(cli, appPath, args);
 
       if (result.timedOut) {
-        throw new Error(`Type check timed out after ${TSC_TIMEOUT_MS / 1000}s`);
+        throw new TypeCheckTimeoutError(
+          `Type check timed out after ${TSC_TIMEOUT_MS / 1000}s`,
+        );
       }
       if (result.aborted || result.signal) {
         throw new Error(

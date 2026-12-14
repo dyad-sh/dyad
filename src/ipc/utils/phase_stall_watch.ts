@@ -6,7 +6,7 @@ export interface PhaseStallWatch {
   setPhase(phase: string): void;
   currentPhase(): string;
   /** Stop watching and summarize how long each phase took. */
-  stop(): string;
+  stop(options?: { includeTotals?: boolean }): string;
 }
 
 /**
@@ -65,13 +65,19 @@ export function startPhaseStallWatch({
       info?.(`${label} started phase "${phase}"`);
     },
     currentPhase: () => phase,
-    stop() {
+    stop({ includeTotals = false } = {}) {
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
         endPhase();
       }
-      return durations.map(([name, ms]) => `${name}: ${ms} ms`).join("; ");
+      const phases = durations
+        .map(([name, ms]) => `${name}: ${ms} ms`)
+        .join("; ");
+      if (!includeTotals) return phases;
+      const total = durations.reduce((sum, [, ms]) => sum + ms, 0);
+      const [slowest] = durations.reduce((a, b) => (a[1] >= b[1] ? a : b));
+      return `total: ${total} ms; slowest: ${slowest}; ${phases}`;
     },
   };
 }

@@ -31,10 +31,12 @@ vi.mock("@/ipc/utils/spawn_streaming", () => ({
 import {
   runTypeScriptCheck,
   TypeCheckPreconditionError,
+  TypeCheckTimeoutError,
 } from "@/ipc/processors/tsc";
 import { spawnStreaming } from "@/ipc/utils/spawn_streaming";
 import { runCleanPackageInstall } from "./isolated_package_install";
 import { validateCommit, validateWorkspace } from "./workspace_validation";
+import { startWorkspaceValidationTiming } from "./workspace_validation_timing";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync(
@@ -449,11 +451,31 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
       await commitAndBranch({ "package.json": "{}", "tsconfig.json": "{}" });
       vi.mocked(runTypeScriptCheck)
         .mockResolvedValueOnce({ problems: [problem] })
-        .mockRejectedValueOnce(new Error("TypeScript process timed out"));
+        .mockRejectedValueOnce(
+          new TypeCheckTimeoutError("TypeScript process timed out"),
+        );
+      const timing = startWorkspaceValidationTiming(1);
+      const phases = vi.spyOn(timing, "setPhase");
+      const timedOut = vi.spyOn(timing, "timedOut");
       const result = await validateWorkspace({
         appPath: workspace,
         baselineCommit: git(repo, "rev-parse", "HEAD"),
+        timing,
       });
+      timing.stop("failed");
+      expect(timedOut).toHaveBeenCalledOnce();
+      expect(phases.mock.calls.map(([name]) => name)).toEqual([
+        "snapshot",
+        "install",
+        "type-check",
+        "baseline snapshot",
+        "baseline install",
+        "baseline type-check",
+        "baseline cleanup",
+        "build",
+        "test",
+        "cleanup",
+      ]);
       expect(result).toMatchObject({ passed: false, transientFailure: true });
       expect(typeCheck(result.checks)?.summary).toContain(
         "TypeScript process timed out",

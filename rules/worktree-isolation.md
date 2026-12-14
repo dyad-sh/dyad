@@ -400,6 +400,9 @@ worktree use the app's original folder.
   commits. Cached verdicts apply to the same combined tree and target commit;
   copied environment files are not part of that key, so a changed `.env*`
   file needs Retry (`forgetValidation`) to re-run checks.
+- For a slow “Checking combined changes”, look for `workspace_validation` in
+  `main.log`. Each attempt logs its slowest phase, including resource waits,
+  baseline work and cleanup. Keep paths, script output and check summaries out of timing logs.
 - The squash is named after the newest own commit that is not the
   install-files commit (`INSTALL_COMMIT_SUBJECT`).
 - Uncommitted changes in the app's folder do not block the fast-forward:

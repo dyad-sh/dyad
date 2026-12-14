@@ -4,6 +4,7 @@ import {
   normalizePtyOutput,
   PtyCommandExecutionError,
   runPtyCommand,
+  terminatePtyProcess,
 } from "./pty_command_runner";
 import { OUTPUT_TRUNCATION_MARKER } from "./bounded_output_buffer";
 
@@ -300,6 +301,43 @@ describe("runPtyCommand", () => {
     await expect(promise).rejects.toMatchObject({
       message: "Command 'npx --yes sfw@2.0.4' exited with code 1",
     } satisfies Partial<PtyCommandExecutionError>);
+  });
+
+  it("terminates a silent Windows command once its PID becomes available after timeout", async () => {
+    await withPlatform("win32", async () => {
+      vi.useFakeTimers();
+      const controller = createMockPtyController();
+      controller.pty.pid = 0;
+      spawnMock.mockReturnValue(controller.pty);
+      const command = runPtyCommand("pnpm", ["--version"], { timeoutMs: 100 });
+      const rejection = expect(command).rejects.toThrow("timed out");
+      await vi.advanceTimersByTimeAsync(200);
+      await rejection;
+      expect(processSpawnMock).not.toHaveBeenCalled();
+      expect(controller.pty.kill).not.toHaveBeenCalled();
+
+      controller.pty.pid = 4321;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(processSpawnMock).toHaveBeenCalledExactlyOnceWith(
+        "taskkill",
+        ["/F", "/T", "/PID", "4321"],
+        expect.anything(),
+      );
+      expect(controller.exitListenerCount()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  it("stops waiting for a Windows PID if ConPTY exits during startup", () => {
+    vi.useFakeTimers();
+    const controller = createMockPtyController();
+    controller.pty.pid = 0;
+    terminatePtyProcess(controller.pty, "win32");
+    controller.emitExit({ exitCode: -1 });
+    expect(controller.exitListenerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(processSpawnMock).not.toHaveBeenCalled();
+    expect(controller.pty.kill).not.toHaveBeenCalled();
   });
 
   it("uses taskkill to terminate the PTY process tree on Windows timeouts", async () => {

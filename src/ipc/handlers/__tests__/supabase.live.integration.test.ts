@@ -67,6 +67,7 @@ import {
   fileGitState,
   liveSupabaseAccount,
   managementJson,
+  managementRequest,
   organizationSettings,
   readAuthConfig,
   restAsUser,
@@ -213,6 +214,17 @@ describe.runIf(process.env.DYAD_LIVE_SUPABASE === "1")(
           organizationSlug,
           "create table public.dyad_live_info (id bigint primary key)",
         );
+        // Supabase doesn't list its built-in SUPABASE_* variables as secrets
+        // (functions get them anyway), so the test sets one of its own.
+        const addedSecret = await managementRequest(
+          token,
+          `/v1/projects/${encodeURIComponent(projectRef)}/secrets`,
+          {
+            method: "POST",
+            body: [{ name: "DYAD_LIVE_SECRET", value: randomUUID() }],
+          },
+        );
+        expect(addedSecret.ok).toBe(true);
         const publishableKey = await getPublishableKey({
           projectId: projectRef,
           organizationSlug,
@@ -226,7 +238,7 @@ describe.runIf(process.env.DYAD_LIVE_SUPABASE === "1")(
         expect(info).toContain(`## Project ID\n${projectRef}\n`);
         expect(info).toContain(`## Publishable Key\n${publishableKey}\n`);
         expect(listedIn(info, "Table Names")).toContain("dyad_live_info");
-        expect(listedIn(info, "Secret Names")).toContain("SUPABASE_URL");
+        expect(listedIn(info, "Secret Names")).toEqual(["DYAD_LIVE_SECRET"]);
 
         // What build mode puts in the system prompt.
         const context = await getSupabaseContext({
@@ -235,6 +247,7 @@ describe.runIf(process.env.DYAD_LIVE_SUPABASE === "1")(
         });
         expect(context).toContain(publishableKey);
         expect(context).toContain("dyad_live_info");
+        expect(context).toContain('["DYAD_LIVE_SECRET"]');
 
         // The key Dyad writes into the app works against the project, and the
         // check can fail: a key the project never issued is refused.
@@ -349,7 +362,8 @@ describe.runIf(process.env.DYAD_LIVE_SUPABASE === "1")(
         expect(schema).toContain(
           'CREATE TABLE "public"."dyad_live_tool_notes" (',
         );
-        expect(schema).toContain('"body" text NOT NULL');
+        // Postgres reports the column's collation too.
+        expect(schema).toMatch(/\t"body" text\b[^\n]* NOT NULL\n/);
         expect(schema).toContain(
           'CREATE POLICY "read_tool_notes" ON "public"."dyad_live_tool_notes"',
         );

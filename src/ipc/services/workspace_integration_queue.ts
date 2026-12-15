@@ -86,7 +86,7 @@ import {
   describeValidationFailure,
   validateWorkspace,
 } from "./workspace_validation";
-import { selectWorkspaceValidationMode } from "./workspace_validation_policy";
+import { selectWorkspaceValidationPlan } from "./workspace_validation_policy";
 import {
   startWorkspaceValidationTiming,
   type WorkspaceValidationTiming,
@@ -1226,7 +1226,7 @@ export class WorkspaceIntegrationQueue {
     // Don't let an older lightweight pass supersede a later full failure.
     this.passedTrees.delete(workspace.id);
     timing.setPhase("resource wait");
-    const { mode, result } = await runWorkspaceScopedOperation(
+    const { plan, result } = await runWorkspaceScopedOperation(
       {
         appId: workspace.appId,
         workspaceKey: workspaceRuntimeId(workspace.id),
@@ -1235,7 +1235,7 @@ export class WorkspaceIntegrationQueue {
         workspaceResources: [readAppResource("repository")],
       },
       async () => {
-        const mode = await selectWorkspaceValidationMode(
+        const plan = await selectWorkspaceValidationPlan(
           workspace,
           head,
           targetCommit,
@@ -1244,11 +1244,11 @@ export class WorkspaceIntegrationQueue {
           appPath,
           commit: head,
           baselineCommit: targetCommit,
-          mode,
+          plan,
           signal,
           timing,
         });
-        return { mode, result };
+        return { plan, result };
       },
     );
     timing.recordChecks(result.checks);
@@ -1260,7 +1260,7 @@ export class WorkspaceIntegrationQueue {
         targetCommit,
         checks: result.checks,
         lightweight:
-          mode === "type-check"
+          plan.mode === "type-check"
             ? { head, checkpoint: workspace.lastIntegratedCommit }
             : undefined,
       });

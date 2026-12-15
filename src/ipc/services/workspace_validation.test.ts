@@ -13,6 +13,7 @@ vi.mock("@/paths/paths", async (importOriginal) => ({
 vi.mock("@/ipc/processors/tsc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ipc/processors/tsc")>()),
   runTypeScriptCheck: vi.fn(async () => ({ problems: [] })),
+  findFilesOutsideTypeScriptProgram: vi.fn(async () => []),
 }));
 vi.mock("./isolated_package_install", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./isolated_package_install")>()),
@@ -29,6 +30,7 @@ vi.mock("@/ipc/utils/spawn_streaming", () => ({
 }));
 
 import {
+  findFilesOutsideTypeScriptProgram,
   runTypeScriptCheck,
   TypeCheckPreconditionError,
   TypeCheckTimeoutError,
@@ -36,8 +38,16 @@ import {
 import { spawnStreaming } from "@/ipc/utils/spawn_streaming";
 import { runCleanPackageInstall } from "./isolated_package_install";
 import { validateCommit, validateWorkspace } from "./workspace_validation";
-import { selectWorkspaceValidationMode } from "./workspace_validation_policy";
+import {
+  selectWorkspaceValidationPlan,
+  type WorkspaceValidationPlan,
+} from "./workspace_validation_policy";
 import { startWorkspaceValidationTiming } from "./workspace_validation_timing";
+
+const typeCheckPlan: WorkspaceValidationPlan = {
+  mode: "type-check",
+  sourceFiles: ["src/App.tsx"],
+};
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync(
@@ -207,29 +217,30 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
       path.join(workspace, "package.json"),
       '{"dependencies":{}}',
     );
-    // An uncommitted manifest edit isn't part of the validated tree.
-    expect(await selectWorkspaceValidationMode(row, sourceOnly, target)).toBe(
-      "type-check",
-    );
+    // An uncommitted manifest edit isn't part of the validated tree. The
+    // source files are relative to the app folder, where the type-check runs.
     expect(
-      await selectWorkspaceValidationMode(
+      await selectWorkspaceValidationPlan(row, sourceOnly, target),
+    ).toEqual({ mode: "type-check", sourceFiles: ["src/App.tsx"] });
+    expect(
+      await selectWorkspaceValidationPlan(
         { ...row, repairAttempts: 1 },
         sourceOnly,
         target,
       ),
-    ).toBe("full");
-    expect(await selectWorkspaceValidationMode(row, commit(), target)).toBe(
-      "full",
-    );
+    ).toEqual({ mode: "full" });
+    expect(await selectWorkspaceValidationPlan(row, commit(), target)).toEqual({
+      mode: "full",
+    });
     // The rename must expose the deleted manifest even if the new name
     // looks eligible and the contents are identical to the target.
     await fs.writeFile(path.join(workspace, "package.json"), "{}");
     git(workspace, "mv", "package.json", "packages/app/src/renamed.ts");
-    expect(await selectWorkspaceValidationMode(row, commit(), target)).toBe(
-      "full",
-    );
-    expect(await selectWorkspaceValidationMode(row, "missing", target)).toBe(
-      "full",
+    expect(await selectWorkspaceValidationPlan(row, commit(), target)).toEqual({
+      mode: "full",
+    });
+    expect(await selectWorkspaceValidationPlan(row, "missing", target)).toEqual(
+      { mode: "full" },
     );
   });
 
@@ -250,7 +261,7 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
     git(workspace, "add", "-A");
     git(workspace, "commit", "-m", "edit");
     expect(
-      await selectWorkspaceValidationMode(
+      await selectWorkspaceValidationPlan(
         {
           path: workspace,
           appSubpath: "",
@@ -260,7 +271,7 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
         git(workspace, "rev-parse", "HEAD"),
         target,
       ),
-    ).toBe("full");
+    ).toEqual({ mode: "full" });
   });
 
   it("runs only the build script during full merge validation", async () => {
@@ -299,7 +310,7 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
     const result = await validateWorkspace({
       appPath: workspace,
       commit,
-      mode: "type-check",
+      plan: typeCheckPlan,
     });
     expect(result.passed).toBe(true);
     expect(result.checks.map(({ name, outcome }) => [name, outcome])).toEqual([
@@ -310,6 +321,10 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
     ]);
     expect(runCleanPackageInstall).toHaveBeenCalledOnce();
     expect(runTypeScriptCheck).toHaveBeenCalledOnce();
+    expect(findFilesOutsideTypeScriptProgram).toHaveBeenCalledWith({
+      appPath: expect.any(String),
+      files: ["src/App.tsx"],
+    });
     expect(spawnStreaming).not.toHaveBeenCalled();
 
     await validateCommit({ appPath: workspace, commit });
@@ -319,6 +334,70 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
       ["run", "build"],
       ["run", "test"],
     ]);
+  });
+
+  it.each([
+    {
+      reason: "leaves out a changed file",
+      // A solution-style tsconfig.json checks no files of its own.
+      stub: () =>
+        vi
+          .mocked(findFilesOutsideTypeScriptProgram)
+          .mockResolvedValueOnce(["src/App.tsx"]),
+    },
+    {
+      reason: "cannot be listed",
+      stub: () =>
+        vi
+          .mocked(findFilesOutsideTypeScriptProgram)
+          .mockRejectedValueOnce(new Error("unknown option")),
+    },
+  ])(
+    "runs the build when the passing type-check's program $reason",
+    async ({ stub }) => {
+      await commitAndBranch({
+        "package.json": JSON.stringify({
+          scripts: { build: "build-app", test: "vitest run" },
+        }),
+        "tsconfig.json": "{}",
+        "src/App.tsx": "export {};",
+      });
+      succeed();
+      stub();
+      const result = await validateWorkspace({
+        appPath: workspace,
+        plan: typeCheckPlan,
+      });
+      expect(result.checks.map(({ name, outcome }) => [name, outcome])).toEqual(
+        [
+          ["install", "passed"],
+          ["type-check", "passed"],
+          ["build", "passed"],
+          ["test", "skipped"],
+        ],
+      );
+      expect(
+        vi.mocked(spawnStreaming).mock.calls.map(([input]) => input.args),
+      ).toEqual([["run", "build"]]);
+    },
+  );
+
+  it("keeps the Tests panel pointer for a browser test script", async () => {
+    await commitAndBranch({
+      "package.json": JSON.stringify({
+        scripts: { build: "build-app", test: "playwright test" },
+      }),
+      "tsconfig.json": "{}",
+      "src/App.tsx": "export {};",
+    });
+    succeed();
+    for (const plan of [{ mode: "full" } as const, typeCheckPlan]) {
+      const { checks } = await validateWorkspace({ appPath: workspace, plan });
+      expect(checks.find((check) => check.name === "test")).toMatchObject({
+        outcome: "skipped",
+        summary: expect.stringContaining("Tests panel"),
+      });
+    }
   });
 
   it("falls back to the build alone when a lightweight check has no TypeScript config", async () => {
@@ -337,7 +416,7 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
     });
     const result = await validateWorkspace({
       appPath: workspace,
-      mode: "type-check",
+      plan: typeCheckPlan,
     });
     expect(result.passed).toBe(false);
     expect(result.checks.map((check) => check.outcome)).toEqual([
@@ -574,7 +653,7 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
       const { checks, passed } = await validateWorkspace({
         appPath: workspace,
         baselineCommit: git(repo, "rev-parse", "HEAD"),
-        mode: "type-check",
+        plan: typeCheckPlan,
       });
 
       expect(passed).toBe(false);

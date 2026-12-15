@@ -904,7 +904,7 @@ describe("worktree isolation (integration)", () => {
     expect(validateWorkspace).toHaveBeenLastCalledWith(
       expect.objectContaining({
         appPath: getWorkspaceAppPath(getWorkspaceForChat(isolatedChatId)!),
-        mode: "full",
+        plan: { mode: "full" },
       }),
     );
     expect(harness.readAppFile("src/shared.ts")).toBe(
@@ -2311,7 +2311,7 @@ describe("worktree isolation (integration)", () => {
     expect(
       validate.mock.calls
         .slice(previousCalls)
-        .map(([input]) => [input.baselineCommit, input.mode]),
+        .map(([input]) => [input.baselineCommit, input.plan?.mode]),
     ).toEqual([
       [firstTarget, "type-check"],
       [nextTarget, "full"],
@@ -2350,7 +2350,9 @@ describe("worktree isolation (integration)", () => {
     await landTurn(chatId, { "src/same-tree.ts": "export {};\n" });
     await waitForMerged(chatId);
     expect(
-      validate.mock.calls.slice(previousCalls).map(([input]) => input.mode),
+      validate.mock.calls
+        .slice(previousCalls)
+        .map(([input]) => input.plan?.mode),
     ).toEqual(["type-check", "full"]);
     await discardWorkspace(chatId);
   }, 60_000);
@@ -2506,7 +2508,10 @@ describe("worktree isolation (integration)", () => {
     expect(harness.readAppFile("src/validated.ts")).toBe("second\n");
     // The previous squash is already recorded in the workspace checkpoint.
     expect(validateWorkspace).toHaveBeenLastCalledWith(
-      expect.objectContaining({ appPath: workspacePath, mode: "type-check" }),
+      expect.objectContaining({
+        appPath: workspacePath,
+        plan: { mode: "type-check", sourceFiles: ["src/validated.ts"] },
+      }),
     );
     await discardWorkspace(chatId);
   }, 60_000);
@@ -2598,7 +2603,7 @@ describe("worktree isolation (integration)", () => {
     expect(validateWorkspace).toHaveBeenLastCalledWith(
       expect.objectContaining({
         appPath: getWorkspaceAppPath(getWorkspaceForChat(chatId)!),
-        mode: "full",
+        plan: { mode: "full" },
       }),
     );
     expect(harness.readAppFile("pnpm-lock.yaml")).toContain(

@@ -383,12 +383,18 @@ worktree use the app's original folder.
   commands from `workspace.path`.
 - Worktree merges skip the app's `test` script in every validation mode.
   Rebuilt Restore commits still run eligible test scripts via `validateCommit`.
-  `selectWorkspaceValidationMode` permits skipping the build script
+  `selectWorkspaceValidationPlan` permits skipping the build script
   only for linear TypeScript source edits under the app's `src/` on an
-  unchanged target, after install and type-check both pass. Non-source
+  unchanged target, after install and type-check both pass and
+  `findFilesOutsideTypeScriptProgram` shows the check's program contains
+  every edited file: a solution-style `tsconfig.json` (`files: []` plus
+  `references`) passes `tsc --project` without checking anything. Non-source
   changes, deletions, merges, repairs, uncertain history and rebuilt Restore
   commits get full checks. Compare the target to `lastIntegratedCommit`,
-  which can be a merge recording the same tree after a squash.
+  which can be a merge recording the same tree after a squash. Classify with
+  `diffPathsByStatus`, which passes `--ignore-submodules=none` so the repo's
+  `diff.ignoreSubmodules` or `.gitmodules` `ignore` cannot hide a submodule
+  update.
 - An attempt that restarts after `WAITING` re-merges, but `validate` skips a
   tree that already passed (`passedTrees`), so blocked integration never
   repeats installs and builds. A tree that failed the type-check or build

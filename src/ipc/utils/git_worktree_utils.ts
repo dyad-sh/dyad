@@ -1341,6 +1341,9 @@ export async function diffPathsByStatus({
       "--name-status",
       "--no-renames",
       "--relative",
+      // `diff.ignoreSubmodules` or a `.gitmodules` `ignore` setting would
+      // otherwise hide committed submodule updates.
+      "--ignore-submodules=none",
       "-z",
       from,
       to,

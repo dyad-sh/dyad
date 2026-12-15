@@ -263,7 +263,30 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
     ).toBe("full");
   });
 
-  it("skips scripts only after a successful lightweight check and always runs them for restores", async () => {
+  it("runs only the build script during full merge validation", async () => {
+    await commitAndBranch({
+      "package.json": JSON.stringify({
+        scripts: { build: "build-app", test: "vitest run" },
+      }),
+      "tsconfig.json": "{}",
+    });
+    succeed();
+
+    const result = await validateWorkspace({ appPath: workspace });
+
+    expect(result.passed).toBe(true);
+    expect(result.checks.map(({ name, outcome }) => [name, outcome])).toEqual([
+      ["install", "passed"],
+      ["type-check", "passed"],
+      ["build", "passed"],
+      ["test", "skipped"],
+    ]);
+    expect(
+      vi.mocked(spawnStreaming).mock.calls.map(([input]) => input.args),
+    ).toEqual([["run", "build"]]);
+  });
+
+  it("skips both scripts after a successful lightweight check and runs them for restores", async () => {
     await commitAndBranch({
       "package.json": JSON.stringify({
         scripts: { build: "build-app", test: "vitest run" },
@@ -298,7 +321,7 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
     ]);
   });
 
-  it("keeps the build and tests when a lightweight check has no TypeScript config", async () => {
+  it("falls back to the build alone when a lightweight check has no TypeScript config", async () => {
     await commitAndBranch({
       "package.json": JSON.stringify({
         scripts: { build: "build-app", test: "vitest run" },
@@ -321,8 +344,9 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
       "passed",
       "missing",
       "failed",
-      "passed",
+      "skipped",
     ]);
+    expect(spawnStreaming).toHaveBeenCalledOnce();
   });
 
   it("builds committed source with the worktree's ignored environment", async () => {
@@ -444,14 +468,17 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
     { script: "playwright test", runs: false },
     { script: "vitest run && cypress run", runs: false },
   ])(
-    "skips a test script that never finishes or needs a browser ($script)",
+    "skips restore tests that never finish or need a browser ($script)",
     async ({ script, runs }) => {
       await commitAndBranch({
         "package.json": JSON.stringify({ scripts: { test: script } }),
       });
       succeed();
 
-      const { checks } = await validateWorkspace({ appPath: workspace });
+      const { checks } = await validateCommit({
+        appPath: workspace,
+        commit: git(workspace, "rev-parse", "HEAD"),
+      });
 
       expect(checks.find((check) => check.name === "test")?.outcome).toBe(
         runs ? "passed" : "skipped",

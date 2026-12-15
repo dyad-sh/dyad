@@ -478,7 +478,7 @@ export class WorkspaceIntegrationQueue {
     { parent: string; tree: string; squash: string }
   >();
   /**
-   * The tree that last failed type-check, build, or tests, per workspace.
+   * The tree that last failed the type-check or build, per workspace.
    * Later automatic requests for the same files and target (a text-only
    * turn) do not rerun them; Retry clears it. Install
    * failures (often the network) and checks that timed out or could not run

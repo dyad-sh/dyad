@@ -381,7 +381,9 @@ worktree use the app's original folder.
   the app's folder. Resolve them against `workspace.path` for file checks and
   show the agent `toAppRelativePath(workspace, file)`; run per-file Git
   commands from `workspace.path`.
-- `selectWorkspaceValidationMode` permits skipping build and test scripts
+- Worktree merges skip the app's `test` script in every validation mode.
+  Rebuilt Restore commits still run eligible test scripts via `validateCommit`.
+  `selectWorkspaceValidationMode` permits skipping the build script
   only for linear TypeScript source edits under the app's `src/` on an
   unchanged target, after install and type-check both pass. Non-source
   changes, deletions, merges, repairs, uncertain history and rebuilt Restore
@@ -389,8 +391,8 @@ worktree use the app's original folder.
   which can be a merge recording the same tree after a squash.
 - An attempt that restarts after `WAITING` re-merges, but `validate` skips a
   tree that already passed (`passedTrees`), so blocked integration never
-  loops through install/build/test. A tree that failed type-check, build, or
-  tests (`failedTrees`; never install failures, which are often transient,
+  repeats installs and builds. A tree that failed the type-check or build
+  (`failedTrees`; never install failures, which are often transient,
   nor `transientFailure` results: a timeout or a check that could not run)
   fails again without rerunning until Retry calls `forgetValidation`.
   Entering `queued` clears `validationJson`, so either cached verdict writes

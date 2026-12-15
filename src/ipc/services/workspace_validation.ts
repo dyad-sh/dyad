@@ -50,6 +50,9 @@ export interface ValidationRunInput {
   timing?: WorkspaceValidationTiming;
 }
 
+/** Only a rebuilt restore candidate runs the app's test script. */
+type SnapshotValidationMode = WorkspaceValidationMode | "restore";
+
 /** How the snapshot installs: from its npm/pnpm workspace root, if any. */
 interface SnapshotInstall {
   packageManager: IsolatedPackageManager;
@@ -419,13 +422,13 @@ export async function validateWorkspace(
 export function validateCommit(
   input: ValidationRunInput & { commit: string },
 ): Promise<ValidationResult> {
-  return validateSnapshotOf(input, input.commit, "full");
+  return validateSnapshotOf(input, input.commit, "restore");
 }
 
 function validateSnapshotOf(
   input: ValidationRunInput,
   commit: string,
-  mode: WorkspaceValidationMode,
+  mode: SnapshotValidationMode,
 ): Promise<ValidationResult> {
   const { baselineCommit } = input;
   const readBaseline = baselineCommit
@@ -504,7 +507,7 @@ async function withValidationSnapshot<T>(
 async function runWorkspaceChecks(
   input: ValidationRunInput,
   install: SnapshotInstall,
-  mode: WorkspaceValidationMode,
+  mode: SnapshotValidationMode,
   readBaseline?: () => ReturnType<typeof checkBaseline>,
 ): Promise<ValidationResult> {
   const checks: WorkspaceValidationCheck[] = [];
@@ -518,19 +521,22 @@ async function runWorkspaceChecks(
   const scripts = await readPackageScripts(input.appPath);
   const typeCheck = await runTypeCheck(input, readBaseline);
   checks.push(typeCheck);
-  // A missing TypeScript toolchain must not remove an app's only checks.
-  const lightweight =
+  // A missing TypeScript toolchain must not waive the build.
+  const skipBuild =
     mode === "type-check" &&
     installCheck.outcome === "passed" &&
     typeCheck.outcome === "passed";
   for (const name of ["build", "test"] as const) {
     if (input.signal?.aborted) return { checks, passed: false };
-    if (lightweight && scripts?.[name]) {
+    const skip = name === "test" ? mode !== "restore" : skipBuild;
+    if (skip && scripts?.[name]) {
       checks.push({
         name,
         outcome: "skipped",
         summary:
-          "Only TypeScript source changed on an unchanged target. The type-check passed.",
+          name === "test"
+            ? "Worktree merges skip the test script."
+            : "Only TypeScript source changed on an unchanged target. The type-check passed.",
       });
       continue;
     }

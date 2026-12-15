@@ -503,7 +503,7 @@
     "statusResolvingConflicts": "Resolving conflicts",
     "statusResolvingConflictsTooltip": "This chat and other work changed the same lines. The agent is combining both in this chat's workspace.",
     "statusValidating": "Checking combined changes",
-    "statusValidatingTooltip": "Dyad is checking the combined code before merging into {{target}}. Some TypeScript-only changes can skip the build and tests.",
+    "statusValidatingTooltip": "Dyad is checking the combined code before merging into {{target}}. Some TypeScript-only changes can skip the build.",
     "statusIntegrating": "Merging into {{target}}",
     "statusIntegratingTooltip": "The combined code passed its checks and is being merged into {{target}}.",
     "statusMerged": "Merged into {{target}}",

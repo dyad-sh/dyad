@@ -503,7 +503,7 @@
     "statusResolvingConflicts": "Resolvendo conflitos",
     "statusResolvingConflictsTooltip": "Este chat e outro trabalho alteraram as mesmas linhas. O agente está combinando os dois no espaço de trabalho deste chat.",
     "statusValidating": "Verificando as alterações combinadas",
-    "statusValidatingTooltip": "O Dyad está verificando o código combinado antes de mesclá-lo em {{target}}. Se as alterações afetarem apenas o código TypeScript, o Dyad poderá pular o build e os testes.",
+    "statusValidatingTooltip": "O Dyad está verificando o código combinado antes de mesclá-lo em {{target}}. Se as alterações afetarem apenas o código TypeScript, o Dyad poderá pular o build.",
     "statusIntegrating": "Mesclando em {{target}}",
     "statusIntegratingTooltip": "O código combinado passou nas verificações e está sendo mesclado em {{target}}.",
     "statusMerged": "Mesclado em {{target}}",

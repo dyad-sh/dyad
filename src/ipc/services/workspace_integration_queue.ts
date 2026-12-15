@@ -86,6 +86,10 @@ import {
   describeValidationFailure,
   validateWorkspace,
 } from "./workspace_validation";
+import {
+  startWorkspaceValidationTiming,
+  type WorkspaceValidationTiming,
+} from "./workspace_validation_timing";
 
 const logger = log.scope("workspace_integration");
 
@@ -919,9 +923,20 @@ export class WorkspaceIntegrationQueue {
           case "merging":
             result = await this.mergeTarget(current);
             break;
-          case "validating":
-            result = await this.validate(current, controller.signal);
+          case "validating": {
+            const timing = startWorkspaceValidationTiming(workspaceId);
+            let outcome: "passed" | "failed" | "error" = "error";
+            try {
+              result = await this.validate(current, controller.signal, timing);
+              outcome =
+                result?.event.type === "VALIDATION_PASSED"
+                  ? "passed"
+                  : "failed";
+            } finally {
+              timing.stop(controller.signal.aborted ? "cancelled" : outcome);
+            }
             break;
+          }
           case "integrating":
             result = await this.integrate(current);
             break;
@@ -1148,6 +1163,7 @@ export class WorkspaceIntegrationQueue {
   private async validate(
     workspace: ChatWorkspaceRow,
     signal: AbortSignal,
+    timing: WorkspaceValidationTiming,
   ): Promise<StepResult> {
     const appPath = getWorkspaceAppPath(workspace);
     const targetCommit = workspace.integrationTargetCommit;
@@ -1165,11 +1181,13 @@ export class WorkspaceIntegrationQueue {
     // is still its checks'.
     const passed = this.passedTrees.get(workspace.id);
     if (passed?.tree === tree && passed.targetCommit === targetCommit) {
+      timing.recordChecks(passed.checks, true);
       updateWorkspace(workspace.id, { validationJson: passed.checks });
       return { event: { type: "VALIDATION_PASSED" } };
     }
     const failed = this.failedTrees.get(workspace.id);
     if (failed?.tree === tree && failed.targetCommit === targetCommit) {
+      timing.recordChecks(failed.checks, true);
       updateWorkspace(workspace.id, { validationJson: failed.checks });
       return {
         event: {
@@ -1178,6 +1196,7 @@ export class WorkspaceIntegrationQueue {
         },
       };
     }
+    timing.setPhase("resource wait");
     const result = await runWorkspaceScopedOperation(
       {
         appId: workspace.appId,
@@ -1192,8 +1211,10 @@ export class WorkspaceIntegrationQueue {
           commit: head,
           baselineCommit: targetCommit,
           signal,
+          timing,
         }),
     );
+    timing.recordChecks(result.checks);
     updateWorkspace(workspace.id, { validationJson: result.checks });
     if (signal.aborted) return null;
     if (result.passed) {

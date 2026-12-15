@@ -51,6 +51,9 @@ it("names the stuck phase with backoff and summarizes phase durations", async ()
   ]);
   expect(watch.currentPhase()).toBe("worktree creation");
   expect(watch.stop()).toBe("setup: 500 ms; worktree creation: 2500 ms");
+  expect(watch.stop({ includeTotals: true })).toBe(
+    "total: 3000 ms; slowest: worktree creation; setup: 500 ms; worktree creation: 2500 ms",
+  );
   await vi.advanceTimersByTimeAsync(60_000);
   expect(warn).toHaveBeenCalledTimes(2);
   expect(watch.stop()).toBe("setup: 500 ms; worktree creation: 2500 ms");

@@ -314,11 +314,34 @@ export function terminatePtyProcess(
   platform: NodeJS.Platform = process.platform,
   processSpawner: ProcessSpawner = spawnProcess,
 ): void {
-  if (platform === "win32" && typeof ptyProcess.pid === "number") {
+  const pid = ptyProcess.pid;
+  if (platform === "win32" && pid === 0) {
+    // ConPTY publishes the PID asynchronously. node-pty defers kill() until
+    // first output, which a silent command may never produce. A failed
+    // connection (including the worker watchdog) emits exit instead.
+    const poll = setInterval(() => {
+      if (ptyProcess.pid === 0) return;
+      clearInterval(poll);
+      exit.dispose();
+      try {
+        terminatePtyProcess(ptyProcess, platform, processSpawner);
+      } catch {
+        // The terminal may have exited while termination was pending.
+      }
+    }, 25);
+    poll.unref();
+    const exit = ptyProcess.onExit(() => {
+      clearInterval(poll);
+      exit.dispose();
+    });
+    return;
+  }
+
+  if (platform === "win32" && typeof pid === "number" && pid > 0) {
     try {
       const taskkillProcess = processSpawner(
         "taskkill",
-        ["/F", "/T", "/PID", String(ptyProcess.pid)],
+        ["/F", "/T", "/PID", String(pid)],
         {
           stdio: "ignore",
           windowsHide: true,

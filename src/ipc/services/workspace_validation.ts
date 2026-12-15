@@ -6,6 +6,7 @@ import type { Problem } from "@/ipc/types";
 import {
   getTypeCheckPreconditionKind,
   runTypeScriptCheck,
+  TypeCheckTimeoutError,
 } from "@/ipc/processors/tsc";
 import { getCurrentCommitHash } from "@/ipc/utils/git_utils";
 import { spawnStreaming } from "@/ipc/utils/spawn_streaming";
@@ -23,6 +24,7 @@ import {
   runCleanPackageInstall,
 } from "./isolated_package_install";
 import { syncEnvironmentFiles } from "./workspace_environment";
+import type { WorkspaceValidationTiming } from "./workspace_validation_timing";
 
 const logger = log.scope("workspace_validation");
 
@@ -44,6 +46,7 @@ export interface ValidationRunInput {
   baselineCommit?: string;
   signal?: AbortSignal;
   onOutput?: (chunk: string) => void;
+  timing?: WorkspaceValidationTiming;
 }
 
 /** How the snapshot installs: from its npm/pnpm workspace root, if any. */
@@ -106,7 +109,7 @@ async function fileExists(filePath: string): Promise<boolean> {
  * without node_modules, so this is always a clean install.
  */
 async function installSnapshotDependencies(
-  { appPath, signal, onOutput }: ValidationRunInput,
+  { appPath, signal, onOutput, timing }: ValidationRunInput,
   { packageManager, installPath }: SnapshotInstall,
 ): Promise<WorkspaceValidationCheck> {
   if (!(await fileExists(path.join(appPath, "package.json")))) {
@@ -123,6 +126,7 @@ async function installSnapshotDependencies(
     timeoutMs: INSTALL_TIMEOUT_MS,
     onOutput,
   });
+  if (result.timedOut) timing?.timedOut();
   if (result.aborted) {
     return {
       name: "install",
@@ -176,15 +180,26 @@ function failedTypeCheck(
   };
 }
 
+async function checkTypes({ appPath, timing }: ValidationRunInput) {
+  try {
+    return await runTypeScriptCheck({ appPath });
+  } catch (error) {
+    if (error instanceof TypeCheckTimeoutError) timing?.timedOut();
+    throw error;
+  }
+}
+
 async function checkBaseline(
   input: ValidationRunInput,
   install: SnapshotInstall,
 ): Promise<Map<string, number> | null> {
+  input.timing?.setPhase("baseline install");
   const check = await installSnapshotDependencies(input, install);
   if (check.outcome === "failed" || check.outcome === "skipped") {
     throw new Error(check.summary);
   }
-  const report = await runTypeScriptCheck({ appPath: input.appPath });
+  input.timing?.setPhase("baseline type-check");
+  const report = await checkTypes(input);
   if (report.outcome === "incomplete") return null;
   // A second copy of a diagnostic the target already has once is still new.
   const existing = new Map<string, number>();
@@ -196,9 +211,10 @@ async function checkBaseline(
 }
 
 async function runTypeCheck(
-  { appPath }: ValidationRunInput,
+  input: ValidationRunInput,
   readBaseline?: () => ReturnType<typeof checkBaseline>,
 ): Promise<WorkspaceValidationCheck> {
+  const { appPath } = input;
   if (
     !(await fileExists(path.join(appPath, "tsconfig.app.json"))) &&
     !(await fileExists(path.join(appPath, "tsconfig.json")))
@@ -211,7 +227,7 @@ async function runTypeCheck(
     };
   }
   try {
-    const report = await runTypeScriptCheck({ appPath });
+    const report = await checkTypes(input);
     if (report.problems.length === 0 && report.outcome !== "incomplete") {
       return {
         name: "type-check",
@@ -348,6 +364,7 @@ async function runScript(
     timeoutMs: SCRIPT_TIMEOUT_MS,
     onOutput: input.onOutput,
   });
+  if (result.timedOut) input.timing?.timedOut();
   if (result.aborted) {
     return {
       name,
@@ -407,18 +424,26 @@ function validateSnapshotOf(
 ): Promise<ValidationResult> {
   const { baselineCommit } = input;
   const readBaseline = baselineCommit
-    ? () => withValidationSnapshot(input, baselineCommit, checkBaseline)
+    ? () =>
+        withValidationSnapshot(input, baselineCommit, "baseline", checkBaseline)
     : undefined;
-  return withValidationSnapshot(input, commit, (snapshot, install) =>
-    runWorkspaceChecks(snapshot, install, readBaseline),
+  return withValidationSnapshot(
+    input,
+    commit,
+    "combined",
+    (snapshot, install) => runWorkspaceChecks(snapshot, install, readBaseline),
   );
 }
 
 async function withValidationSnapshot<T>(
   input: ValidationRunInput,
   commit: string,
+  kind: "combined" | "baseline",
   run: (snapshot: ValidationRunInput, install: SnapshotInstall) => Promise<T>,
 ): Promise<T> {
+  input.timing?.setPhase(
+    kind === "baseline" ? "baseline snapshot" : "snapshot",
+  );
   const snapshot = await createGitOverlayWorkspace({
     sourceTargetPath: input.appPath,
     commit,
@@ -460,6 +485,9 @@ async function withValidationSnapshot<T>(
       },
     );
   } finally {
+    input.timing?.setPhase(
+      kind === "baseline" ? "baseline cleanup" : "cleanup",
+    );
     await removeGitOverlayWorkspace(
       snapshot.worktreePath,
       snapshot.sourceRepoPath,
@@ -473,16 +501,20 @@ async function runWorkspaceChecks(
   readBaseline?: () => ReturnType<typeof checkBaseline>,
 ): Promise<ValidationResult> {
   const checks: WorkspaceValidationCheck[] = [];
+  input.timing?.setPhase("install", install.packageManager);
   const installCheck = await installSnapshotDependencies(input, install);
   checks.push(installCheck);
   if (installCheck.outcome === "failed" || installCheck.outcome === "skipped") {
     return { checks, passed: false };
   }
+  input.timing?.setPhase("type-check");
   const scripts = await readPackageScripts(input.appPath);
   checks.push(await runTypeCheck(input, readBaseline));
   if (input.signal?.aborted) return { checks, passed: false };
+  input.timing?.setPhase("build");
   checks.push(await runScript("build", input, scripts, install));
   if (input.signal?.aborted) return { checks, passed: false };
+  input.timing?.setPhase("test");
   checks.push(await runScript("test", input, scripts, install));
   // Missing and skipped checks are reported, never counted as passes, but
   // they do not block: an app without a test script can still integrate.

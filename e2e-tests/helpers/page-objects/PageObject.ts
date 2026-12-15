@@ -220,6 +220,34 @@ export class PageObject {
 
   private testInfo?: TestInfo;
 
+  async reloadPackagedRenderer() {
+    // The router can replace the entry URL with a route like file:/// before
+    // the test starts. Always reload the actual packaged HTML file.
+    const appPath = await this.electronApp.evaluate(({ app }) =>
+      app.getAppPath(),
+    );
+    const entry = path.join(appPath, ".vite/renderer/main_window/index.html");
+    const browserWindow = await this.electronApp.browserWindow(this.page);
+    try {
+      await browserWindow.evaluate(async (win, file) => {
+        try {
+          await win.loadFile(file);
+        } catch (error) {
+          // Restoring the persisted route can supersede the index navigation.
+          if (
+            !(error instanceof Error) ||
+            !error.message.includes("ERR_ABORTED (-3)")
+          ) {
+            throw error;
+          }
+        }
+      }, entry);
+    } finally {
+      await browserWindow.dispose();
+    }
+    await this.page.waitForLoadState("domcontentloaded");
+  }
+
   private nextStableMessageSnapshotPath(name?: string) {
     if (name) {
       const snapshotName = name.endsWith(".aria.yml")

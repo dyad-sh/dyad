@@ -215,10 +215,10 @@ describe.skipIf(!LIVE_NEON_API_KEY)(
         const second = `https://dyad-live-${randomUUID().slice(0, 8)}.vercel.app`;
         const results = await Promise.all([ensure(second), ensure(second)]);
         expect(results).toContain(second);
+        // Neon refuses the second add (a 400), so the domain is stored once.
         expect(
-          (await storedDomains()).filter((d) => canonicalOrigin(d) === second)
-            .length,
-        ).toBeGreaterThanOrEqual(1);
+          (await storedDomains()).filter((d) => canonicalOrigin(d) === second),
+        ).toHaveLength(1);
 
         const email = `deployed-${randomUUID()}@example.com`;
         expect(

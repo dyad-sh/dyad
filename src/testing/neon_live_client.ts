@@ -14,6 +14,14 @@ import type * as NeonManagementClient from "@/neon_admin/neon_management_client"
 /** A Neon API key. The live suites are skipped without one. */
 export const LIVE_NEON_API_KEY = process.env.DYAD_LIVE_NEON_API_KEY;
 
+// `npm run test:live:neon` sets DYAD_LIVE_NEON_REQUIRED, so a run without a
+// key fails here instead of passing with every suite skipped.
+if (process.env.DYAD_LIVE_NEON_REQUIRED === "1" && !LIVE_NEON_API_KEY) {
+  throw new Error(
+    "DYAD_LIVE_NEON_API_KEY is not set. npm run test:live:neon runs against the real Neon API and needs the key of a dedicated Neon test account.",
+  );
+}
+
 // The integration project runs in happy-dom, whose browser-style XHR and fetch
 // drop the Authorization header on cross-origin requests. Use Node's network
 // stack, as the Electron main process does.
@@ -22,9 +30,11 @@ export const liveNeon = createApiClient({
   adapter: "http",
 });
 
-// A failed request's error carries its config and request, both holding the
-// Authorization header, and Vitest prints an error's properties when a test
-// fails on it. Strip them so a failure can't print the live key.
+// A failed request's error carries its config and request, and Vitest prints an
+// error's properties when a test fails on it. The config holds the key twice:
+// in the Authorization header, and as `apiKey`, which createApiClient passes
+// to axios with the rest of its options. Strip them so a failure can't print
+// the live key.
 liveNeon.instance.interceptors.response.use(undefined, (error: unknown) => {
   redactCredentials(error);
   return Promise.reject(error);
@@ -33,16 +43,23 @@ liveNeon.instance.interceptors.response.use(undefined, (error: unknown) => {
 function redactCredentials(error: unknown): void {
   if (typeof error !== "object" || error === null) return;
   const failure = error as {
-    config?: { headers?: Record<string, unknown> };
+    config?: RequestConfig;
     request?: unknown;
-    response?: { config?: { headers?: Record<string, unknown> } };
+    response?: { config?: RequestConfig };
   };
   for (const config of [failure.config, failure.response?.config]) {
-    if (config?.headers) config.headers.Authorization = "[redacted]";
+    if (!config) continue;
+    if (config.headers) config.headers.Authorization = "[redacted]";
+    if ("apiKey" in config) config.apiKey = "[redacted]";
   }
   delete failure.request;
   if (failure.response)
     delete (failure.response as { request?: unknown }).request;
+}
+
+interface RequestConfig {
+  headers?: Record<string, unknown>;
+  apiKey?: unknown;
 }
 
 /** Point fetch and the Neon serverless driver at Node's network stack. */

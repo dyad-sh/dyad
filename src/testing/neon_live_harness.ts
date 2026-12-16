@@ -1,6 +1,7 @@
 // Helpers shared by the live Neon suites in
-// src/ipc/handlers/__tests__/neon_live/. They create real Neon projects with
-// the key in DYAD_LIVE_NEON_API_KEY; see neon_live_client.ts.
+// src/ipc/handlers/__tests__/neon_live/ and neon_revert.live.integration.test.tsx.
+// They create real Neon projects with the key in DYAD_LIVE_NEON_API_KEY; see
+// neon_live_client.ts.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -22,6 +23,11 @@ import { liveNeon, liveNeonOrganizationId } from "./neon_live_client";
 export const LIVE_TEST_TIMEOUT_MS = 600_000;
 /** Time for deleting a test's projects, retries included. */
 export const LIVE_CLEANUP_TIMEOUT_MS = 300_000;
+/**
+ * Cleanup stops retrying this long before its hook times out, so a project it
+ * can't delete fails the hook by name instead of by a timeout.
+ */
+const CLEANUP_MARGIN_MS = 30_000;
 export const LIVE_PASSWORD = "Password123!x";
 /** The origin the suites send Neon Auth requests from, trusted first. */
 export const TRUSTED_TEST_ORIGIN = "http://localhost:3999";
@@ -50,9 +56,13 @@ export function neonStatus(error: unknown): number | undefined {
   return (error as { response?: { status?: number } } | null)?.response?.status;
 }
 
-/** Waits until no operation is running on the project. */
-export async function waitForOperations(projectId: string): Promise<void> {
-  for (let i = 0; i < 180; i++) {
+/** Waits, for up to `timeoutMs`, until no operation is running on the project. */
+export async function waitForOperations(
+  projectId: string,
+  timeoutMs = 180_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
     const { data } = await liveNeon.listProjectOperations({ projectId });
     if (
       !data.operations.some((o) =>
@@ -61,9 +71,11 @@ export async function waitForOperations(projectId: string): Promise<void> {
     ) {
       return;
     }
+    if (Date.now() + 1000 > deadline) {
+      throw new Error(`Neon operations did not settle for ${projectId}`);
+    }
     await sleep(1000);
   }
-  throw new Error(`Neon operations did not settle for ${projectId}`);
 }
 
 export async function listBranches(projectId: string): Promise<Branch[]> {
@@ -101,11 +113,17 @@ export async function connectionUri(
     liveNeon.listProjectBranchRoles(projectId, branchId),
     liveNeon.listProjectBranchDatabases(projectId, branchId),
   ]);
+  // The owner role, picked as the app's getBranchRoleName does: Neon doesn't
+  // promise the owner comes first in the list.
+  const role =
+    roles.roles.find((r) => r.name === "neondb_owner") ??
+    roles.roles.find((r) => !r.protected) ??
+    roles.roles[0];
   const { data } = await liveNeon.getConnectionUri({
     projectId,
     branch_id: branchId,
     database_name: dbs.databases[0].name,
-    role_name: roles.roles[0].name,
+    role_name: role.name,
     pooled,
   });
   return data.uri;
@@ -303,13 +321,19 @@ export function liveNeonProjects() {
       await waitForOperations(data.project.id);
       return { projectId: data.project.id, mainBranch: data.branch };
     },
+    /** Run it with `LIVE_CLEANUP_TIMEOUT_MS` as its hook's timeout. */
     async deleteAll(): Promise<void> {
+      const deadline = Date.now() + LIVE_CLEANUP_TIMEOUT_MS - CLEANUP_MARGIN_MS;
       const failed: string[] = [];
       for (const projectId of projectIds) {
         let deleted = false;
-        for (let attempt = 0; attempt < 5 && !deleted; attempt++) {
+        for (
+          let attempt = 0;
+          attempt < 5 && !deleted && Date.now() < deadline;
+          attempt++
+        ) {
           try {
-            await waitForOperations(projectId);
+            await waitForOperations(projectId, deadline - Date.now());
             await liveNeon.deleteProject(projectId);
             deleted = true;
           } catch (error) {
@@ -320,7 +344,7 @@ export function liveNeonProjects() {
             console.error(
               `Failed to delete Neon project ${projectId}: ${getNeonErrorMessage(error)}`,
             );
-            await sleep(5000);
+            await sleep(Math.min(5000, Math.max(0, deadline - Date.now())));
           }
         }
         if (!deleted) failed.push(projectId);
@@ -357,11 +381,16 @@ export async function deleteStaleLiveProjects(): Promise<void> {
     ) {
       continue;
     }
-    await liveNeon.deleteProject(project.id).catch((error: unknown) => {
-      console.warn(
-        `Failed to delete stale Neon project ${project.id}: ${getNeonErrorMessage(error)}`,
-      );
-    });
+    // Retry a transient lock (423) or rate limit. A 404 means another run
+    // deleted it first.
+    await setup(() => liveNeon.deleteProject(project.id)).catch(
+      (error: unknown) => {
+        if (neonStatus(error) === 404) return;
+        console.warn(
+          `Failed to delete stale Neon project ${project.id}: ${getNeonErrorMessage(error)}`,
+        );
+      },
+    );
   }
 }
 

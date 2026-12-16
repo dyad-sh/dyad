@@ -335,11 +335,12 @@ database foreign-key constraint before the behavior under test can run.
 - `src/ipc/handlers/__tests__/neon_live/*.live.integration.test.ts` (and
   `neon_revert.live.integration.test.tsx`) run against the real Neon API. They
   are skipped unless `DYAD_LIVE_NEON_API_KEY` is set; run them with
-  `DYAD_LIVE_NEON_API_KEY=... npm run test:live:neon`. Each test creates its
-  own `dyad-livetest-*` project and deletes it in `afterEach`; a project older
-  than 3 hours with that prefix is swept at the start of the next run. The
-  branch-limit test needs a Free-plan key (a small branch limit) and skips
-  itself otherwise.
+  `DYAD_LIVE_NEON_API_KEY=... npm run test:live:neon`, which fails without
+  the key instead of passing with every suite skipped. Each test creates its
+  own `dyad-livetest-*` project (name it with `liveProjectName`) and deletes it
+  in `afterEach`; a project older than 3 hours with that prefix is swept at the
+  start of the next run. The branch-limit test needs a Free-plan key (a small
+  branch limit) and skips itself otherwise.
 - Mock the management client with
   `withLiveNeonClient(await importOriginal())` from
   `src/testing/neon_live_client.ts`, and share setup through

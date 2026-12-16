@@ -352,6 +352,12 @@ database foreign-key constraint before the behavior under test can run.
   cross-origin `Authorization` header, and strips the key from failed
   requests. Never print a raw Neon API error in a live suite: log
   `getNeonErrorMessage(error)` or assert on its status.
+- `createApiClient` from `@neondatabase/api-client` copies its options into
+  every axios request config, so a failed request's error holds the key in
+  `config.apiKey` as well as in the `Authorization` header. Blanking only the
+  header still prints the key. `src/testing/neon_live_client.test.ts` sends a
+  request to a loopback server and checks the whole `util.inspect` dump; run
+  it after changing the redaction.
 - Neon behaviors the mocks don't show: adding a Neon Auth trusted domain the
   branch already has fails with a bare 400 (`"request failed"`), not 409, so
   list the domains to tell a duplicate apart; a new branch's Neon Auth has

@@ -416,7 +416,8 @@ export class FakeNeonBranchApi {
           () => {
             const auth = this.authOf(branchId);
             if (auth.trustedDomains.includes(body.domain)) {
-              throw new FakeNeonApiError(409, "Domain already exists");
+              // What Neon answers for a duplicate: a bare 400, not a 409.
+              throw new FakeNeonApiError(400, "request failed");
             }
             auth.trustedDomains.push(body.domain);
             return { data: undefined };

@@ -35,7 +35,7 @@ const PS_TIMEOUT_MS = 3_000;
 const POWERSHELL_TIMEOUT_MS = 60_000;
 // A session export waits for its snapshot, so it gives up sooner and uses
 // the last periodic one instead.
-const EXPORT_POWERSHELL_TIMEOUT_MS = 15_000;
+const EXPORT_POWERSHELL_TIMEOUT_MS = 5_000;
 const MIN_EXPORT_INTERVAL_MS = 30_000;
 
 // A full process-table snapshot costs a shell-out (and on Windows a

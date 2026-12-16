@@ -25,6 +25,13 @@ const MIN_OTHER_PROGRAM_CPU_PERCENT = 5;
 
 const TOP_SCRIPT_COUNT = 3;
 
+// Programs Dyad runs itself. A program Dyad's main process starts directly
+// is a helper only if it is one of these or Dyad's own executable: on
+// Windows, a browser opened from a link is Dyad's child too, but not its
+// work. Best effort: a program missing here is counted with other programs.
+const HELPER_PROGRAMS =
+  /^(git|node|nodejs|npm|npx|pnpm|pnpx|yarn|corepack|bun|bunx|deno|cmd|powershell|pwsh|conhost|sh|bash|zsh|dash|claude|codex|docker|rg|ssh|ssh-keygen|security|attrib|taskkill|where|ps|getconf|chrome_crashpad_handler|chrome_crashpad)(\.exe)?$/i;
+
 /** A process-table row that also carries total CPU time since it started. */
 export interface CensusEntry extends PsProcessEntry {
   cpuSeconds: number;
@@ -147,8 +154,9 @@ const FLAGS_WITH_VALUE = new Set([
   "-X",
 ]);
 // Inline code: there is no script, and the code itself must never be sent.
-// Short flags can be combined (`node -pe`, `python -uc`, `ruby -ne`).
-const INLINE_CODE_FLAG = /^(-[A-Za-z]*[cep]|--eval|--print)$|^--(eval|print)=/;
+// Short flags can be combined (`node -pe`, `python -uc`) and the code
+// attached (`python -c"code"`), so any short flag with c, e or p counts.
+const INLINE_CODE_FLAG = /^-[A-Za-z]*[cep]|^--(eval|print)(=|$)/;
 // `bun run x`, `deno run x`: the subcommand is not the script.
 const RUNTIME_SUBCOMMANDS = new Set(["run", "x", "exec"]);
 const MAX_SCRIPT_NAME_LENGTH = 80;
@@ -550,14 +558,23 @@ export function buildProcessCensus(input: {
     }
   }
 
-  // Everything else Dyad started: git, shells, package installs, its
-  // PowerShell helpers. Grouped by program name.
+  // The tools Dyad runs, with everything they start: git, shells, package
+  // installs, its PowerShell helpers. Grouped by program name.
   const helperEntries = new Map<string, CensusEntry[]>();
-  for (const entry of claimTree(mainPid)) {
-    if (entry.pid === mainPid) continue;
-    const group = helperEntries.get(entry.command);
-    if (group) group.push(entry);
-    else helperEntries.set(entry.command, [entry]);
+  const mainCommand = byPid.get(mainPid)?.command;
+  for (const child of current) {
+    if (child.ppid !== mainPid || claimed.has(child.pid)) continue;
+    if (
+      child.command !== mainCommand &&
+      !HELPER_PROGRAMS.test(programName(child.command))
+    ) {
+      continue;
+    }
+    for (const entry of claimTree(child.pid)) {
+      const group = helperEntries.get(entry.command);
+      if (group) group.push(entry);
+      else helperEntries.set(entry.command, [entry]);
+    }
   }
   // The busiest scripts under a runtime, so "node" says which node.
   const scriptsOf = (entries: CensusEntry[]): ScriptUsage[] | undefined => {

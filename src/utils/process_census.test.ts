@@ -129,6 +129,10 @@ describe("scriptOf", () => {
     expect(scriptOf("python3", ["-uc", "x.py"])).toBeUndefined();
     expect(scriptOf("ruby", ["-ne", "puts.rb"])).toBeUndefined();
     expect(scriptOf("node", ["--eval=1", "a.js"])).toBeUndefined();
+    // The code attached to its flag.
+    expect(scriptOf("python3", ["-cprint(1)", "key.abc"])).toBeUndefined();
+    expect(scriptOf("python3", ["-uccode", "key.abc"])).toBeUndefined();
+    expect(scriptOf("ruby", ["-eputs 1", "key.abc"])).toBeUndefined();
   });
 
   it("returns nothing for an argument that is not a file", () => {
@@ -328,6 +332,32 @@ describe("buildProcessCensus", () => {
     expect(otherPrograms.topByCpu.map((p) => [p.name, p.cpuPercent])).toEqual([
       ["Slack", 80],
     ]);
+  });
+
+  it("counts only the tools Dyad runs as helpers", () => {
+    const { census: result, otherPrograms } = census([
+      ...before,
+      // A browser opened from a link, with its own child.
+      entry(50, MAIN, "chrome.exe", 20),
+      entry(51, 50, "chrome.exe", 10),
+      // A shell running a command, and Dyad's crash handler.
+      entry(60, MAIN, "cmd.exe", 0),
+      entry(61, 60, "python.exe", 10),
+      entry(70, MAIN, "dyad", 0),
+    ]);
+    expect(result.helpers.map((helper) => helper.name).sort()).toEqual([
+      "cmd.exe",
+      "dyad",
+      "git",
+      "python.exe",
+    ]);
+    expect(otherPrograms.topByCpu).toContainEqual(
+      expect.objectContaining({
+        name: "chrome.exe",
+        processCount: 2,
+        cpuPercent: 30,
+      }),
+    );
   });
 
   it("has no CPU without an earlier snapshot", () => {

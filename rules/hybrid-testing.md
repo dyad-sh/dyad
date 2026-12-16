@@ -330,6 +330,42 @@ When a hybrid suite shares its harness app between tests, keep any test that
 deletes that app last. Creating a later chat against the deleted app fails the
 database foreign-key constraint before the behavior under test can run.
 
+## Live Neon suites
+
+- `src/ipc/handlers/__tests__/neon_live/*.live.integration.test.ts` (and
+  `neon_revert.live.integration.test.tsx`) run against the real Neon API. They
+  are skipped unless `DYAD_LIVE_NEON_API_KEY` is set; run them with
+  `DYAD_LIVE_NEON_API_KEY=... npm run test:live:neon`, which fails without
+  the key instead of passing with every suite skipped. Each test creates its
+  own `dyad-livetest-*` project (name it with `liveProjectName`) and deletes it
+  in `afterEach`; a project older than 3 hours with that prefix is swept at the
+  start of the next run. The branch-limit test needs a Free-plan key (a small
+  branch limit) and skips itself otherwise.
+- Mock the management client with
+  `withLiveNeonClient(await importOriginal())` from
+  `src/testing/neon_live_client.ts`, and share setup through
+  `src/testing/neon_live_harness.ts`. The mock swaps `getNeonClient` and
+  `getNeonOrganizationId` only: a function that calls `getNeonClient` from
+  inside `neon_management_client.ts` (such as `getCachedEmailPasswordConfig`)
+  still needs a signed-in account, so read those values from `liveNeon`.
+- The live client uses Node's `http` adapter, because happy-dom drops a
+  cross-origin `Authorization` header, and strips the key from failed
+  requests. Never print a raw Neon API error in a live suite: log
+  `getNeonErrorMessage(error)` or assert on its status.
+- `createApiClient` from `@neondatabase/api-client` copies its options into
+  every axios request config, so a failed request's error holds the key in
+  `config.apiKey` as well as in the `Authorization` header. Blanking only the
+  header still prints the key. `src/testing/neon_live_client.test.ts` sends a
+  request to a loopback server and checks the whole `util.inspect` dump; run
+  it after changing the redaction.
+- Neon behaviors the mocks don't show: adding a Neon Auth trusted domain the
+  branch already has fails with a bare 400 (`"request failed"`), not 409, so
+  list the domains to tell a duplicate apart; a new branch's Neon Auth has
+  `allow_localhost: true`, so any `localhost`/`127.0.0.1` origin signs in
+  without registration (turn it off with `updateNeonAuthAllowLocalhost` to
+  test registration); and a branch's `updated_at` does not change when SQL
+  writes to its database.
+
 ## Headless real-engine runs (benchmarks, evals through the chat-flow harness)
 
 - `src/testing/headless_proxy_server.ts` re-implements `startProxy` with its own

@@ -508,6 +508,73 @@ export type CrashDumps = z.infer<typeof CrashDumpsSchema>;
 
 // -- Top-level bundle --
 
+const ProcessGroupUsageShape = {
+  processCount: z.number(),
+  cpuPercent: z.number().nullable(),
+  memoryMB: z.number(),
+};
+
+/** One script's share of a runtime such as node. */
+const ScriptUsageSchema = z.object({
+  script: z.string(),
+  ...ProcessGroupUsageShape,
+});
+
+/**
+ * CPU and memory of the processes Dyad starts outside Electron. CPU is in
+ * percent of one core, averaged over intervalSeconds (null when there was
+ * no earlier snapshot to compare with). Shape owned by
+ * src/utils/process_census.ts.
+ */
+export const ProcessCensusSchema = z.object({
+  sampledAt: z.number(),
+  intervalSeconds: z.number().nullable(),
+  devServers: z.array(
+    z.object({ appId: z.number(), pid: z.number(), ...ProcessGroupUsageShape }),
+  ),
+  mcpServers: z.array(
+    z.object({ name: z.string(), pid: z.number(), ...ProcessGroupUsageShape }),
+  ),
+  helpers: z.array(
+    z.object({
+      name: z.string(),
+      ...ProcessGroupUsageShape,
+      // Runtimes such as node: their busiest scripts.
+      scripts: z.array(ScriptUsageSchema).optional(),
+    }),
+  ),
+  leftovers: z.array(
+    z.object({
+      kind: z.enum(["dev-server", "mcp-server"]),
+      label: z.string(),
+      pid: z.number(),
+      name: z.string(),
+      cpuPercent: z.number().nullable(),
+      memoryMB: z.number(),
+    }),
+  ),
+  otherProgramsCpuPercent: z.number().nullable(),
+});
+
+/**
+ * Up to five busiest programs Dyad did not start, each using at least 5% of
+ * a core. Processes with the same name count as one program.
+ */
+export const OtherProgramsSchema = z.object({
+  sampledAt: z.number(),
+  intervalSeconds: z.number().nullable(),
+  topByCpu: z.array(
+    z.object({
+      name: z.string(),
+      processCount: z.number(),
+      cpuPercent: z.number(),
+      memoryMB: z.number(),
+      // Runtimes such as node: which scripts the load came from.
+      scripts: z.array(ScriptUsageSchema).optional(),
+    }),
+  ),
+});
+
 /**
  * Complete session debug bundle for upload.
  *
@@ -556,6 +623,18 @@ export const SessionDebugBundleSchema = z.object({
    * heartbeat has been written. Absent in bundles from older versions.
    */
   performance: LastKnownPerformanceSchema.nullable().optional(),
+  /**
+   * CPU and memory of Dyad's processes outside Electron: dev servers, MCP
+   * servers, other helpers, and leftovers of stopped ones. Null when the
+   * process snapshot failed. Absent in bundles from older versions.
+   */
+  processCensus: ProcessCensusSchema.nullable().optional(),
+  /**
+   * The busiest programs Dyad did not start. Absent when the reporter left
+   * other programs out, when the snapshot failed, and in bundles from older
+   * versions. memoryDiagnostics.topProcesses follows the same choice.
+   */
+  otherPrograms: OtherProgramsSchema.optional(),
   /**
    * Stack traces from the native crash dumps kept on the machine. Absent when
    * the reporter unticked them, and in bundles from older versions.

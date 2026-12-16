@@ -159,7 +159,7 @@ The [breaking changes index](https://www.electronjs.org/docs/latest/breaking-cha
 
 The preferred sequence is **small implementation changes plus staged rollout**, not necessarily small public version jumps. A bridge release is optional for migration: current Keychain recovery can in principle handle direct upgrades, but every store must pass the acceptance tests. A 43 bridge is justified by qualification speed or platform policy, not because it eliminates the two old bugs.
 
-For macOS 12, retain a last-compatible signed build and prevent unsupported updates in the feed before shipping 44+. Confirm actual user OS/architecture distribution. Supporting macOS 12 securely after Electron 43 reaches end of life needs a separate product decision; keeping 43 indefinitely is not a supported solution.
+The Electron 45 upgrade sets the minimum supported version to macOS 13. We will proceed without a macOS 12 bridge release or a version-specific update feed.
 
 ## Implementation sequence and acceptance gates
 

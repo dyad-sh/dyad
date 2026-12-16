@@ -548,4 +548,48 @@ describe("ensureNeonAuthTrustedDomain cancellation", () => {
     ).resolves.toBeNull();
     expect(add).toHaveBeenCalledTimes(1);
   });
+
+  it("accepts Neon's 400 for a domain another window added at the same time", async () => {
+    const { getNeonClient } =
+      await import("@/neon_admin/neon_management_client");
+    const { ensureNeonAuthTrustedDomain } = await import("./neon_utils");
+    const origin = "https://myapp.vercel.app";
+    vi.mocked(getNeonClient).mockResolvedValue({
+      listBranchNeonAuthTrustedDomains: vi
+        .fn()
+        .mockResolvedValueOnce({ data: { domains: [] } })
+        .mockResolvedValue({ data: { domains: [{ domain: origin }] } }),
+      // What Neon answers for a duplicate.
+      addBranchNeonAuthTrustedDomain: vi.fn().mockRejectedValue({
+        response: { status: 400, data: { message: "request failed" } },
+      }),
+    } as any);
+    await expect(
+      ensureNeonAuthTrustedDomain({
+        projectId: "project",
+        branchId: "branch",
+        origin,
+      }),
+    ).resolves.toBe(origin);
+  });
+
+  it("rethrows a 400 when the domain still isn't trusted", async () => {
+    const { getNeonClient } =
+      await import("@/neon_admin/neon_management_client");
+    const { ensureNeonAuthTrustedDomain } = await import("./neon_utils");
+    const badRequest = { response: { status: 400 } };
+    const list = vi.fn().mockResolvedValue({ data: { domains: [] } });
+    vi.mocked(getNeonClient).mockResolvedValue({
+      listBranchNeonAuthTrustedDomains: list,
+      addBranchNeonAuthTrustedDomain: vi.fn().mockRejectedValue(badRequest),
+    } as any);
+    await expect(
+      ensureNeonAuthTrustedDomain({
+        projectId: "project",
+        branchId: "branch",
+        origin: "https://myapp.vercel.app",
+      }),
+    ).rejects.toBe(badRequest);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
 });

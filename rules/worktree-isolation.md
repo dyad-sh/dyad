@@ -381,10 +381,24 @@ worktree use the app's original folder.
   the app's folder. Resolve them against `workspace.path` for file checks and
   show the agent `toAppRelativePath(workspace, file)`; run per-file Git
   commands from `workspace.path`.
+- Worktree merges skip the app's `test` script in every validation mode.
+  Rebuilt Restore commits still run eligible test scripts via `validateCommit`.
+  `selectWorkspaceValidationPlan` permits skipping the build script
+  only for linear TypeScript source edits under the app's `src/` on an
+  unchanged target, after install and type-check both pass and
+  `findFilesOutsideTypeScriptProgram` shows the check's program contains
+  every edited file: a solution-style `tsconfig.json` (`files: []` plus
+  `references`) passes `tsc --project` without checking anything. Non-source
+  changes, deletions, merges, repairs, uncertain history and rebuilt Restore
+  commits get full checks. Compare the target to `lastIntegratedCommit`,
+  which can be a merge recording the same tree after a squash. Classify with
+  `diffPathsByStatus`, which passes `--ignore-submodules=none` so the repo's
+  `diff.ignoreSubmodules` or `.gitmodules` `ignore` cannot hide a submodule
+  update.
 - An attempt that restarts after `WAITING` re-merges, but `validate` skips a
   tree that already passed (`passedTrees`), so blocked integration never
-  loops through install/build/test. A tree that failed type-check, build, or
-  tests (`failedTrees`; never install failures, which are often transient,
+  repeats installs and builds. A tree that failed the type-check or build
+  (`failedTrees`; never install failures, which are often transient,
   nor `transientFailure` results: a timeout or a check that could not run)
   fails again without rerunning until Retry calls `forgetValidation`.
   Entering `queued` clears `validationJson`, so either cached verdict writes
@@ -397,9 +411,14 @@ worktree use the app's original folder.
   Before installing dependencies in either snapshot, `syncEnvironmentFiles`
   copies the source workspace's ignored environment files into the snapshot's
   app folder. Both snapshots take their source code from their respective
-  commits. Cached verdicts apply to the same combined tree and target commit;
+  commits. Cached verdicts apply to the same combined tree and target commit.
+  A lightweight pass also requires the original workspace HEAD and checkpoint
+  with no pending repair, at both lookup and fast-forward. The
   copied environment files are not part of that key, so a changed `.env*`
   file needs Retry (`forgetValidation`) to re-run checks.
+- For a slow “Checking combined changes”, look for `workspace_validation` in
+  `main.log`. Each attempt logs its slowest phase, including resource waits,
+  baseline work and cleanup. Keep paths, script output and check summaries out of timing logs.
 - The squash is named after the newest own commit that is not the
   install-files commit (`INSTALL_COMMIT_SUBJECT`).
 - Uncommitted changes in the app's folder do not block the fast-forward:

@@ -1101,6 +1101,24 @@ describe("git worktree helpers", () => {
       }),
     ).toEqual({ changed: ["src/new.ts"], deleted: ["src/old.ts"] });
   });
+  it("lists a committed submodule update whatever the repository ignores", async () => {
+    const gitlink = (sha: string) => [
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `160000,${sha},vendor/lib`,
+    ];
+    const base = await git(repo, ["rev-parse", "HEAD"]);
+    await git(repo, gitlink(base));
+    await git(repo, ["commit", "-m", "add submodule"]);
+    const before = await git(repo, ["rev-parse", "HEAD"]);
+    await git(repo, gitlink(before));
+    await git(repo, ["commit", "-m", "update submodule"]);
+    await git(repo, ["config", "diff.ignoreSubmodules", "all"]);
+    expect(
+      await diffPathsByStatus({ path: repo, from: before, to: "HEAD" }),
+    ).toEqual({ changed: ["vendor/lib"], deleted: [] });
+  });
   it("keeps untracked .dyad metadata out of every worktree without touching tracked files", async () => {
     await commitFile(repo, ".dyad/rules.md", "tracked\n", "track a rule");
     await createWorkspace();

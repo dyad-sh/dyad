@@ -4,8 +4,10 @@ import log from "electron-log";
 import type { WorkspaceValidationCheck } from "@/db/schema";
 import type { Problem } from "@/ipc/types";
 import {
+  findFilesOutsideTypeScriptProgram,
   getTypeCheckPreconditionKind,
   runTypeScriptCheck,
+  TypeCheckTimeoutError,
 } from "@/ipc/processors/tsc";
 import { getCurrentCommitHash } from "@/ipc/utils/git_utils";
 import { spawnStreaming } from "@/ipc/utils/spawn_streaming";
@@ -23,6 +25,8 @@ import {
   runCleanPackageInstall,
 } from "./isolated_package_install";
 import { syncEnvironmentFiles } from "./workspace_environment";
+import type { WorkspaceValidationPlan } from "./workspace_validation_policy";
+import type { WorkspaceValidationTiming } from "./workspace_validation_timing";
 
 const logger = log.scope("workspace_validation");
 
@@ -44,7 +48,11 @@ export interface ValidationRunInput {
   baselineCommit?: string;
   signal?: AbortSignal;
   onOutput?: (chunk: string) => void;
+  timing?: WorkspaceValidationTiming;
 }
+
+/** Only a rebuilt restore candidate runs the app's test script. */
+type SnapshotValidationPlan = WorkspaceValidationPlan | { mode: "restore" };
 
 /** How the snapshot installs: from its npm/pnpm workspace root, if any. */
 interface SnapshotInstall {
@@ -106,7 +114,7 @@ async function fileExists(filePath: string): Promise<boolean> {
  * without node_modules, so this is always a clean install.
  */
 async function installSnapshotDependencies(
-  { appPath, signal, onOutput }: ValidationRunInput,
+  { appPath, signal, onOutput, timing }: ValidationRunInput,
   { packageManager, installPath }: SnapshotInstall,
 ): Promise<WorkspaceValidationCheck> {
   if (!(await fileExists(path.join(appPath, "package.json")))) {
@@ -123,6 +131,7 @@ async function installSnapshotDependencies(
     timeoutMs: INSTALL_TIMEOUT_MS,
     onOutput,
   });
+  if (result.timedOut) timing?.timedOut();
   if (result.aborted) {
     return {
       name: "install",
@@ -176,15 +185,26 @@ function failedTypeCheck(
   };
 }
 
+async function checkTypes({ appPath, timing }: ValidationRunInput) {
+  try {
+    return await runTypeScriptCheck({ appPath });
+  } catch (error) {
+    if (error instanceof TypeCheckTimeoutError) timing?.timedOut();
+    throw error;
+  }
+}
+
 async function checkBaseline(
   input: ValidationRunInput,
   install: SnapshotInstall,
 ): Promise<Map<string, number> | null> {
+  input.timing?.setPhase("baseline install");
   const check = await installSnapshotDependencies(input, install);
   if (check.outcome === "failed" || check.outcome === "skipped") {
     throw new Error(check.summary);
   }
-  const report = await runTypeScriptCheck({ appPath: input.appPath });
+  input.timing?.setPhase("baseline type-check");
+  const report = await checkTypes(input);
   if (report.outcome === "incomplete") return null;
   // A second copy of a diagnostic the target already has once is still new.
   const existing = new Map<string, number>();
@@ -196,9 +216,10 @@ async function checkBaseline(
 }
 
 async function runTypeCheck(
-  { appPath }: ValidationRunInput,
+  input: ValidationRunInput,
   readBaseline?: () => ReturnType<typeof checkBaseline>,
 ): Promise<WorkspaceValidationCheck> {
+  const { appPath } = input;
   if (
     !(await fileExists(path.join(appPath, "tsconfig.app.json"))) &&
     !(await fileExists(path.join(appPath, "tsconfig.json")))
@@ -211,7 +232,7 @@ async function runTypeCheck(
     };
   }
   try {
-    const report = await runTypeScriptCheck({ appPath });
+    const report = await checkTypes(input);
     if (report.problems.length === 0 && report.outcome !== "incomplete") {
       return {
         name: "type-check",
@@ -348,6 +369,7 @@ async function runScript(
     timeoutMs: SCRIPT_TIMEOUT_MS,
     onOutput: input.onOutput,
   });
+  if (result.timedOut) input.timing?.timedOut();
   if (result.aborted) {
     return {
       name,
@@ -374,7 +396,7 @@ async function runScript(
 }
 
 /**
- * Installs dependencies, then runs the type-check, build, and unit tests
+ * Installs dependencies, then runs the applicable checks
  * against the combined workspace as committed: `commit` (by default the
  * checkout's HEAD), checked out in a disposable snapshot. Integration squashes
  * exactly that tree, so uncommitted source changes in the worktree (a preview's
@@ -382,15 +404,18 @@ async function runScript(
  * failed install because every later check would fail for the same reason.
  */
 export async function validateWorkspace(
-  input: ValidationRunInput & { commit?: string },
+  input: ValidationRunInput & {
+    commit?: string;
+    plan?: WorkspaceValidationPlan;
+  },
 ): Promise<ValidationResult> {
   const commit =
     input.commit ?? (await getCurrentCommitHash({ path: input.appPath }));
-  return validateSnapshotOf(input, commit);
+  return validateSnapshotOf(input, commit, input.plan ?? { mode: "full" });
 }
 
 /**
- * The same checks for a commit that no checkout has, such as a version
+ * Always run full checks for a commit that no checkout has, such as a version
  * rebuilt for Restore code & fork chat: it is checked out in a disposable
  * snapshot of `appPath`'s repository, and type errors are compared against
  * `baselineCommit`'s.
@@ -398,27 +423,37 @@ export async function validateWorkspace(
 export function validateCommit(
   input: ValidationRunInput & { commit: string },
 ): Promise<ValidationResult> {
-  return validateSnapshotOf(input, input.commit);
+  return validateSnapshotOf(input, input.commit, { mode: "restore" });
 }
 
 function validateSnapshotOf(
   input: ValidationRunInput,
   commit: string,
+  plan: SnapshotValidationPlan,
 ): Promise<ValidationResult> {
   const { baselineCommit } = input;
   const readBaseline = baselineCommit
-    ? () => withValidationSnapshot(input, baselineCommit, checkBaseline)
+    ? () =>
+        withValidationSnapshot(input, baselineCommit, "baseline", checkBaseline)
     : undefined;
-  return withValidationSnapshot(input, commit, (snapshot, install) =>
-    runWorkspaceChecks(snapshot, install, readBaseline),
+  return withValidationSnapshot(
+    input,
+    commit,
+    "combined",
+    (snapshot, install) =>
+      runWorkspaceChecks(snapshot, install, plan, readBaseline),
   );
 }
 
 async function withValidationSnapshot<T>(
   input: ValidationRunInput,
   commit: string,
+  kind: "combined" | "baseline",
   run: (snapshot: ValidationRunInput, install: SnapshotInstall) => Promise<T>,
 ): Promise<T> {
+  input.timing?.setPhase(
+    kind === "baseline" ? "baseline snapshot" : "snapshot",
+  );
   const snapshot = await createGitOverlayWorkspace({
     sourceTargetPath: input.appPath,
     commit,
@@ -460,6 +495,9 @@ async function withValidationSnapshot<T>(
       },
     );
   } finally {
+    input.timing?.setPhase(
+      kind === "baseline" ? "baseline cleanup" : "cleanup",
+    );
     await removeGitOverlayWorkspace(
       snapshot.worktreePath,
       snapshot.sourceRepoPath,
@@ -467,23 +505,73 @@ async function withValidationSnapshot<T>(
   }
 }
 
+/** Whether the type-check's program contains all of these app-relative files. */
+async function typeCheckIncludes(
+  { appPath }: ValidationRunInput,
+  files: string[],
+): Promise<boolean> {
+  try {
+    const missing = await findFilesOutsideTypeScriptProgram({ appPath, files });
+    if (missing.length === 0) return true;
+    logger.info(
+      `The type-check left out ${missing.join(", ")}, so the build runs`,
+    );
+  } catch (error) {
+    logger.warn(
+      "Could not list the type-check's files, so the build runs",
+      error,
+    );
+  }
+  return false;
+}
+
 async function runWorkspaceChecks(
   input: ValidationRunInput,
   install: SnapshotInstall,
+  plan: SnapshotValidationPlan,
   readBaseline?: () => ReturnType<typeof checkBaseline>,
 ): Promise<ValidationResult> {
   const checks: WorkspaceValidationCheck[] = [];
+  input.timing?.setPhase("install", install.packageManager);
   const installCheck = await installSnapshotDependencies(input, install);
   checks.push(installCheck);
   if (installCheck.outcome === "failed" || installCheck.outcome === "skipped") {
     return { checks, passed: false };
   }
+  input.timing?.setPhase("type-check");
   const scripts = await readPackageScripts(input.appPath);
-  checks.push(await runTypeCheck(input, readBaseline));
-  if (input.signal?.aborted) return { checks, passed: false };
-  checks.push(await runScript("build", input, scripts, install));
-  if (input.signal?.aborted) return { checks, passed: false };
-  checks.push(await runScript("test", input, scripts, install));
+  const typeCheck = await runTypeCheck(input, readBaseline);
+  checks.push(typeCheck);
+  // A missing TypeScript toolchain must not waive the build, nor a passing
+  // check whose program left out a changed file.
+  const skipBuild =
+    plan.mode === "type-check" &&
+    !!scripts?.build &&
+    installCheck.outcome === "passed" &&
+    typeCheck.outcome === "passed" &&
+    (await typeCheckIncludes(input, plan.sourceFiles));
+  for (const name of ["build", "test"] as const) {
+    if (input.signal?.aborted) return { checks, passed: false };
+    // `runScript` skips browser tests with a pointer to the Tests panel.
+    const skip =
+      name === "test"
+        ? plan.mode !== "restore" &&
+          !BROWSER_TEST_PATTERN.test(scripts?.test ?? "")
+        : skipBuild;
+    if (skip && scripts?.[name]) {
+      checks.push({
+        name,
+        outcome: "skipped",
+        summary:
+          name === "test"
+            ? "Worktree merges skip the test script."
+            : "Only TypeScript source changed on an unchanged target, and the type-check covering it passed.",
+      });
+      continue;
+    }
+    input.timing?.setPhase(name);
+    checks.push(await runScript(name, input, scripts, install));
+  }
   // Missing and skipped checks are reported, never counted as passes, but
   // they do not block: an app without a test script can still integrate.
   return {

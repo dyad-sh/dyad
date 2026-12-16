@@ -443,6 +443,29 @@ export async function isAncestorCommit({
   );
 }
 
+/** A merge can remain in the pending history across retries and restarts. */
+export async function isLinearDescendant({
+  path: repositoryPath,
+  ancestor,
+  descendant,
+}: {
+  path: string;
+  ancestor: string;
+  descendant: string;
+}): Promise<boolean> {
+  if (
+    !(await isAncestorCommit({ path: repositoryPath, ancestor, descendant }))
+  ) {
+    return false;
+  }
+  const merge = await runOrThrow(
+    ["rev-list", "--merges", "-n", "1", `${ancestor}..${descendant}`, "--"],
+    repositoryPath,
+    "Failed to check for pending merges",
+  );
+  return !merge.trim();
+}
+
 /** Commits reachable from `from` but not from `exclude`, newest first. */
 export async function listCommitsNotIn({
   path: repositoryPath,
@@ -1318,6 +1341,9 @@ export async function diffPathsByStatus({
       "--name-status",
       "--no-renames",
       "--relative",
+      // `diff.ignoreSubmodules` or a `.gitmodules` `ignore` setting would
+      // otherwise hide committed submodule updates.
+      "--ignore-submodules=none",
       "-z",
       from,
       to,

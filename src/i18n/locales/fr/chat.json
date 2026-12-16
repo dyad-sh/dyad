@@ -503,7 +503,7 @@
     "statusResolvingConflicts": "Résolution des conflits",
     "statusResolvingConflictsTooltip": "Ce chat et d'autres travaux ont modifié les mêmes lignes. L'agent combine les deux dans l'espace de travail de ce chat.",
     "statusValidating": "Vérification des modifications combinées",
-    "statusValidatingTooltip": "Dyad exécute la vérification des types, la compilation et les tests sur le code combiné avant de le fusionner dans {{target}}.",
+    "statusValidatingTooltip": "Dyad vérifie le code combiné avant de le fusionner dans {{target}}. Pour certaines modifications concernant uniquement le code TypeScript, Dyad peut ignorer la compilation.",
     "statusIntegrating": "Fusion dans {{target}}",
     "statusIntegratingTooltip": "Le code combiné a passé ses vérifications et est en cours de fusion dans {{target}}.",
     "statusMerged": "Fusionné dans {{target}}",

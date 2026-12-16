@@ -6,6 +6,39 @@
 import { Page, expect } from "@playwright/test";
 import { Timeout } from "../../constants";
 
+/**
+ * Waits for `isOpen` after the pointer has been put on the sidebar's Apps
+ * icon, hovering the icon again if the panel does not open.
+ *
+ * The sidebar starts collapsed and shows its Apps panel only while it believes
+ * the pointer hovers the rail, which it learns from `mouseenter`. If it loses
+ * that hover state while the pointer sits still (seen on loaded CI runners
+ * right after clicking Apps), no new `mouseenter` fires and the panel stays
+ * shut. Hovering the same spot again changes nothing, so a retry first leaves
+ * the rail for longer than the sidebar's 300 ms collapse delay, which resets
+ * its hover state.
+ */
+export async function hoverAppsIconUntil(
+  page: Page,
+  isOpen: () => Promise<boolean>,
+  timeout: number,
+): Promise<void> {
+  const appsLink = page.getByRole("link", { name: "Apps" });
+  let attempt = 0;
+  await expect(async () => {
+    if (attempt++ > 0 && !(await isOpen())) {
+      const { width, height } = await page.evaluate(() => ({
+        width: window.innerWidth,
+        height: window.innerHeight,
+      }));
+      await page.mouse.move(width / 2, height / 2);
+      await page.waitForTimeout(500);
+      await appsLink.hover({ timeout: Timeout.SHORT });
+    }
+    await expect.poll(isOpen, { timeout: Timeout.SHORT }).toBe(true);
+  }).toPass({ timeout });
+}
+
 export class Navigation {
   constructor(public page: Page) {}
 
@@ -48,11 +81,11 @@ export class Navigation {
 
     const appList = this.page.getByTestId("app-list-container");
     const chatList = this.page.getByTestId("chat-list-container");
-    await expect(async () => {
-      expect((await chatList.isVisible()) || (await appList.isVisible())).toBe(
-        true,
-      );
-    }).toPass({ timeout: 60000 });
+    await hoverAppsIconUntil(
+      this.page,
+      async () => (await chatList.isVisible()) || (await appList.isVisible()),
+      60000,
+    );
   }
 
   private async appListVisible() {

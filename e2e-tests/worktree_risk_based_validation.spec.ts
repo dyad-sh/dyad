@@ -159,12 +159,21 @@ function buildCheck(checks: Check[]): Check | undefined {
   return checks.find((check) => check.name === "build");
 }
 
-/** The `workspace_validation` summary lines, one per validation attempt. */
+/**
+ * This launch's main-process log lines. Test builds keep the log under the
+ * test's own userData, so earlier tests and retries on the runner are not in
+ * it. Include the archive electron-log rotates `main.log` into, in case this
+ * test's own output crossed the size limit.
+ */
 async function readValidationLog(po: PageObject): Promise<string[]> {
   const logsDir = await po.electronApp.evaluate(({ app }) =>
     app.getPath("logs"),
   );
-  const text = fs.readFileSync(path.join(logsDir, "main.log"), "utf8");
+  const text = ["main.old.log", "main.log"]
+    .map((name) => path.join(logsDir, name))
+    .filter((file) => fs.existsSync(file))
+    .map((file) => fs.readFileSync(file, "utf8"))
+    .join("\n");
   return text.split(/\r?\n/);
 }
 

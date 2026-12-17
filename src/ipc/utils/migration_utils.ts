@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import log from "electron-log";
 import {
   getConnectionUri,
@@ -12,9 +13,12 @@ import type {
 } from "../types/migration";
 import {
   generateSchemaDiff,
+  getSchema,
   NotImplementedMigrationError,
   PgSchemaDiffError,
+  serializeSchema,
   UnsupportedPostgresVersionError,
+  withDatabaseClient,
   type DatabaseConnectionOptions,
   type SchemaDiffStatement,
 } from "ts-pg-schema-diff";
@@ -31,15 +35,6 @@ export const MIGRATION_SCHEMA_DIFF_CONNECTION_OPTIONS = {
   lockTimeoutMs: 30_000,
 } as const satisfies DatabaseConnectionOptions;
 
-// =============================================================================
-// Branch resolution
-// =============================================================================
-
-/**
- * Finds the production (default) branch for a Neon project. `updatedAt` is
- * the branch's `updated_at` timestamp from Neon, captured at preview time
- * and re-checked at apply time to reject stale plans.
- */
 // =============================================================================
 // Destructive statement detection
 // =============================================================================
@@ -147,6 +142,34 @@ export async function generateNeonMigrationStatements({
       connection: MIGRATION_SCHEMA_DIFF_CONNECTION_OPTIONS,
     });
     return diff.statements;
+  } catch (error) {
+    throw toMigrationDiffDyadError(error);
+  }
+}
+
+/**
+ * A hash of the schema the migration diff reads from a database. The migrate
+ * handler takes production's at preview and again just before applying, to
+ * refuse a plan made against a schema that has since changed. Neon's branch
+ * `updated_at` can't tell: SQL that changes the schema doesn't advance it.
+ */
+export async function fingerprintNeonSchema(
+  databaseUrl: string,
+): Promise<string> {
+  if (IS_TEST_BUILD) {
+    // The test build stubs the diff and never connects to a database.
+    return "test-build-schema";
+  }
+  try {
+    const schema = await withDatabaseClient(
+      databaseUrl,
+      MIGRATION_SCHEMA_DIFF_CONNECTION_OPTIONS,
+      (client) =>
+        getSchema(client, {
+          includeSchemas: MIGRATION_SCHEMA_DIFF_INCLUDE_SCHEMAS,
+        }),
+    );
+    return createHash("sha256").update(serializeSchema(schema)).digest("hex");
   } catch (error) {
     throw toMigrationDiffDyadError(error);
   }
@@ -269,7 +292,6 @@ export interface MigrationContext {
   projectId: string;
   devBranchId: string;
   prodBranchId: string;
-  prodUpdatedAt: string;
   devUri: string;
   prodUri: string;
 }
@@ -281,8 +303,7 @@ export async function prepareMigrationContext({
 }): Promise<MigrationContext> {
   const { appData, branchId: devBranchId } = await getAppWithNeonBranch(appId);
   const projectId = appData.neonProjectId!;
-  const { branchId: prodBranchId, updatedAt: prodUpdatedAt } =
-    await getProductionBranchId(projectId);
+  const { branchId: prodBranchId } = await getProductionBranchId(projectId);
 
   logger.info(
     `Resolved branches - dev: ${devBranchId}, prod: ${prodBranchId}, project: ${projectId}`,
@@ -343,7 +364,6 @@ export async function prepareMigrationContext({
     projectId,
     devBranchId,
     prodBranchId,
-    prodUpdatedAt,
     devUri,
     prodUri,
   };

@@ -15,7 +15,9 @@ import {
 } from "./plan/generate.js";
 import type { SchemaDiffResult, SchemaDiffStatement } from "./plan/types.js";
 import { PgSchemaDiffError } from "./errors.js";
+import { canonicalizeJson } from "./schema/canonicalize.js";
 import { emptySchema, type Schema } from "./schema/model.js";
+import { normalizeSchema } from "./schema/normalize.js";
 import {
   filterSchemaForTable,
   missingPublicTableComment,
@@ -61,6 +63,15 @@ export {
   renderSchemaSql,
   withDatabaseClient,
 };
+
+/**
+ * A schema as a canonical string: the same for two reads of an unchanged
+ * database, whatever order Postgres returned its objects in, and different
+ * once anything the diff compares has changed.
+ */
+export function serializeSchema(schema: Schema): string {
+  return JSON.stringify(canonicalizeJson(normalizeSchema(schema)));
+}
 
 export async function generateSchemaDiff(
   options: GenerateSchemaDiffOptions,

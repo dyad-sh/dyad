@@ -4,6 +4,7 @@ import { assertSupportedPostgresVersion } from "../src/db/introspect.js";
 import { buildSchemaSnapshotSql } from "../src/db/snapshot.js";
 import { diffLists } from "../src/diff/listDiff.js";
 import { DuplicateIdentifierError } from "../src/errors.js";
+import { serializeSchema } from "../src/index.js";
 import { toPublicStatement } from "../src/plan/classify.js";
 import { generatePlan, toSchemaDiffResult } from "../src/plan/generate.js";
 import type { InternalStatement, MigrationHazard } from "../src/plan/types.js";
@@ -1072,6 +1073,30 @@ describe("renderSchemaSql", () => {
       "private_data",
       "public",
     ]);
+  });
+});
+
+describe("serializeSchema", () => {
+  const notes = table("notes", [column("id", "integer", false)]);
+  const tags = table("tags", [column("id", "integer", false)]);
+
+  it("is the same whatever order introspection returned the objects in", () => {
+    expect(serializeSchema({ ...emptySchema(), tables: [notes, tags] })).toBe(
+      serializeSchema({ ...emptySchema(), tables: [tags, notes] }),
+    );
+  });
+
+  it("changes when a table is added or a column changes", () => {
+    const before = serializeSchema({ ...emptySchema(), tables: [notes] });
+    expect(
+      serializeSchema({ ...emptySchema(), tables: [notes, tags] }),
+    ).not.toBe(before);
+    expect(
+      serializeSchema({
+        ...emptySchema(),
+        tables: [table("notes", [column("id", "bigint", false)])],
+      }),
+    ).not.toBe(before);
   });
 });
 

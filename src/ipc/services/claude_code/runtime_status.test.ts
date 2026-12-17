@@ -47,3 +47,20 @@ it("coalesces concurrent probes and shares a bounded main-process cache", async 
   await claudeStatus();
   expect(mocks.exec).toHaveBeenCalledTimes(6);
 });
+it.each([
+  ["claude.ai", /Claude subscription/],
+  ["console", /billed to the account Claude Code is signed in with/],
+])(
+  "accepts the CLI's %s sign-in without restricting it",
+  async (authMethod, detail) => {
+    mocks.exec.mockImplementation(async (_file, args) => ({
+      stdout:
+        args[0] === "--version"
+          ? "2.2.0"
+          : JSON.stringify({ loggedIn: true, authMethod }),
+    }));
+    const status = await claudeStatus({ force: true });
+    expect(status.connected).toBe(true);
+    expect(status.detail).toMatch(detail);
+  },
+);

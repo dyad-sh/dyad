@@ -513,6 +513,7 @@ describe("deployAllFunctionsIfNeeded", () => {
       success: true,
       warning:
         "Some Supabase functions failed to deploy: Failed to bundle alpha",
+      partialFailure: true,
     });
   });
 

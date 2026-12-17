@@ -1,6 +1,7 @@
 import { renderHook, act } from "@testing-library/react";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
+import { escapeXmlContent } from "../../shared/xmlEscape";
 
 // Mirror of writeFileTool.buildXml (write_file.ts). The real module imports
 // Electron transitively and cannot load in the unit-test env, so these
@@ -87,6 +88,24 @@ describe("useCopyToClipboard", () => {
     unmount();
     return clipboardText;
   }
+
+  it("copies a native Claude Code card as one readable line, not escaped JSON", async () => {
+    const card = escapeXmlContent(
+      JSON.stringify({
+        kind: "edit",
+        state: "finished",
+        title: "Edit",
+        path: "src/App.tsx",
+        body: "file contents",
+      }),
+    );
+    const out = await copy(
+      `Fixed it.\n<dyad-claude-tool>${card}</dyad-claude-tool>\nDone.`,
+    );
+    expect(out).toContain("[Edit: src/App.tsx]");
+    expect(out).not.toContain("&quot;");
+    expect(out).not.toContain("file contents");
+  });
 
   describe("code-fence fidelity — newlines inside ``` are verbatim", () => {
     it("preserves 2 PEP-8 blank lines (3 consecutive newlines) inside a dyad-write code fence", async () => {

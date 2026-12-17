@@ -40,6 +40,8 @@ export interface FileOperationResult {
   success: boolean;
   error?: string;
   warning?: string;
+  /** Some functions failed to deploy or delete; the warning says which. */
+  partialFailure?: boolean;
 }
 
 export { supabaseFunctionEntryExists } from "../../../../../../supabase_admin/supabase_utils";
@@ -276,6 +278,9 @@ export async function deployAllFunctionsIfNeeded(
             return {
               success: true,
               warning: warnings.join(" "),
+              ...(deleteErrors.length > 0 || deployErrors.length > 0
+                ? { partialFailure: true }
+                : {}),
             };
           }
 

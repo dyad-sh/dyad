@@ -4,12 +4,19 @@
 // "neon-auth" + useSecureCookies so upstream cookies are named
 // __Secure-neon-auth.*, email verification off. Tables live in the neon_auth
 // schema OF THE BRANCH'S OWN DATABASE (like managed Neon Auth), via a pool
-// whose search_path is pinned to neon_auth.
+// whose search_path is pinned to neon_auth. Like the neon_auth role on real
+// Neon, SIM_AUTH_ROLE owns that schema and its tables; the app role only gets
+// NEON_AUTH_APP_PRIVILEGES on them (see prepareNeonAuthSchema).
 import { betterAuth } from "better-auth";
 import { toNodeHandler } from "better-auth/node";
 import { getMigrations } from "better-auth/db";
 import pg from "pg";
-import { SIM_ROLE, SIM_ROLE_PASSWORD } from "./state.mjs";
+import {
+  SIM_AUTH_ROLE,
+  SIM_AUTH_ROLE_PASSWORD,
+  prepareNeonAuthSchema,
+  withAdminClient,
+} from "./state.mjs";
 
 const PG_HOST = process.env.SIM_PG_HOST ?? "127.0.0.1";
 const PG_PORT = Number(process.env.SIM_PG_PORT ?? 5432);
@@ -34,18 +41,9 @@ async function evictOldestMounts() {
 }
 
 async function bootstrapDb(dbName) {
-  // Schema + migrations run as simuser (the db owner) so table ownership is
-  // consistent with what generated apps can query.
-  const bootstrapPool = new pg.Pool({
-    host: PG_HOST,
-    port: PG_PORT,
-    user: SIM_ROLE,
-    password: SIM_ROLE_PASSWORD,
-    database: dbName,
-    max: 1,
-  });
-  await bootstrapPool.query("CREATE SCHEMA IF NOT EXISTS neon_auth");
-  await bootstrapPool.end();
+  // The schema is created as the superuser; the auth role then runs
+  // better-auth's migrations through the mount's pool, so it owns the tables.
+  await withAdminClient(dbName, prepareNeonAuthSchema);
 }
 
 export async function getAuthMount({ projectId, branchId, dbName, baseUrl }) {
@@ -62,8 +60,8 @@ export async function getAuthMount({ projectId, branchId, dbName, baseUrl }) {
   const pool = new pg.Pool({
     host: PG_HOST,
     port: PG_PORT,
-    user: SIM_ROLE,
-    password: SIM_ROLE_PASSWORD,
+    user: SIM_AUTH_ROLE,
+    password: SIM_AUTH_ROLE_PASSWORD,
     database: dbName,
     max: 5,
     options: "-csearch_path=neon_auth",

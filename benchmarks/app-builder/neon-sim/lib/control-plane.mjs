@@ -15,8 +15,11 @@ import {
   listSimDatabases,
   connectionUriFor,
   branchWire,
-  ensureSimRole,
+  ensureSimRoles,
   adminPool,
+  withAdminClient,
+  setNeonAuthOwner,
+  SIM_ROLE,
 } from "./state.mjs";
 import {
   getAuthMount,
@@ -190,6 +193,14 @@ export function createControlPlane({ port = 7788, ledgerDir, sqlProxy }) {
           await closeMountsForDb(parent.db);
           await sqlProxy.closePoolsForDb(parent.db);
           await createDatabase(branch.db, { template: parent.db });
+          // Real Neon restores a schema-only branch's copied neon_auth objects
+          // owned by the app role, which is what lets Dyad drop them before
+          // provisioning Auth there. The data is still copied (deviation 1).
+          if (body.branch?.init_source === "schema-only") {
+            await withAdminClient(branch.db, (client) =>
+              setNeonAuthOwner(client, SIM_ROLE),
+            );
+          }
           // Remount parent auth if it had been provisioned (its pool was closed).
           if (project.auth.has(parent.id)) await mountAuth(project, parent);
         } else {
@@ -403,7 +414,7 @@ export function createControlPlane({ port = 7788, ledgerDir, sqlProxy }) {
 
   return {
     async start() {
-      await ensureSimRole();
+      await ensureSimRoles();
       fs.mkdirSync(ledgerDir, { recursive: true });
       await new Promise((resolve) => server.listen(port, resolve));
     },

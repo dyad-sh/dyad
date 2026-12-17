@@ -200,9 +200,13 @@ function RootLayoutContent({ children }: { children: ReactNode }) {
                 <AppSidebar />
                 <div className="flex h-screenish min-w-0 flex-1 flex-col overflow-hidden mt-[var(--layout-title-bar-offset)] border-l border-border bg-background">
                   <SubscriptionStatusBanner />
+                  {/* `relative` makes this scroller the containing block for
+                      absolutely positioned descendants (e.g. `sr-only`), so
+                      they can't stretch the document and make the window
+                      scroll behind it (#5152). */}
                   <div
                     id="layout-main-content-container"
-                    className="flex min-h-0 w-full flex-1 overflow-x-hidden"
+                    className="relative flex min-h-0 w-full flex-1 overflow-x-hidden"
                   >
                     {children}
                   </div>

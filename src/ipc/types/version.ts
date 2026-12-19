@@ -18,6 +18,21 @@ export const VersionSchema = z.object({
   dbTimestamp: z.string().nullable().optional(),
   isFavorite: z.boolean(),
   note: z.string().nullable(),
+  /**
+   * The chat worktree that added this version (its squash, or a checkpoint
+   * from before squashing), from the commit's `Dyad-*` trailers. Null for
+   * versions made in the app's own folder.
+   */
+  workspace: z
+    .object({
+      branch: z.string(),
+      chatId: z.number().nullable(),
+      chatTitle: z.string().nullable(),
+    })
+    .nullable()
+    .optional(),
+  /** Assistant messages whose turns this version contains. */
+  turnMessageIds: z.array(z.number()).optional(),
 });
 
 export type Version = z.infer<typeof VersionSchema>;
@@ -125,6 +140,70 @@ export const VersionMetadataResultSchema = z.object({
   note: z.string().nullable(),
 });
 
+/**
+ * What a restore of an isolated chat's code was confirmed against: the
+ * branch, its tip, the squash that landed the message's turn, and the
+ * version (or rebuilt tree) restored to. The restore refuses when any of
+ * these changed, so the user confirms the impact again. The version-preview
+ * intent codec validates the same key with this schema.
+ */
+export const IsolatedRestoreTargetKeySchema = z
+  .object({
+    branch: SafeGitRefSchema,
+    tip: z.string().regex(/^[a-f0-9]{40,64}$/i),
+    squash: z.string().regex(/^[a-f0-9]{40,64}$/i),
+    target: z.string().regex(/^[a-f0-9]{40,64}$/i),
+  })
+  .strict();
+export type IsolatedRestoreTargetKeyDto = z.infer<
+  typeof IsolatedRestoreTargetKeySchema
+>;
+
+/**
+ * Whether "Restore code & fork chat" can restore the app's code to just
+ * before a user message, and what it would change. `shared`: the message's
+ * changes were made in the app's own folder, and the ordinary restore
+ * applies. `isolated`: they reached the branch from a worktree, so the whole
+ * app goes back to just before they landed.
+ */
+export const RestoreToMessageEligibilitySchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("shared") }).strict(),
+  z.object({ kind: z.literal("unavailable"), reason: z.string() }).strict(),
+  z
+    .object({
+      kind: z.literal("isolated"),
+      key: IsolatedRestoreTargetKeySchema,
+      /** Earlier responses merged with this one that the restore keeps. */
+      keptTurnCount: z.number().int().nonnegative(),
+      /**
+       * The prompts of those responses (first line), oldest first, when
+       * their messages still exist.
+       */
+      keptPrompts: z.array(z.string()),
+      /** Responses merged with this one (it included) that roll back. */
+      droppedTurnCount: z.number().int().nonnegative(),
+      /** Commits on the branch after that merge, all rolled back. */
+      laterCommitCount: z.number().int().nonnegative(),
+      /** Of those, commits from other chats or made outside Dyad. */
+      laterOtherCommitCount: z.number().int().nonnegative(),
+      /**
+       * The version is rebuilt from part of a merge, so it is checked
+       * (install, type-check, build, tests) before the restore.
+       */
+      rebuilt: z.boolean(),
+      /**
+       * How the app's Neon database is restored: to the version's own
+       * snapshot, not at all (none was recorded, or the version is rebuilt),
+       * or null when the app has no Neon database.
+       */
+      database: z.enum(["restored", "code-only"]).nullable(),
+    })
+    .strict(),
+]);
+export type RestoreToMessageEligibility = z.infer<
+  typeof RestoreToMessageEligibilitySchema
+>;
+
 export const RestoreToMessageParamsSchema = z.object({
   // Constrain to positive integers: these are autoIncrement primary keys, so
   // negative, zero, and float values are always invalid and should fail fast
@@ -146,6 +225,12 @@ export const RestoreToMessageParamsSchema = z.object({
       "targetBranchName must not start with '-'",
     )
     .optional(),
+  // Required to restore an isolated chat's code: the impact the user
+  // confirmed (see `IsolatedRestoreTargetKeySchema`).
+  expectedIsolatedTarget: IsolatedRestoreTargetKeySchema.optional(),
+  // The version-preview operation running this restore. It is recorded on
+  // the forked chat so a restore resumed after a restart finds its fork.
+  operationId: z.string().min(1).max(256).optional(),
 });
 
 export type RestoreToMessageParams = z.infer<
@@ -240,6 +325,20 @@ export const versionContracts = {
     channel: "get-current-branch",
     input: z.object({ appId: z.number() }),
     output: BranchResultSchema,
+  }),
+
+  getRestoreToMessageEligibility: defineContract({
+    channel: "version:get-restore-to-message-eligibility",
+    input: z
+      .object({
+        appId: z.number().int().positive(),
+        chatId: z.number().int().positive(),
+        messageId: z.number().int().positive(),
+        // The branch a detached Version History preview returns to.
+        targetBranchName: SafeGitRefSchema.optional(),
+      })
+      .strict(),
+    output: RestoreToMessageEligibilitySchema,
   }),
 } as const;
 

@@ -143,6 +143,8 @@ export class QueryInvalidationBus {
       case "problems":
       case "uncommitted-files":
       case "coolify":
+      case "workspaces":
+      case "test-specs":
         return { family: scope.family };
       case "mcp-tools":
         return { family: "mcp-tools" };

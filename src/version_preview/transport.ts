@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { InvocationRef } from "@/state_machines/invocation_ref";
 import { SafeGitRefSchema } from "@/shared/git_refs";
+import { IsolatedRestoreTargetKeySchema } from "@/ipc/types/version";
 import type {
   BranchSwitchFallback,
   CurrentRepositoryAssessment,
@@ -181,6 +182,7 @@ export const VersionPreviewIntentEventSchema = z.discriminatedUnion("type", [
       chatId: z.number().int().positive(),
       messageId: z.number().int().positive(),
       restoreCodebase: z.boolean(),
+      expectedIsolatedTarget: IsolatedRestoreTargetKeySchema.optional(),
       operationId: z.string().min(1),
     })
     .strict(),
@@ -220,6 +222,11 @@ export type VersionPreviewProducerEvent =
       branch: string | null;
       headOid: string | null;
       isClean: boolean;
+      /**
+       * An interrupted restore-to-message whose code was restored has its
+       * forked chat now (found or created while reconciling).
+       */
+      restoreForkCompleted?: boolean;
     }
   | {
       type: "ORIGIN_RESOLVED";
@@ -560,6 +567,9 @@ export function toPreviewDomainEvent(
         chatId: event.chatId,
         messageId: event.messageId,
         restoreCodebase: event.restoreCodebase,
+        ...(event.expectedIsolatedTarget
+          ? { expectedIsolatedTarget: event.expectedIsolatedTarget }
+          : {}),
       };
     case "ORIGIN_RESOLVED":
       return { type: event.type, branch: event.branch };

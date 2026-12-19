@@ -4,6 +4,7 @@ import path from "node:path";
 import { getDyadAppPath } from "@/paths/paths";
 import { db } from "@/db";
 import { apps } from "@/db/schema";
+import { findCheckoutRootSync, resolveGitCommonDirSync } from "./git_dir";
 
 const logger = log.scope("git_remote_token_scrub");
 
@@ -54,14 +55,36 @@ export async function scrubTokensFromRemotes(): Promise<void> {
       .select({ path: apps.path, gitlabInstanceUrl: apps.gitlabInstanceUrl })
       .from(apps);
 
-    const counts = await Promise.all(
-      allApps.map(async (app) => {
-        const configPath = path.join(
-          getDyadAppPath(app.path),
-          ".git",
-          "config",
-        );
+    // Apps can share one repository config: an app in a subfolder of its
+    // repository, or an imported linked worktree of another app's
+    // repository. Scrub each config once, for every host any of its apps
+    // manages, so no two writes race on the same file.
+    const hostsByConfig = new Map<string, Set<string>>();
+    for (const app of allApps) {
+      const appPath = getDyadAppPath(app.path);
+      // A missing app folder would make the ancestor search below find
+      // whatever repository happens to contain its old location.
+      const appStat = await fs.stat(appPath).catch(() => null);
+      if (!appStat?.isDirectory()) continue;
+      // The config is shared by every worktree, so resolve the common Git
+      // directory of the checkout the app lives in rather than assuming
+      // `<appPath>/.git` is a directory.
+      const configPath = await fs
+        .realpath(
+          path.join(
+            resolveGitCommonDirSync(findCheckoutRootSync(appPath) ?? appPath),
+            "config",
+          ),
+        )
+        .catch(() => null);
+      if (!configPath) continue;
+      const hosts = hostsByConfig.get(configPath) ?? new Set<string>();
+      for (const host of managedRemoteHosts(app)) hosts.add(host);
+      hostsByConfig.set(configPath, hosts);
+    }
 
+    const counts = await Promise.all(
+      [...hostsByConfig].map(async ([configPath, hosts]) => {
         let original: string;
         try {
           original = await fs.readFile(configPath, "utf8");
@@ -70,7 +93,7 @@ export async function scrubTokensFromRemotes(): Promise<void> {
         }
 
         let scrubbed = original;
-        for (const host of managedRemoteHosts(app)) {
+        for (const host of hosts) {
           scrubbed = scrubbed.replace(
             embeddedCredentialsRegex(host),
             `$1${host}`,

@@ -257,6 +257,8 @@ export const SupabaseOrganizationCredentialsSchema = z.object({
   refreshToken: SecretSchema,
   expiresIn: z.number(),
   tokenTimestamp: z.number(),
+  // Set after the refresh grant is rejected; cleared by OAuth sign-in.
+  reconnectRequired: z.boolean().optional(),
 });
 export type SupabaseOrganizationCredentials = z.infer<
   typeof SupabaseOrganizationCredentialsSchema
@@ -366,6 +368,8 @@ export const SupabaseSchema = z.object({
   refreshToken: SecretSchema.optional(),
   expiresIn: z.number().optional(),
   tokenTimestamp: z.number().optional(),
+  // Legacy-account equivalent of the per-organization recovery flag.
+  reconnectRequired: z.boolean().optional(),
 });
 export type Supabase = z.infer<typeof SupabaseSchema>;
 
@@ -544,6 +548,23 @@ export const LastKnownPerformanceSchema = z.object({
   devServerMaxMB: z.number().optional(),
   devServerMaxProcessCount: z.number().optional(),
   devServerSampledAt: z.number().optional(),
+  // CPU outside Electron's own processes, in percent of one core averaged
+  // over intervalSeconds (the time between two process snapshots). Totals
+  // only; names of other programs never go here.
+  processCensus: z
+    .object({
+      sampledAt: z.number(),
+      intervalSeconds: z.number().optional(),
+      devServerCpuPercent: z.number().optional(),
+      mcpServerCpuPercent: z.number().optional(),
+      // Dyad's other child processes: git, shells, installs.
+      helperCpuPercent: z.number().optional(),
+      // Processes from dev servers or MCP servers Dyad already stopped.
+      leftoverCount: z.number(),
+      leftoverCpuPercent: z.number().optional(),
+      otherProgramsCpuPercent: z.number().optional(),
+    })
+    .optional(),
   // Logical CPUs on the machine. Per-process CPU below is in percent of one
   // core, so dividing by this gives the share of the whole machine.
   logicalCpuCount: z.number().optional(),
@@ -691,6 +712,10 @@ const BaseUserSettingsFields = {
   // already linked to GitLab keeps its GitLab card when this is off again.
   enableGitlabPublishing: z.boolean().optional(),
   enableTestRunInPreview: z.boolean().optional(),
+  // Gives every writable chat its own Git worktree, including an app's first
+  // chat, then merges the finished work back automatically.
+  // Off by default while the feature is new.
+  enableWorktreeIsolation: z.boolean().optional(),
   enableAutoUpdate: z.boolean(),
   releaseChannel: ReleaseChannelSchema,
   runtimeMode2: RuntimeMode2Schema.optional(),
@@ -887,9 +912,13 @@ export function hasSupabaseCredentialsForOrganization(
   return organizationSlug
     ? Boolean(
         settings.supabase?.organizations?.[organizationSlug]?.accessToken
-          ?.value,
+          ?.value &&
+        !settings.supabase.organizations[organizationSlug]?.reconnectRequired,
       )
-    : Boolean(settings.supabase?.accessToken?.value);
+    : Boolean(
+        settings.supabase?.accessToken?.value &&
+        !settings.supabase.reconnectRequired,
+      );
 }
 
 export function isTurboEditsV2Enabled(settings: UserSettings): boolean {

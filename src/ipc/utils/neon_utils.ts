@@ -385,6 +385,18 @@ export function getSelectedDeployBranchType(appData: AppRow): NeonBranchType {
 }
 
 /**
+ * Whether a failed Neon Auth trusted-domain add may mean the branch already has
+ * the domain. Neon answers that duplicate with a bare 400 ("request failed"),
+ * not the 409 a conflict would suggest, and a 400 is also what it sends for
+ * other bad requests: only a fresh listing of the domains can tell them apart.
+ */
+export function mayBeDuplicateTrustedDomain(error: unknown): boolean {
+  const status = (error as { response?: { status?: number } } | null)?.response
+    ?.status;
+  return status === 400 || status === 409;
+}
+
+/**
  * Registers a deployed origin as a Neon Auth trusted domain.
  *
  * Neon Auth refuses sign-in requests from origins it does not know, which the
@@ -433,8 +445,7 @@ export async function ensureNeonAuthTrustedDomain({
   } catch (error) {
     signal?.throwIfAborted();
     // Another app/window may have registered the same project/branch origin.
-    if ((error as { response?: { status: number } }).response?.status !== 409)
-      throw error;
+    if (!mayBeDuplicateTrustedDomain(error)) throw error;
     const current = await neonClient.listBranchNeonAuthTrustedDomains(
       projectId,
       branchId,

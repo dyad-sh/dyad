@@ -23,7 +23,6 @@ testWithConfig({
 })(
   "reconnects Neon without losing the linked project after dismissing the chat notice",
   async ({ po }) => {
-    const entryUrl = po.page.url();
     await po.setUp();
     await po.importApp("recorder");
     const notice = po.page.getByTestId("neon-reconnection-notice");
@@ -68,8 +67,7 @@ testWithConfig({
 
     // Clear the renderer cache after the direct fixture write by reopening the
     // packaged entry point; reloading a file:// chat route is unsupported.
-    await po.page.goto(entryUrl);
-    await po.page.waitForLoadState("domcontentloaded");
+    await po.reloadPackagedRenderer();
     await po.navigation.goToChatTab();
     await expect(notice).toBeVisible({ timeout: Timeout.MEDIUM });
     await expect(

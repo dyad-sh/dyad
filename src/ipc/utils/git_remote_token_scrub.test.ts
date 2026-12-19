@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-let appRows: { path: string }[] = [];
+let appRows: { path: string; gitlabInstanceUrl?: string | null }[] = [];
 let appsBaseDir = "";
 
 vi.mock("@/db", () => ({
@@ -41,9 +41,107 @@ async function createAppWithGitConfig(
 ): Promise<string> {
   const configPath = path.join(appsBaseDir, appName, ".git", "config");
   await fs.mkdir(path.dirname(configPath), { recursive: true });
+  await fs.writeFile(
+    path.join(path.dirname(configPath), "HEAD"),
+    "ref: refs/heads/main\n",
+  );
   await fs.writeFile(configPath, configContents, "utf8");
   return configPath;
 }
+
+describe("apps that share a repository config", () => {
+  beforeEach(async () => {
+    appsBaseDir = await fs.mkdtemp(path.join(os.tmpdir(), "dyad-token-scrub-"));
+    appRows = [];
+  });
+
+  afterEach(async () => {
+    await fs.rm(appsBaseDir, { recursive: true, force: true });
+  });
+
+  it("scrubs the config of the repository an app lives in a subfolder of", async () => {
+    const configPath = await createAppWithGitConfig(
+      "monorepo",
+      [
+        '[remote "origin"]',
+        "\turl = https://gho_secret@github.com/owner/monorepo.git",
+        "",
+      ].join("\n"),
+    );
+    await fs.mkdir(path.join(appsBaseDir, "monorepo", "apps", "web"), {
+      recursive: true,
+    });
+    appRows = [{ path: path.join("monorepo", "apps", "web") }];
+
+    await scrubTokensFromRemotes();
+
+    expect(await fs.readFile(configPath, "utf8")).toContain(
+      "url = https://github.com/owner/monorepo.git",
+    );
+  });
+
+  it("leaves the repository around a deleted app's old folder alone", async () => {
+    const original = [
+      '[remote "origin"]',
+      "\turl = https://gho_mine@github.com/owner/unrelated.git",
+      "",
+    ].join("\n");
+    const configPath = await createAppWithGitConfig("unrelated", original);
+    // The app's folder is gone; only an unrelated checkout contains its path.
+    appRows = [{ path: path.join("unrelated", "deleted-app") }];
+
+    await scrubTokensFromRemotes();
+
+    expect(await fs.readFile(configPath, "utf8")).toBe(original);
+  });
+
+  it("scrubs a shared config once, for every app's managed hosts", async () => {
+    const configPath = await createAppWithGitConfig(
+      "main-checkout",
+      [
+        '[remote "origin"]',
+        "\turl = https://oauth2:one@gitlab.one.example/g/a.git",
+        '[remote "other"]',
+        "\turl = https://oauth2:two@gitlab.two.example/g/a.git",
+        "",
+      ].join("\n"),
+    );
+    // An imported linked worktree of the same repository.
+    const linkedGitDir = path.join(
+      appsBaseDir,
+      "main-checkout",
+      ".git",
+      "worktrees",
+      "linked",
+    );
+    await fs.mkdir(linkedGitDir, { recursive: true });
+    await fs.writeFile(path.join(linkedGitDir, "commondir"), "../..\n");
+    await fs.mkdir(path.join(appsBaseDir, "linked"));
+    await fs.writeFile(
+      path.join(appsBaseDir, "linked", ".git"),
+      `gitdir: ${linkedGitDir}\n`,
+    );
+    appRows = [
+      {
+        path: "main-checkout",
+        gitlabInstanceUrl: "https://gitlab.one.example",
+      },
+      { path: "linked", gitlabInstanceUrl: "https://gitlab.two.example" },
+    ];
+    const rename = vi.spyOn(fs, "rename");
+
+    try {
+      await scrubTokensFromRemotes();
+      expect(rename).toHaveBeenCalledTimes(1);
+    } finally {
+      rename.mockRestore();
+    }
+
+    const written = await fs.readFile(configPath, "utf8");
+    expect(written).toContain("url = https://gitlab.one.example/g/a.git");
+    expect(written).toContain("url = https://gitlab.two.example/g/a.git");
+  });
+});
 
 describe("scrubTokensFromRemotes", () => {
   beforeEach(async () => {

@@ -27,3 +27,21 @@ export const supabaseEdgeLogPollingHintDismissedAtom = atom(false);
 export const dismissedLegacySupabaseKeyAppIdsAtom = atom<ReadonlySet<number>>(
   new Set<number>(),
 );
+
+// Dismissal is per app and lasts for this renderer session. Reconnection remains
+// available outside chat, and restarting Dyad shows the reminder again.
+export const dismissedSupabaseReconnectionAppIdsAtom = atom<
+  ReadonlySet<number>
+>(new Set<number>());
+
+export const removeSupabaseReconnectionDismissalsAtom = atom(
+  null,
+  (get, set, appIds: readonly number[]) => {
+    const current = get(dismissedSupabaseReconnectionAppIdsAtom);
+    const remaining = new Set(current);
+    for (const appId of appIds) remaining.delete(appId);
+    if (remaining.size !== current.size) {
+      set(dismissedSupabaseReconnectionAppIdsAtom, remaining);
+    }
+  },
+);

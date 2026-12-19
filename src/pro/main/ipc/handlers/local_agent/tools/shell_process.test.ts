@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   runShellProcess,
@@ -86,9 +89,6 @@ describe("shell process", () => {
 it.skipIf(process.platform === "win32")(
   "cancellation stops a foreground descendant and preserves partial edits",
   async () => {
-    const fs = await import("node:fs/promises");
-    const os = await import("node:os");
-    const path = await import("node:path");
     const directory = await fs.mkdtemp(
       path.join(os.tmpdir(), "dyad-shell-cancel-"),
     );
@@ -214,4 +214,60 @@ it.skipIf(process.platform !== "win32")(
       expect(result.status).toBe(code === 0 ? "completed" : "failed");
     }
   },
+);
+
+it("runs Windows PowerShell with a process-scoped RemoteSigned execution policy", () => {
+  const { args } = shellInvocation("pnpm --version", "win32");
+  const policyIndex = args.indexOf("-ExecutionPolicy");
+  expect(policyIndex).toBeGreaterThan(-1);
+  expect(args[policyIndex + 1]).toBe("RemoteSigned");
+  expect(policyIndex).toBeLessThan(args.indexOf("-EncodedCommand"));
+});
+
+it.skipIf(process.platform !== "win32")(
+  "runs local .ps1 shims under a Restricted policy but not downloaded scripts",
+  async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "dyad-ps1-shim-"));
+    await fs.writeFile(
+      path.join(dir, "dyadlocalprobe.ps1"),
+      "Write-Output 'local-probe-ran'\n",
+    );
+    const downloaded = path.join(dir, "dyaddownloadedprobe.ps1");
+    await fs.writeFile(downloaded, "Write-Output 'downloaded-probe-ran'\n");
+    // The mark of the web that browsers attach to downloaded files.
+    await fs.writeFile(
+      `${downloaded}:Zone.Identifier`,
+      "[ZoneTransfer]\r\nZoneId=3\r\n",
+    );
+    const savedPath = process.env.PATH;
+    const savedPolicy = process.env.PSExecutionPolicyPreference;
+    // The spawned powershell.exe inherits this as its process-scope policy,
+    // so the test does not depend on the machine's own policy.
+    process.env.PATH = `${dir};${savedPath}`;
+    process.env.PSExecutionPolicyPreference = "Restricted";
+    const run = (command: string) =>
+      runShellProcess({
+        command,
+        cwd: dir,
+        timeoutMs: 20_000,
+        onOutput: vi.fn(),
+      });
+    try {
+      const local = await run("dyadlocalprobe");
+      expect(local.stdout).toContain("local-probe-ran");
+      expect(local.code).toBe(0);
+
+      const remote = await run("dyaddownloadedprobe");
+      expect(remote.stdout).not.toContain("downloaded-probe-ran");
+      expect(remote.stderr).toContain("PSSecurityException");
+      expect(remote.code).toBe(1);
+    } finally {
+      process.env.PATH = savedPath;
+      if (savedPolicy === undefined)
+        delete process.env.PSExecutionPolicyPreference;
+      else process.env.PSExecutionPolicyPreference = savedPolicy;
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  },
+  30_000,
 );

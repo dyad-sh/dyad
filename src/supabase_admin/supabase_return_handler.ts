@@ -76,6 +76,7 @@ export async function handleSupabaseOAuthReturn({
         },
         expiresIn,
         tokenTimestamp: Math.floor(Date.now() / 1000),
+        reconnectRequired: false,
       },
     });
   }

@@ -16,7 +16,15 @@ import { getDyadEngineBaseUrl } from "./dyad_engine_url";
 
 const logger = log.scope("cloud_sandbox_provider");
 
-const CLOUD_SANDBOX_EXCLUDED_DIRS = new Set(["node_modules", ".git", ".next"]);
+// `.dyad` holds Dyad's own metadata (media, plans, chat backups). The
+// repository's `info/exclude` may be all that ignores it (worktree isolation
+// writes it there), and `.gitignore` matching does not read that file.
+const CLOUD_SANDBOX_EXCLUDED_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  ".dyad",
+]);
 const CLOUD_SANDBOX_ROOT_ALLOWLIST = new Set([".env", ".env.local"]);
 
 type CloudSandboxFileBytes = Uint8Array;

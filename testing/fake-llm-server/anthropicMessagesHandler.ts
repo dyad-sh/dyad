@@ -1,7 +1,10 @@
 import { Request, Response } from "express";
 import fs from "fs";
 import path from "path";
-import { generateDump } from "./chatCompletionHandler";
+import {
+  generateDump,
+  workspaceIntegrationRepairFixture,
+} from "./chatCompletionHandler";
 import { resolveFixturesDir } from "./paths";
 import {
   extractLocalAgentFixture,
@@ -293,6 +296,15 @@ export const createAnthropicMessagesHandler =
         isSyntheticContinuationUserText(userTextContent))
     ) {
       localAgentFixture = findOriginalLocalAgentFixture(userMessages);
+    }
+    // Integration conflict repair resumes the chat with Dyad's own prompt.
+    // Tool results are separate user messages, so it stays the last real one.
+    if (
+      !localAgentFixture &&
+      Array.isArray(req.body?.tools) &&
+      req.body.tools.some((tool: any) => tool?.name === "write_file")
+    ) {
+      localAgentFixture = workspaceIntegrationRepairFixture(userTextContent);
     }
 
     if (

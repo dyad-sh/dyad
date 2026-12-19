@@ -65,8 +65,14 @@ import {
 } from "../utils/neon_utils";
 import {
   ensureNitroIfVite,
+  NITRO_SETUP_FILES,
   type EnsureNitroResult,
 } from "../utils/nitro_setup";
+import {
+  commitDyadSetupWhenFree,
+  readDyadSetupBaseline,
+  type DyadSetupBaseline,
+} from "../services/app_folder_setup_commit";
 import { getDyadAppPath, getUserDataPath } from "@/paths/paths";
 import path from "node:path";
 import { gitCurrentBranch } from "../utils/git_utils";
@@ -185,6 +191,38 @@ function withAppsLocked<T>(appIds: number[], fn: () => Promise<T>): Promise<T> {
   );
 }
 
+/**
+ * The Nitro server layer is written into the app's folder. When chats work in
+ * worktrees nothing commits it there, so they would never get it (their
+ * agent is still told the app has one) and every merge touching
+ * package.json or the Vite config would wait on it: commit it once this
+ * handler's claims are released. Not on failure: the setup was rolled back.
+ */
+function commitNitroSetupForChats(
+  appId: number,
+  nitroSetup: EnsureNitroResult | null,
+  baseline: DyadSetupBaseline | null,
+): void {
+  if (!nitroSetup?.files.length) return;
+  void commitDyadSetupWhenFree({
+    appId,
+    paths: nitroSetup.files,
+    message: "Set up the Nitro server layer for Neon",
+    baseline,
+  });
+}
+
+/**
+ * Read before the Nitro setup writes, so its commit leaves out files that
+ * already held the user's own edits.
+ */
+function readNitroSetupBaseline(
+  appId: number,
+  appPath: string,
+): Promise<DyadSetupBaseline | null> {
+  return readDyadSetupBaseline({ appId, appPath, paths: NITRO_SETUP_FILES });
+}
+
 async function restoreEnvFileSnapshot({
   appPath,
   snapshot,
@@ -234,6 +272,7 @@ export function registerNeonHandlers() {
     // Vite apps need a Nitro server layer to safely host server-only Neon code
     // (DATABASE_URL, neon client, auth secrets). Add it before any Neon API
     // calls so a Nitro failure won't orphan a Neon project.
+    const nitroBaseline = await readNitroSetupBaseline(appId, resolvedAppPath);
     const nitroSetup = await ensureNitroIfVite(resolvedAppPath);
     const nitroWarnings = nitroSetup.warningMessages;
     let nitroRolledBack = false;
@@ -416,6 +455,7 @@ export function registerNeonHandlers() {
         logger.info(
           `Successfully created Neon project: ${project.id} with main branch: ${mainBranch.id} and development branch: ${developmentBranch.id} for app ${appId}`,
         );
+        commitNitroSetupForChats(appId, nitroSetup, nitroBaseline);
         return {
           id: project.id,
           name: project.name,
@@ -693,6 +733,7 @@ export function registerNeonHandlers() {
 
     const envFileSnapshot = await readEnvFileIfExists({ appPath });
     let nitroSetup: EnsureNitroResult | null = null;
+    let nitroBaseline: DyadSetupBaseline | null = null;
 
     try {
       // Validate the Neon project exists and is accessible BEFORE installing
@@ -743,6 +784,7 @@ export function registerNeonHandlers() {
       }
 
       // Validate the branch choice before changing the app's files.
+      nitroBaseline = await readNitroSetupBaseline(appId, resolvedAppPath);
       nitroSetup = await ensureNitroIfVite(resolvedAppPath);
 
       await db
@@ -808,6 +850,7 @@ export function registerNeonHandlers() {
       logger.info(
         `Successfully linked Neon project ${projectId} to app ${appId}`,
       );
+      commitNitroSetupForChats(appId, nitroSetup, nitroBaseline);
       return {
         success: true,
         warning: combineWarnings(...nitroSetup.warningMessages, warning),

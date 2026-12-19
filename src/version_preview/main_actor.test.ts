@@ -19,6 +19,7 @@ const service = vi.hoisted(() => ({
   resolveOriginBranch: vi.fn(),
   run: vi.fn(),
   reconcile: vi.fn(),
+  finishInterruptedRestoreFork: vi.fn(async (): Promise<number | null> => null),
   validateCurrentRepository: vi.fn(),
   checkpointCurrentRepository: vi.fn(),
   settle: vi.fn(async () => undefined),
@@ -917,6 +918,66 @@ describe("version_preview main actor", () => {
     harness.clientB.dispose();
     harness.transport.dispose();
   });
+
+  it.each([
+    { forkedChatId: 42, expectedType: "closed" },
+    // Finishing the fork failed: the restore stays in recovery, as before.
+    { forkedChatId: null, expectedType: "restore-recovery-required" },
+  ])(
+    "finishes an interrupted restore-to-message's fork while reconciling (fork $forkedChatId)",
+    async ({ forkedChatId, expectedType }) => {
+      const restoreRecovery = {
+        preRestoreHead: "pre-restore-head",
+        preRestoreBranch: "main",
+        targetHead: "abc123",
+        nextStep: "chat-mutation" as const,
+        completedHead: "restore-commit",
+        repositoryOutcome: "target-applied" as const,
+        affectedChatId: 3,
+        fork: {
+          operationId: "restore-op",
+          chatId: 3,
+          messageId: 9,
+          isolatedBranch: "main",
+        },
+      };
+      persistence.load.mockReturnValue({
+        type: "restoring",
+        fallback: "closed",
+        session: {
+          appId: 7,
+          originBranch: null,
+          targetVersionId: null,
+          checkedOutVersionId: null,
+          exitIntent: { type: "none" },
+          selectedDiffFile: null,
+          isDiffVisible: false,
+        },
+        restoreRecovery,
+      });
+      service.finishInterruptedRestoreFork.mockResolvedValueOnce(forkedChatId);
+      service.reconcile.mockResolvedValue({
+        branch: "main",
+        headOid: "restore-commit",
+        isClean: true,
+      });
+      const harness = createHarness();
+      await harness.actorA.resync();
+      await flush();
+
+      expect(service.finishInterruptedRestoreFork).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ restoreRecovery }),
+      );
+      expect(harness.actorA.getSnapshot().state.type).toBe(expectedType);
+
+      harness.releaseA();
+      harness.releaseB();
+      harness.clientA.dispose();
+      harness.clientB.dispose();
+      harness.transport.dispose();
+    },
+  );
 
   it("reconciles retained restore recovery after the repository is repaired", async () => {
     const restoreRecovery = {

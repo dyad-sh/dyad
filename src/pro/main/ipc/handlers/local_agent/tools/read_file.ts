@@ -8,6 +8,7 @@ import {
   resolveTargetAppPath,
 } from "./resolve_app_context";
 import { resolveAttachmentLogicalPath } from "@/ipc/utils/media_path_utils";
+import { resolveAgentFilePath } from "./agent_file_path";
 import {
   AGENT_READ_FILE_TRUNCATION_NOTICE,
   boundAgentReadFileContent,
@@ -108,7 +109,12 @@ export const readFileTool: ToolDefinition<z.infer<typeof readFileSchema>> = {
   },
 
   execute: async (args, ctx: AgentContext) => {
-    const targetAppPath = resolveTargetAppPath(ctx, args.app_name);
+    const { root: targetAppPath, relativePath } = args.app_name
+      ? {
+          root: resolveTargetAppPath(ctx, args.app_name),
+          relativePath: args.path,
+        }
+      : resolveAgentFilePath(ctx, args.path);
     let fullFilePath: string;
     let attachmentIsDotenv = false;
     if (args.path.startsWith("attachments:")) {
@@ -126,7 +132,7 @@ export const readFileTool: ToolDefinition<z.infer<typeof readFileSchema>> = {
       fullFilePath = attachment.filePath;
       attachmentIsDotenv = isDotenvAttachment(attachment);
     } else {
-      fullFilePath = safeJoin(targetAppPath, args.path);
+      fullFilePath = safeJoin(targetAppPath, relativePath);
     }
 
     assertDyadInternalAccessAllowed({

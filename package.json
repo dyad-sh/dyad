@@ -1,6 +1,6 @@
 {
   "name": "dyad",
-  "version": "1.25.0-beta.1",
+  "version": "1.27.0-beta.1",
   "description": "Free, local, open-source AI app builder",
   "keywords": [],
   "license": "MIT",
@@ -48,6 +48,7 @@
     "eval": "cross-env NODE_OPTIONS=--no-deprecation vitest run --config vitest.eval.config.ts",
     "test": "node --test scripts/breakpad-symbol-url.test.mjs scripts/hydrate-electron.test.mjs scripts/pnpm-install-retry.test.mjs scripts/prepare-safe-storage-baseline.test.mjs scripts/promote-previous-beta.test.mjs scripts/start-supervisor.test.mjs scripts/copy-data-to-dev.test.mjs scripts/unauthorized-release-alert.test.mjs scripts/pr-review/validate-review.test.mjs scripts/pr-review/authorize-review-comment.test.mjs scripts/pr-review/review-tool-guard.test.mjs scripts/issue-triage/triage-comment.test.mjs scripts/issue-triage/prepare-context.test.mjs && cross-env NODE_OPTIONS=--no-deprecation VITE_CJS_IGNORE_WARNING=true vitest run",
     "test:watch": "cross-env NODE_OPTIONS=--no-deprecation VITE_CJS_IGNORE_WARNING=true vitest",
+    "test:live:neon": "cross-env DYAD_LIVE_NEON_REQUIRED=1 NODE_OPTIONS=--no-deprecation VITE_CJS_IGNORE_WARNING=true vitest run --project integration --no-file-parallelism src/ipc/handlers/__tests__/neon_live/ src/ipc/handlers/__tests__/neon_revert.live.integration.test.tsx",
     "test:live:supabase-logs": "cross-env DYAD_LIVE_SUPABASE_LOGS=1 vitest run --project integration src/ipc/handlers/__tests__/supabase_edge_logs.live.integration.test.ts",
     "test:ui": "cross-env NODE_OPTIONS=--no-deprecation VITE_CJS_IGNORE_WARNING=true vitest --ui",
     "extract-codebase": "ts-node scripts/extract-codebase.ts",
@@ -108,7 +109,7 @@
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/xterm": "^6.0.0",
     "ai": "^6.0.202",
-    "better-sqlite3": "^12.6.2",
+    "better-sqlite3": "13.1.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
@@ -137,7 +138,7 @@
     "lucide-react": "^0.487.0",
     "monaco-editor": "^0.52.2",
     "mustardscript": "^0.3.1",
-    "node-pty": "^1.1.0",
+    "node-pty": "1.2.0-beta.19",
     "perfect-freehand": "^1.2.2",
     "pg-schema-classifier": "file:packages/pg-schema-classifier",
     "posthog-js": "^1.265.1",
@@ -164,8 +165,8 @@
     "update-electron-app": "^3.1.2",
     "use-sync-external-store": "^1.6.0",
     "uuid": "^11.1.0",
-    "yaml": "^2.8.1",
     "ws": "^8.19.0",
+    "yaml": "^2.8.1",
     "zod": "^4.3.6"
   },
   "optionalDependencies": {
@@ -207,7 +208,7 @@
     "babel-plugin-react-compiler": "^1.0.0",
     "cross-env": "^7.0.3",
     "drizzle-kit": "^0.30.6",
-    "electron": "40.0.0",
+    "electron": "45.3.2",
     "esbuild": "^0.25.9",
     "eslint": "^8.57.1",
     "eslint-plugin-import": "^2.31.0",
@@ -226,5 +227,8 @@
   "engines": {
     "node": ">=24 <26"
   },
-  "productName": "dyad"
+  "productName": "dyad",
+  "overrides": {
+    "@electron/rebuild": "4.1.0"
+  }
 }

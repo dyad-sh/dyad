@@ -10,6 +10,7 @@ import path from "path";
 import { execSync, execFileSync } from "child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { Timeout } from "../../constants";
+import { hoverAppsIconUntil } from "./Navigation";
 
 export class AppManagement {
   constructor(
@@ -39,12 +40,22 @@ export class AppManagement {
       await telemetryLaterButton.click({ timeout: Timeout.MEDIUM });
     }
 
-    await this.page.getByRole("link", { name: "Apps" }).hover();
+    // On an app's page the Apps panel lists that app's chats, with a button
+    // back to the full list.
     const viewAllAppsButton = this.page.getByTestId("view-all-apps-button");
+    await this.page.getByRole("link", { name: "Apps" }).hover();
+    await hoverAppsIconUntil(
+      this.page,
+      async () =>
+        (await appListContainer.isVisible()) ||
+        (await viewAllAppsButton.isVisible()),
+      Timeout.MEDIUM,
+    );
     if (
-      await viewAllAppsButton.isVisible({ timeout: 1_000 }).catch(() => false)
+      !(await appListContainer.isVisible()) &&
+      (await viewAllAppsButton.isVisible())
     ) {
-      await viewAllAppsButton.click();
+      await viewAllAppsButton.click({ timeout: Timeout.SHORT });
     }
     await expect(appListContainer).toBeVisible({
       timeout: Timeout.MEDIUM,

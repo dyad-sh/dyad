@@ -3,7 +3,7 @@
  * Provides Electron app launching and PageObject initialization.
  */
 
-import { test as base, type TestInfo } from "@playwright/test";
+import { test as base, type Page, type TestInfo } from "@playwright/test";
 import * as eph from "electron-playwright-helpers";
 import { ElectronApplication, _electron as electron } from "playwright";
 import os from "os";
@@ -27,6 +27,19 @@ export interface ElectronConfig {
   showPnpmMinimumReleaseAgeWarning?: boolean;
   launchArgs?: string[];
   testTimeout?: number;
+}
+
+export async function waitForDyadWindow(electronApp: ElectronApplication) {
+  const page = await electronApp.firstWindow();
+  // Electron can expose the initial empty window before loading the app.
+  // The bridge is also available after the router replaces the entry URL.
+  await page.waitForFunction(
+    () =>
+      location.protocol === "file:" &&
+      document.readyState !== "loading" &&
+      typeof (window as any).electron?.ipcRenderer?.invoke === "function",
+  );
+  return page;
 }
 
 export async function launchElectronApp({
@@ -72,6 +85,12 @@ export async function launchElectronApp({
     });
     (electronApp as any).$dyadUserDataDir = userDataDir;
     (electronApp as any).$fakeLlmPort = fakeLlmPort;
+    try {
+      await waitForDyadWindow(electronApp);
+    } catch (error) {
+      await terminateElectronApp(electronApp);
+      throw error;
+    }
     return electronApp;
   } finally {
     if (sfwGitHubToken === undefined) {
@@ -310,7 +329,7 @@ export const test = base.extend<{
         console.log(`Electron app closed listener:`);
       });
 
-      electronApp.on("window", async (page) => {
+      function logWindow(page: Page) {
         const filename = page.url()?.split("/").pop();
         console.log(`Window opened: ${filename}`);
 
@@ -322,8 +341,11 @@ export const test = base.extend<{
         page.on("console", (msg) => {
           console.log(msg.text());
         });
-      });
+      }
 
+      // launchElectronApp already waited for the first window's preload.
+      electronApp.on("window", logWindow);
+      electronApp.windows().forEach(logWindow);
       await use(electronApp);
       if (electronConfig.postLaunchHook) {
         await electronConfig.postLaunchHook();

@@ -7,12 +7,16 @@ import {
   generateNeonMigrationStatements,
   detectDestructiveStatements,
   deriveDestructiveReasons,
+  fingerprintNeonSchema,
 } from "../utils/migration_utils";
 import {
   getAppWithNeonBranch,
   getProductionBranchId,
 } from "../utils/neon_utils";
-import { executeNeonStatementsInTransaction } from "../../neon_admin/neon_context";
+import {
+  executeNeonStatementsInTransaction,
+  getConnectionUri,
+} from "../../neon_admin/neon_context";
 import {
   storePreview,
   peekPreview,
@@ -38,6 +42,9 @@ export function registerMigrationHandlers() {
     logger.info(`Computing migration preview for app ${appId}`);
 
     const ctx = await prepareMigrationContext({ appId });
+    // Before the diff: if production changes in between, apply refuses a plan
+    // that may still be right, never runs one that's stale.
+    const prodSchemaFingerprint = await fingerprintNeonSchema(ctx.prodUri);
     const schemaDiffStatements = await generateNeonMigrationStatements({
       currentDatabaseUrl: ctx.prodUri,
       desiredDatabaseUrl: ctx.devUri,
@@ -52,7 +59,7 @@ export function registerMigrationHandlers() {
     const migrationId = storePreview(appId, statements, {
       projectId: ctx.projectId,
       prodBranchId: ctx.prodBranchId,
-      prodUpdatedAt: ctx.prodUpdatedAt,
+      prodSchemaFingerprint,
     });
 
     logger.info(
@@ -107,22 +114,30 @@ export function registerMigrationHandlers() {
 
     const { appData } = await getAppWithNeonBranch(appId);
     const projectId = appData.neonProjectId!;
-    const { branchId: prodBranchId, updatedAt: prodUpdatedAt } =
-      await getProductionBranchId(projectId);
+    const { branchId: prodBranchId } = await getProductionBranchId(projectId);
 
     // Reject the apply if the production target drifted between preview and
     // confirm: a different Neon project, a different default branch, or a
-    // newer `updated_at` on that branch all mean the SQL the user reviewed
-    // may not match what would run now.
+    // different schema on that branch all mean the SQL the user reviewed may
+    // not match what would run now.
     const target = stored.target;
     const projectChanged = target.projectId !== projectId;
     const branchChanged = target.prodBranchId !== prodBranchId;
-    const branchAdvanced = target.prodUpdatedAt !== prodUpdatedAt;
-    if (projectChanged || branchChanged || branchAdvanced) {
+    let schemaChanged = false;
+    if (!projectChanged && !branchChanged) {
+      const prodUri = await getConnectionUri({
+        projectId,
+        branchId: prodBranchId,
+        pooled: false,
+      });
+      schemaChanged =
+        target.prodSchemaFingerprint !== (await fingerprintNeonSchema(prodUri));
+    }
+    if (projectChanged || branchChanged || schemaChanged) {
       logger.warn(
         `Migration ${migrationId} for app ${appId} rejected: production target changed since preview (` +
           `project ${target.projectId}→${projectId}, branch ${target.prodBranchId}→${prodBranchId}, ` +
-          `updatedAt ${target.prodUpdatedAt}→${prodUpdatedAt})`,
+          `schema changed: ${schemaChanged})`,
       );
       throw new DyadError(
         "The production database changed since this migration was previewed. Please regenerate the preview before applying.",

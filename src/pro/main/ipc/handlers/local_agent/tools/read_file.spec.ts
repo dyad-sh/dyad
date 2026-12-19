@@ -191,6 +191,31 @@ line 5`;
   });
 
   describe("execute - full file read", () => {
+    it("reads above the app only within the repair worktree and keeps dotenv values redacted", async () => {
+      const appPath = path.join(testDir, "apps", "web");
+      await fs.promises.mkdir(appPath, { recursive: true });
+      await fs.promises.writeFile(path.join(testDir, ".env"), "TOKEN=secret");
+      const ctx = { ...mockContext, appPath };
+      const repair = { ...ctx, repairRepositoryPath: testDir };
+      const args = { path: "../../.env" };
+      await expect(readFileTool.execute(args, ctx)).rejects.toThrow(
+        /Unsafe path/,
+      );
+      await expect(readFileTool.execute(args, repair)).resolves.toBe(
+        "TOKEN=[redacted]",
+      );
+      await expect(
+        readFileTool.execute({ path: "../../../file.txt" }, repair),
+      ).rejects.toThrow(/Unsafe path/);
+      await expect(
+        readFileTool.execute({ path: "../../.git" }, repair),
+      ).rejects.toThrow(/Git metadata/);
+      repair.referencedApps.set("other", appPath);
+      await expect(
+        readFileTool.execute({ ...args, app_name: "other" }, repair),
+      ).rejects.toThrow(/Unsafe path/);
+    });
+
     it("reads entire file when no line range is specified", async () => {
       const result = await readFileTool.execute(
         { path: "test.txt" },

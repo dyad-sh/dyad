@@ -192,6 +192,7 @@ export function ChatList({
   // Delete dialog state
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [deleteChatId, setDeleteChatId] = useState<number | null>(null);
+  const [deleteChatAppId, setDeleteChatAppId] = useState<number | null>(null);
   const [deleteChatTitle, setDeleteChatTitle] = useState("");
 
   // search dialog state
@@ -342,8 +343,13 @@ export function ChatList({
     }
   };
 
-  const handleDeleteChatClick = (chatId: number, chatTitle: string) => {
+  const handleDeleteChatClick = (
+    chatId: number,
+    appId: number,
+    chatTitle: string,
+  ) => {
     setDeleteChatId(chatId);
+    setDeleteChatAppId(appId);
     setDeleteChatTitle(chatTitle);
     setIsDeleteDialogOpen(true);
   };
@@ -353,6 +359,7 @@ export function ChatList({
       await handleDeleteChat(deleteChatId);
       setIsDeleteDialogOpen(false);
       setDeleteChatId(null);
+      setDeleteChatAppId(null);
       setDeleteChatTitle("");
     }
   };
@@ -451,7 +458,7 @@ export function ChatList({
       }
       onRename={() => handleRenameChat(chat.id, chat.title || "")}
       onDelete={() =>
-        handleDeleteChatClick(chat.id, chat.title || t("newChat"))
+        handleDeleteChatClick(chat.id, chat.appId, chat.title || t("newChat"))
       }
       onActionsOpenChange={setIsDropdownOpen}
       favoriteButtonRef={(element) => {
@@ -612,6 +619,8 @@ export function ChatList({
         onOpenChange={setIsDeleteDialogOpen}
         onConfirmDelete={handleConfirmDelete}
         chatTitle={deleteChatTitle}
+        chatId={deleteChatId}
+        appId={deleteChatAppId}
       />
 
       {/* Chat Search Dialog */}

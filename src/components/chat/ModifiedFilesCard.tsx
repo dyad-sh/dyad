@@ -18,7 +18,7 @@ interface ModifiedFilesCardProps {
   onRetry: () => void;
   retryUnavailableReason?: string;
   isRetryLoading: boolean;
-  isAnyVersionMutationPending: boolean;
+  actionsDisabled: boolean;
 }
 
 function splitPath(filePath: string): { dir: string; name: string } {
@@ -46,7 +46,7 @@ export function ModifiedFilesCard({
   onRetry,
   retryUnavailableReason,
   isRetryLoading,
-  isAnyVersionMutationPending,
+  actionsDisabled,
 }: ModifiedFilesCardProps) {
   const { changes, loading, error } = useVersionChanges(appId, commitHash);
   const setPreviewMode = useSetAtom(previewModeAtom);
@@ -80,11 +80,6 @@ export function ModifiedFilesCard({
   // footer (the assistant turn produced a commit, so those affordances must stay
   // available); only the header + list are hidden.
   const hasChanges = !loading && !error && !!changes && changes.length > 0;
-
-  // Undo and Retry both revert/replace the same last generation, so while either
-  // is in flight both are disabled to prevent overlapping operations.
-  const actionsDisabled =
-    isUndoLoading || isRetryLoading || isAnyVersionMutationPending;
 
   const footer = (
     <div className="px-3 py-2 flex justify-end gap-2">

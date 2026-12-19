@@ -135,6 +135,9 @@ function beginRestore(
           messageId: event.messageId,
           restoreCodebase: event.restoreCodebase,
           targetBranch,
+          ...(event.expectedIsolatedTarget
+            ? { expectedIsolatedTarget: event.expectedIsolatedTarget }
+            : {}),
         };
   return {
     kind: "applied",

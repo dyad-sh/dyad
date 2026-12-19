@@ -14,6 +14,13 @@ export interface DeferredSupabaseFunctionSync {
   functionNames?: readonly string[];
   sharedModulesChanged?: boolean;
   sharedModulePaths?: readonly string[];
+  /**
+   * Whether the sync may delete deployed functions the app's folder lacks
+   * beyond the named ones (subject to the user's keep-extra-functions
+   * setting). Defaults to true. False when other chats' worktrees may have
+   * deployed functions the folder does not have yet.
+   */
+  pruneDanglingFunctions?: boolean;
 }
 
 interface PendingSync {
@@ -23,6 +30,8 @@ interface PendingSync {
   functionNames: Set<string>;
   sharedModulesChanged: boolean;
   sharedModulePaths: Set<string>;
+  /** False once any deferred sync asked not to prune. */
+  pruneDanglingFunctions: boolean;
 }
 
 const pendingByApp = new Map<number, PendingSync>();
@@ -73,6 +82,7 @@ export function deferSupabaseFunctionSyncForRecording(
       functionNames: new Set(),
       sharedModulesChanged: false,
       sharedModulePaths: new Set(),
+      pruneDanglingFunctions: true,
     };
     pendingByApp.set(appId, pending);
     // `done` settles after the session releases its coordinator claims.
@@ -86,6 +96,11 @@ export function deferSupabaseFunctionSyncForRecording(
   if (sync.sharedModulesChanged) pending.sharedModulesChanged = true;
   for (const modulePath of sync.sharedModulePaths ?? []) {
     pending.sharedModulePaths.add(modulePath);
+  }
+  // A merged sync prunes only if every deferred caller allowed it: one that
+  // did not (a worktree resync) knows other chats may need those functions.
+  if (sync.pruneDanglingFunctions === false) {
+    pending.pruneDanglingFunctions = false;
   }
   logger.info(
     `Deferred Supabase function sync for app ${appId} until its recording ends`,
@@ -103,13 +118,14 @@ export async function flushDeferredSupabaseFunctionSync(
   try {
     // Imported lazily: both Supabase modules import the management client,
     // which imports this one, and the database stays out of its load path.
-    const [utils, client, { db }, { apps }, { eq }] = await Promise.all([
-      import("./supabase_utils"),
-      import("./supabase_management_client"),
-      import("@/db"),
-      import("@/db/schema"),
-      import("drizzle-orm"),
-    ]);
+    const [utils, { reconcileSupabaseFunctions }, { db }, { apps }, { eq }] =
+      await Promise.all([
+        import("./supabase_utils"),
+        import("./supabase_function_reconcile"),
+        import("@/db"),
+        import("@/db/schema"),
+        import("drizzle-orm"),
+      ]);
     const app = await db.query.apps.findFirst({ where: eq(apps.id, appId) });
     if (!app || app.supabaseProjectId !== pending.supabaseProjectId) {
       logger.info(
@@ -120,49 +136,25 @@ export async function flushDeferredSupabaseFunctionSync(
     const appPath = getDyadAppPath(app.path);
     const skipPruneEdgeFunctions =
       readSettings().skipPruneEdgeFunctions ?? false;
-    const target = {
-      appId,
-      appPath,
-      supabaseProjectId: pending.supabaseProjectId,
-      supabaseOrganizationSlug: pending.organizationSlug,
-      skipPruneEdgeFunctions,
-    };
-    let errors: string[];
-    if (pending.allFunctions) {
-      errors = await utils.deployAllSupabaseFunctions(target);
-    } else {
-      const deploys: string[] = [];
-      errors = [];
-      for (const functionName of pending.functionNames) {
-        if (await utils.supabaseFunctionEntryExists(appPath, functionName)) {
-          deploys.push(functionName);
-        } else if (!skipPruneEdgeFunctions) {
-          try {
-            await client.deleteSupabaseFunction({
-              appId,
-              supabaseProjectId: pending.supabaseProjectId,
-              functionName,
-              organizationSlug: pending.organizationSlug,
-            });
-          } catch (error) {
-            if (isSupabaseFunctionSyncDeferred(error)) continue;
-            if ((error as { response?: Response })?.response?.status !== 404) {
-              errors.push(`delete ${functionName}: ${error}`);
-            }
-          }
-        }
-      }
-      if (deploys.length > 0 || pending.sharedModulesChanged) {
-        errors.push(
-          ...(await utils.deployAffectedSupabaseFunctions({
-            ...target,
-            sharedModulesChanged: pending.sharedModulesChanged,
-            changedSharedModulePaths: [...pending.sharedModulePaths],
-            pendingFunctionDeploys: deploys,
-          })),
-        );
-      }
-    }
+    const errors = pending.allFunctions
+      ? await utils.deployAllSupabaseFunctions({
+          appId,
+          appPath,
+          supabaseProjectId: pending.supabaseProjectId,
+          supabaseOrganizationSlug: pending.organizationSlug,
+          skipPruneEdgeFunctions:
+            skipPruneEdgeFunctions || !pending.pruneDanglingFunctions,
+        })
+      : await reconcileSupabaseFunctions({
+          appId,
+          supabaseProjectId: pending.supabaseProjectId,
+          organizationSlug: pending.organizationSlug,
+          skipPruneEdgeFunctions,
+          pruneDanglingFunctions: pending.pruneDanglingFunctions,
+          functionNames: [...pending.functionNames],
+          sharedModulesChanged: pending.sharedModulesChanged,
+          sharedModulePaths: [...pending.sharedModulePaths],
+        });
     if (errors.length > 0) {
       logger.warn(
         `Deferred Supabase function sync for app ${appId} had errors: ${errors.join(", ")}`,

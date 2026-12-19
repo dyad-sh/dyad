@@ -53,6 +53,15 @@ const persistedFallbackSchema = z.discriminatedUnion("type", [
     .strict(),
 ]);
 
+const restoreForkSchema = z
+  .object({
+    operationId: z.string().min(1),
+    chatId: z.number().int().positive(),
+    messageId: z.number().int().positive(),
+    isolatedBranch: z.string().min(1).nullable(),
+  })
+  .strict();
+
 const restoreRecoverySchema = z.union([
   z
     .object({
@@ -60,6 +69,7 @@ const restoreRecoverySchema = z.union([
       preRestoreBranch: z.string().min(1).nullable(),
       targetHead: z.string().min(1).nullable(),
       affectedChatId: z.number().int().positive().optional(),
+      fork: restoreForkSchema.optional(),
       nextStep: z.enum([
         "preparing",
         "preserve-dirty-tree",
@@ -78,6 +88,7 @@ const restoreRecoverySchema = z.union([
       completedHead: z.string().min(1),
       repositoryOutcome: z.literal("target-applied"),
       affectedChatId: z.number().int().positive().optional(),
+      fork: restoreForkSchema.optional(),
       nextStep: z.enum(["chat-mutation", "completed"]),
     })
     .strict(),
@@ -85,6 +96,7 @@ const restoreRecoverySchema = z.union([
     .object({
       repositoryOutcome: z.literal("unchanged"),
       affectedChatId: z.number().int().positive().optional(),
+      fork: restoreForkSchema.optional(),
       nextStep: z.enum(["chat-mutation", "completed"]),
     })
     .strict(),

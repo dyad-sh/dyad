@@ -1,8 +1,13 @@
+import { randomUUID } from "node:crypto";
+import { WORKSPACE_REPAIR_INTENT_PREFIX } from "@/shared/workspace_repair_turn";
 import { remoteMachineHost } from "@/ipc/services/distributed_machine_actor_host";
 import { deleteChatJournals } from "./chat_journal_cleanup";
 import { computeChatTurnPayloadHash } from "@/ipc/utils/chat_turn_intent_hash";
 import { chatStreamDefinition } from "@/chat_stream/definition";
-import { getIntentAcceptance } from "@/chat_stream/persistence";
+import {
+  awaitWorkspaceRepairIntent,
+  getIntentAcceptance,
+} from "@/chat_stream/persistence";
 import { canCancelChatStreamPhase } from "@/chat_stream/transition";
 import {
   chatStreamKey,
@@ -64,8 +69,14 @@ export async function deleteOwnedChatAfterSettlingActors(
     releaseSubagents = await settleSubagentsForChatDeletion(chatId);
     await settleChatActorsForDeletion(chatId);
     await deleteChatJournals(chatId);
+    // The chat's isolated workspace goes with it, removed only once the
+    // chat's row is deleted. Only a fully merged branch is deleted, so
+    // unmerged commits stay reachable in the repository.
+    const { chatWorkspaceService } = await import("./chat_workspace_service");
+    const removeWorkspace = chatWorkspaceService.prepareChatDeletion(chatId);
     await db.delete(chats).where(eq(chats.id, chatId));
     entityDisposalBus.publish({ kind: "chat", id: chatId });
+    await removeWorkspace();
   } finally {
     releaseSubagents?.();
     releaseSubagentAdmission();
@@ -223,6 +234,7 @@ export async function beginAppChatActorMutation(
 export async function dispatchChatIntentAndWait(
   intent: SerializableChatTurnIntent,
   signal?: AbortSignal,
+  waitFor: "acceptance" | "completion" = "acceptance",
 ): Promise<"accepted" | "rejected"> {
   signal?.throwIfAborted();
   // Main-owned follow-ups and plan turns bypass remote authorization, so they
@@ -233,46 +245,62 @@ export async function dispatchChatIntentAndWait(
     chatStreamDefinition,
     chatStreamKey(intent.chatId),
   );
-  const settled = new Promise<"accepted" | "rejected">((resolve, reject) => {
+  return new Promise<"accepted" | "rejected">((resolve, reject) => {
+    const finish = (result: "accepted" | "rejected") => {
+      unsubscribe();
+      signal?.removeEventListener("abort", abort);
+      resolve(result);
+    };
     const abort = () => {
       unsubscribe();
       reject(signal?.reason);
     };
     const inspect = () => {
       const snapshot = actor.getSnapshot();
-      const acceptance = snapshot.lastAcceptance;
-      const persistedAcceptance = getIntentAcceptance(intent.intentId);
+      const acceptance =
+        snapshot.lastAcceptance?.intentId === intent.intentId
+          ? snapshot.lastAcceptance.acceptance
+          : undefined;
+      const completed = snapshot.lastCompletion?.intentId === intent.intentId;
+      if (waitFor === "completion" && completed) {
+        finish(
+          snapshot.lastCompletion?.outcome === "completed"
+            ? "accepted"
+            : "rejected",
+        );
+        return;
+      }
+      const stored = getIntentAcceptance(intent.intentId);
       if (
-        (acceptance?.intentId === intent.intentId &&
-          acceptance.acceptance === "message-accepted") ||
-        (acceptance?.intentId === intent.intentId &&
-          acceptance.acceptance === "replayed") ||
-        persistedAcceptance === "message-accepted"
+        waitFor === "acceptance" &&
+        (acceptance === "message-accepted" ||
+          acceptance === "replayed" ||
+          stored === "message-accepted")
       ) {
-        unsubscribe();
-        signal?.removeEventListener("abort", abort);
-        resolve("accepted");
+        finish("accepted");
       } else if (
-        (acceptance?.intentId === intent.intentId &&
-          acceptance.acceptance === "rejected") ||
-        persistedAcceptance === "rejected" ||
-        snapshot.lastCompletion?.intentId === intent.intentId
+        acceptance === "rejected" ||
+        stored === "rejected" ||
+        completed
       ) {
-        unsubscribe();
-        signal?.removeEventListener("abort", abort);
-        resolve("rejected");
+        finish("rejected");
       }
     };
     const unsubscribe = actor.subscribe(inspect);
     signal?.addEventListener("abort", abort, { once: true });
-    inspect();
+    try {
+      inspect();
+      actor.send({
+        type: "SUBMIT",
+        intent,
+        observedStopPolicyVersion: actor.getSnapshot().stopPolicyVersion,
+      });
+    } catch (error) {
+      unsubscribe();
+      signal?.removeEventListener("abort", abort);
+      reject(error);
+    }
   });
-  actor.send({
-    type: "SUBMIT",
-    intent,
-    observedStopPolicyVersion: actor.getSnapshot().stopPolicyVersion,
-  });
-  return settled;
 }
 
 export async function dispatchPlanImplementationTurn(input: {
@@ -313,6 +341,55 @@ export async function dispatchPlanImplementationTurn(input: {
   }
   if (getIntentAcceptance(intentId) !== "message-accepted") {
     throw new Error("Implementation turn acceptance was not committed");
+  }
+}
+
+/**
+ * Resumes a chat so its agent can resolve conflicts left by combining the
+ * chat's isolated workspace with the target branch. Resolves once the turn is
+ * finished or rejected, including cancellation before the workspace is acquired.
+ */
+export async function dispatchWorkspaceRepairTurn(input: {
+  workspaceId: number;
+  chatId: number;
+  appId: number;
+  prompt: string;
+  requestedChatMode: "build" | "local-agent";
+  signal?: AbortSignal;
+}): Promise<void> {
+  const operationId = randomUUID();
+  const withoutHash = {
+    schemaVersion: 1 as const,
+    intentId: `${WORKSPACE_REPAIR_INTENT_PREFIX}${input.workspaceId}:${operationId}`,
+    chatId: input.chatId,
+    appId: input.appId,
+    invocationRef: {
+      kind: "chat-stream" as const,
+      entityKey: input.chatId,
+      operationId,
+    },
+    prompt: input.prompt,
+    selectedComponents: [],
+    requestedChatMode: input.requestedChatMode,
+    owner: {
+      kind: "workspace-integration" as const,
+      workspaceId: input.workspaceId,
+    },
+  };
+  // Only while Dyad waits for it: once the repair is released (the signal
+  // aborts), a turn still queued behind a paused queue can be removed.
+  const release = awaitWorkspaceRepairIntent(withoutHash.intentId);
+  try {
+    await dispatchChatIntentAndWait(
+      {
+        ...withoutHash,
+        payloadHash: computeChatTurnPayloadHash(withoutHash),
+      },
+      input.signal,
+      "completion",
+    );
+  } finally {
+    release();
   }
 }
 

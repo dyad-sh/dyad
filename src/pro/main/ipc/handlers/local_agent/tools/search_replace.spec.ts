@@ -33,8 +33,9 @@ vi.mock("electron-log", () => ({
   },
 }));
 
-// Mock path utils
-vi.mock("@/ipc/utils/path_utils", () => ({
+// Mock path utils; repair scoping (`resolveRepairScopedPath`) stays real.
+vi.mock("@/ipc/utils/path_utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ipc/utils/path_utils")>()),
   safeJoin: (base: string, path: string) => `${base}/${path}`,
   assertMutationPathAllowed: vi.fn().mockResolvedValue("test.ts"),
 }));
@@ -186,6 +187,35 @@ describe("searchReplaceTool", () => {
         appPath: "/test/app",
         relativePath: "self/test.ts",
       });
+    });
+
+    it("edits a conflict above a nested app in the repair worktree, not the app folder", async () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.promises.readFile).mockResolvedValue(
+        '"lockfileVersion": 2\n',
+      );
+
+      await searchReplaceTool.execute(
+        {
+          file_path: "../../package-lock.json",
+          old_string: '"lockfileVersion": 2',
+          new_string: '"lockfileVersion": 3',
+        },
+        {
+          ...mockContext,
+          appPath: "/test/worktree/apps/web",
+          repairRepositoryPath: "/test/worktree",
+        },
+      );
+
+      expect(assertMutationPathAllowed).toHaveBeenCalledWith({
+        appPath: "/test/worktree",
+        relativePath: "package-lock.json",
+      });
+      expect(fs.promises.writeFile).toHaveBeenCalledWith(
+        "/test/worktree/package-lock.json",
+        '"lockfileVersion": 3\n',
+      );
     });
 
     it("deduplicates deferred function deploys through the root callback", async () => {

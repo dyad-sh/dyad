@@ -263,8 +263,34 @@ describe("deleteFileTool", () => {
         appId: 1,
         supabaseProjectId: "project-id",
         functionName: "hello-world",
+        appPath: "/test/app",
         organizationSlug: null,
       });
+    });
+
+    it("deletes an isolated worktree's function under the worktree's key", async () => {
+      vi.mocked(fs.lstatSync).mockReturnValue({
+        isDirectory: () => false,
+        isSymbolicLink: () => false,
+      } as any);
+
+      await deleteFileTool.execute(
+        { path: "supabase/functions/hello-world/index.ts" },
+        {
+          ...mockContext,
+          supabaseProjectId: "project-id",
+          workspaceCoordinationKey: 1_000_000_007,
+        },
+      );
+
+      // The key makes a recording refuse the deletion instead of deferring
+      // it to a sync that would redeploy the app folder's copy.
+      expect(deleteSupabaseFunction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          appPath: "/test/app",
+          workspaceKey: 1_000_000_007,
+        }),
+      );
     });
 
     it("defers an Implementer's remote function deletion to the root", async () => {

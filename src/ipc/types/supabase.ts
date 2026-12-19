@@ -479,7 +479,8 @@ export const supabaseContracts = {
   fakeConnectAndSetProject: defineContract({
     channel: "supabase:fake-connect-and-set-project",
     input: z.object({
-      appId: z.number(),
+      // Omitted by surfaces with no app (Settings), which only reconnect.
+      appId: z.number().optional(),
       fakeProjectId: z.string(),
     }),
     output: z.void(),

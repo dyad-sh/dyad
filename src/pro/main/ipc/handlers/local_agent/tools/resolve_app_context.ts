@@ -1,5 +1,6 @@
 import path from "node:path";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
+import { isGitMetadataPath } from "@/ipc/utils/path_utils";
 import type { AgentContext } from "./types";
 
 /**
@@ -93,14 +94,9 @@ export function assertDyadInternalAccessAllowed({
   const relativeFromApp = path.relative(targetAppPath, fullFilePath);
   // Git metadata can contain credential-bearing remotes and extra headers.
   // Apply the same rule to lexical paths and the reader's canonical-path check.
-  if (
-    relativeFromApp
-      .replace(/\\/g, "/")
-      .split("/")
-      .some((part) => part.toLowerCase() === ".git")
-  ) {
+  if (isGitMetadataPath(relativeFromApp)) {
     throw new DyadError(
-      "Cannot read Git metadata through file tools.",
+      "Cannot access Git metadata through file tools.",
       DyadErrorKind.Validation,
     );
   }

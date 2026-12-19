@@ -118,6 +118,28 @@ export function assertChatTurnPayloadHash(
   }
 }
 
+// Merge-conflict repair turns the integration queue is still waiting for.
+// The workspace stays in conflict repair (and its worktree undeletable) until
+// such a turn settles, so it is never dropped from the queue. Once Dyad stops
+// waiting (the conflict was resolved another way, or the repair was
+// released), a leftover entry is an ordinary removable one.
+const awaitedWorkspaceRepairIntents = new Set<string>();
+
+/** Keeps a queued repair turn in the queue until the returned release runs. */
+export function awaitWorkspaceRepairIntent(intentId: string): () => void {
+  awaitedWorkspaceRepairIntents.add(intentId);
+  return () => {
+    awaitedWorkspaceRepairIntents.delete(intentId);
+  };
+}
+
+function isAwaitedWorkspaceRepair(intent: SerializableChatTurnIntent): boolean {
+  return (
+    intent.owner?.kind === "workspace-integration" &&
+    awaitedWorkspaceRepairIntents.has(intent.intentId)
+  );
+}
+
 export function toQueueEntry(
   intent: SerializableChatTurnIntent,
 ): ChatQueueEntry {
@@ -134,7 +156,8 @@ export function toQueueEntry(
     editable: intent.owner === undefined,
     removable:
       intent.owner?.kind !== "plan-handoff" &&
-      intent.owner?.kind !== "review-remediation",
+      intent.owner?.kind !== "review-remediation" &&
+      !isAwaitedWorkspaceRepair(intent),
   };
 }
 
@@ -820,6 +843,15 @@ export async function mutateChatQueue(
     ) {
       throw new DyadError(
         "Plan implementation turns cannot be removed while their handoff is active",
+        DyadErrorKind.Precondition,
+      );
+    }
+    if (
+      mutation.type === "remove" &&
+      selected.some(({ record }) => isAwaitedWorkspaceRepair(record.intent))
+    ) {
+      throw new DyadError(
+        "Merge-conflict repair turns cannot be removed while Dyad is waiting for them",
         DyadErrorKind.Precondition,
       );
     }

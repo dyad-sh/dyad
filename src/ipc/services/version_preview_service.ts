@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import log from "electron-log";
 import fs from "node:fs";
 import path from "node:path";
 import { db } from "@/db";
@@ -10,7 +11,12 @@ import {
 } from "@/ipc/utils/app_git_repository";
 import type { VersionCommandResult } from "@/ipc/types";
 import { getDyadAppPath } from "@/paths/paths";
-import type { PreviewCommand, RestoreRecovery } from "@/version_preview/state";
+import {
+  isRestoreRecoveryFlowState,
+  type PreviewCommand,
+  type PreviewState,
+  type RestoreRecovery,
+} from "@/version_preview/state";
 import type { CurrentRepositoryAssessment } from "@/version_preview/state";
 import {
   getCurrentCommitHash,
@@ -25,6 +31,7 @@ import {
   readAppResource,
 } from "./app_operation_coordinator";
 import { versionPreviewHandlerService } from "../handlers/version_handlers";
+import { releaseStaleRebuiltVersions } from "./isolated_restore_target";
 import { versionPreviewPresentationService } from "./version_preview_presentation_service";
 import {
   beginAppChatActorMutation,
@@ -36,6 +43,7 @@ import {
 } from "../handlers/chat_stream_handlers";
 
 const NO_BRANCH = "<no-branch>";
+const logger = log.scope("version_preview_service");
 
 export type CurrentRepositoryValidation =
   | {
@@ -119,6 +127,8 @@ export class VersionPreviewService {
               messageId: command.messageId,
               restoreCodebase: command.restoreCodebase,
               targetBranchName: command.targetBranch ?? undefined,
+              expectedIsolatedTarget: command.expectedIsolatedTarget,
+              operationId,
             },
             operationId
               ? versionPreviewPresentationService.originEndpointFor(operationId)
@@ -129,6 +139,56 @@ export class VersionPreviewService {
         break;
     }
     return this.track(command.appId, operation);
+  }
+
+  /**
+   * Finishes a restore-to-message that restored the app's code but stopped
+   * (a restart, or a failed chat step) before it reported its forked chat:
+   * finds the fork by the restore's operation id, or creates it. Returns its
+   * id, or null when the state has no such restore or finishing failed
+   * (the restore then stays in recovery, as before).
+   */
+  async finishInterruptedRestoreFork(
+    appId: number,
+    state: PreviewState,
+  ): Promise<number | null> {
+    const interrupted =
+      state.type === "restoring" || isRestoreRecoveryFlowState(state);
+    if (!interrupted) return null;
+    // A rebuilt version the restore kept reachable is no longer needed: if
+    // the code was restored, its revert commit holds the same files.
+    await db.query.apps
+      .findFirst({ columns: { path: true }, where: eq(apps.id, appId) })
+      .then((app) =>
+        app ? releaseStaleRebuiltVersions(getDyadAppPath(app.path)) : undefined,
+      )
+      .catch((error) =>
+        logger.warn(
+          `Could not release rebuilt versions for app ${appId}`,
+          error,
+        ),
+      );
+    const recovery = state.restoreRecovery;
+    if (
+      !recovery?.fork ||
+      !("completedHead" in recovery) ||
+      recovery.nextStep !== "chat-mutation"
+    ) {
+      return null;
+    }
+    try {
+      return await versionPreviewHandlerService.finishRestoreFork({
+        appId,
+        fork: recovery.fork,
+        completedHead: recovery.completedHead,
+      });
+    } catch (error) {
+      logger.warn(
+        `Could not finish the fork of interrupted restore ${recovery.fork.operationId} for app ${appId}`,
+        error,
+      );
+      return null;
+    }
   }
 
   resolveOriginBranch(appId: number): Promise<{ branch: string | null }> {

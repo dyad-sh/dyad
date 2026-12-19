@@ -447,6 +447,7 @@ export const LanguageSchema = z.enum([
   "de",
   "pt-BR",
   "tr",
+  "ar",
 ]);
 export type Language = z.infer<typeof LanguageSchema>;
 

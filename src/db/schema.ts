@@ -641,7 +641,11 @@ export const chatWorkspaces = sqliteTable(
      * this commit.
      */
     lastIntegratedCommit: text("last_integrated_commit").notNull(),
-    /** Last user activity, independent of integration and other maintenance. */
+    /**
+     * Last user activity, independent of integration and other maintenance.
+     * Set when the workspace is created and backfilled at startup for rows
+     * that predate this column. A NULL row is never treated as idle.
+     */
     lastActiveAt: integer("last_active_at", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp" })
       .notNull()

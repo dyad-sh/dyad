@@ -273,6 +273,7 @@ describe("useAppOutputSubscription", () => {
 
 describe("useRunApp remote intents", () => {
   it("refreshes workspace activity for manual starts and restarts only", async () => {
+    mocks.preparePreview.mockClear();
     const id = 1_000_000_007;
     const { Wrapper } = makeWrapper(id);
     const hook = renderHook(() => useRunApp(id), { wrapper: Wrapper });
@@ -284,6 +285,52 @@ describe("useRunApp remote intents", () => {
     });
     expect(mocks.preparePreview).toHaveBeenCalledTimes(2);
     expect(mocks.preparePreview).toHaveBeenCalledWith({ runtimeAppId: id });
+  });
+
+  it("shows a failed workspace restore instead of dropping the start silently", async () => {
+    mocks.preparePreview.mockReset();
+    mocks.showError.mockReset();
+    const error = new Error("Workspace preview is unavailable");
+    mocks.preparePreview.mockRejectedValueOnce(error);
+    const id = 1_000_000_008;
+    const { manager, Wrapper } = makeWrapper(id);
+    const dispatch = vi.spyOn(manager, "applyPublicSettlement");
+    const hook = renderHook(() => useRunApp(id), { wrapper: Wrapper });
+    await act(async () => {
+      await hook.result.current.runApp(id);
+    });
+    expect(mocks.showError).toHaveBeenCalledWith(error);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("reports loading across hooks and ignores a second click while the worktree is prepared", async () => {
+    mocks.preparePreview.mockReset();
+    let finish!: () => void;
+    mocks.preparePreview.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const id = 1_000_000_009;
+    const { Wrapper } = makeWrapper(id);
+    const hook = renderHook(
+      () => ({ toolbar: useRunApp(id), panel: useRunApp(id) }),
+      { wrapper: Wrapper },
+    );
+    let first!: Promise<void>;
+    act(() => {
+      first = hook.result.current.toolbar.restartApp();
+    });
+    expect(hook.result.current.panel.loading).toBe(true);
+    await act(async () => {
+      await hook.result.current.toolbar.restartApp();
+    });
+    expect(mocks.preparePreview).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finish();
+      await first;
+    });
+    expect(hook.result.current.panel.loading).toBe(false);
   });
   it("dispatches start, restart, stop, and rebuild through the remote actor", async () => {
     const { connection, Wrapper } = makeWrapper(1);

@@ -77,6 +77,7 @@ import {
 } from "@/ipc/utils/cloud_sandbox_provider";
 import {
   processCounter,
+  recordServedUrl,
   removeAppIfCurrentProcess,
   removeDockerVolumesForApp,
   runningApps,
@@ -1217,6 +1218,7 @@ function listenToProcess({
       const urlMatch = message.match(/(https?:\/\/localhost:\d+\/?)/);
       if (urlMatch) {
         const originalUrl = urlMatch[1];
+        recordServedUrl(appId, originalUrl);
         // The dev-server URL appearing means the install phase completed
         // successfully — the one point in the `install && dev` chain where
         // ignored builds can be read and recorded.

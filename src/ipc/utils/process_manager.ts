@@ -134,16 +134,17 @@ function isWindows(): boolean {
  * Kills a running process with its child processes
  * @param process The child process to kill
  * @param pid The process ID
- * @returns A promise that resolves when the process is closed or timeout
+ * @returns A promise that resolves when the process is closed or timeout:
+ *   true once `close` was observed, false on an error or the timeout.
  */
-export function killProcess(process: ChildProcess): Promise<void> {
-  return new Promise<void>((resolve) => {
+export function killProcess(process: ChildProcess): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
     // Add timeout to prevent hanging
     const timeout = setTimeout(() => {
       logger.warn(
         `Timeout waiting for process (PID: ${process.pid}) to close. Force killing may be needed.`,
       );
-      resolve();
+      resolve(false);
     }, 5000); // 5-second timeout
 
     process.on("close", (code, signal) => {
@@ -151,7 +152,7 @@ export function killProcess(process: ChildProcess): Promise<void> {
       logger.info(
         `Received 'close' event for process (PID: ${process.pid}) with code ${code}, signal ${signal}.`,
       );
-      resolve();
+      resolve(true);
     });
 
     // Handle potential errors during kill/close sequence
@@ -160,7 +161,7 @@ export function killProcess(process: ChildProcess): Promise<void> {
       logger.error(
         `Error during stop sequence for process (PID: ${process.pid}): ${err.message}`,
       );
-      resolve();
+      resolve(false);
     });
 
     // Ensure PID exists before attempting to kill
@@ -290,6 +291,47 @@ export function removeDockerVolumesForApp(appId: number): Promise<void> {
 }
 
 /**
+ * Whether a process had already closed before `killProcess` listened: it
+ * exited and every pipe it shared reached EOF. A descendant that inherited
+ * those pipes keeps them open, so this stays false while it lives.
+ */
+function hasClosed(child: ChildProcess): boolean {
+  return (
+    (child.exitCode !== null || child.signalCode !== null) &&
+    [child.stdout, child.stderr].every((stream) => !stream || stream.destroyed)
+  );
+}
+
+// A host runtime's last loopback serving port, kept after it stops. A custom
+// start command may serve away from the deterministic port, and a
+// descendant that survived its stop keeps serving there.
+const servedPorts = new Map<number, number>();
+
+export function recordServedUrl(appId: number, url: string): void {
+  const port = loopbackPort(url);
+  if (port !== null) servedPorts.set(appId, port);
+}
+
+export function getServedPorts(appId: number): number[] {
+  const running = runningApps.get(appId)?.originalUrl;
+  return [servedPorts.get(appId), running ? loopbackPort(running) : null]
+    .filter((port): port is number => typeof port === "number")
+    .filter((port, index, ports) => ports.indexOf(port) === index);
+}
+
+function loopbackPort(url: string): number | null {
+  try {
+    const { hostname, port } = new URL(url);
+    return port &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(hostname.toLowerCase())
+      ? Number(port)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Stops an app based on its RunningAppInfo (container vs host) and removes it from the running map.
  *
  * Pass `recordingOwnedRestart` when the stop is part of a recording's own
@@ -322,17 +364,19 @@ export async function stopAppByInfo(
       await stopDockerContainer(containerName);
     } else if (appInfo.process) {
       const child = appInfo.process;
-      await killProcess(child);
+      const closed = (await killProcess(child)) || hasClosed(child);
       // A timed-out stop must not orphan a workspace process. The idle
       // sweep may need to delete its checkout after the ordinary preview GC.
+      // That includes a wrapper shell that exited while the dev server it
+      // started still holds its pipes: the escalation cannot confirm that
+      // one, so the stop fails and the runtime stays registered.
       if (
         isWorkspaceRuntimeId(appId) &&
-        child.exitCode === null &&
-        child.signalCode === null
+        child.pid &&
+        !closed &&
+        !(await forceKillProcessTree(child))
       ) {
-        if (!(await forceKillProcessTree(child))) {
-          throw new Error(`Could not stop workspace preview ${appId}`);
-        }
+        throw new Error(`Could not stop workspace preview ${appId}`);
       }
     }
 
@@ -441,12 +485,16 @@ const IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 
 // Preview selection belongs to a window. Switching a second window must
 // never unprotect the first one's runtime. Key zero is the headless host.
-const selectedPreviews = new Map<number, number>();
+// A selected preview is protected from the ten-minute GC on every tab, as
+// before. Only a visible one (Preview tab, open panel, shown window) also
+// defers the idle-hour workspace cleanup.
+const selectedPreviews = new Map<number, { appId: number; visible: boolean }>();
 const observedWindows = new WeakSet<WebContents>();
 
 export function setCurrentlySelectedAppId(
   appId: number | null,
   sender?: WebContents,
+  { visible = true }: { visible?: boolean } = {},
 ): void {
   const id = sender?.id ?? 0;
   if (sender && !observedWindows.has(sender)) {
@@ -457,7 +505,7 @@ export function setCurrentlySelectedAppId(
   }
   clearPreviewSelection(id);
   if (appId !== null) {
-    selectedPreviews.set(id, appId);
+    selectedPreviews.set(id, { appId, visible });
     updateAppLastViewed(appId);
   }
 }
@@ -465,11 +513,19 @@ export function setCurrentlySelectedAppId(
 function clearPreviewSelection(id: number): void {
   const previous = selectedPreviews.get(id);
   selectedPreviews.delete(id);
-  if (previous !== undefined) updateAppLastViewed(previous);
+  if (previous !== undefined) updateAppLastViewed(previous.appId);
 }
 
 export function isPreviewSelected(appId: number): boolean {
-  return [...selectedPreviews.values()].includes(appId);
+  return [...selectedPreviews.values()].some(
+    (selection) => selection.appId === appId,
+  );
+}
+
+export function isPreviewVisible(appId: number): boolean {
+  return [...selectedPreviews.values()].some(
+    (selection) => selection.appId === appId && selection.visible,
+  );
 }
 
 function isPreviewInUse(appId: number): boolean {

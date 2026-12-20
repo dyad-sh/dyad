@@ -10,7 +10,8 @@ import {
   removeLinkedWorktree,
 } from "@/ipc/utils/git_worktree_utils";
 import {
-  isPreviewSelected,
+  getServedPorts,
+  isPreviewVisible,
   runningApps,
   stopAppByInfo,
 } from "@/ipc/utils/process_manager";
@@ -32,6 +33,26 @@ import { publishWorkspaceChanged } from "./workspace_events";
 const logger = log.scope("workspace_cleanup");
 const IDLE_MS = 60 * 60 * 1000;
 
+// Ignored output that installs, dev servers and builds regenerate. Git
+// reports a fully ignored directory once, with a trailing slash, so these
+// match at any depth without descending into it.
+const REGENERABLE_DIRECTORY =
+  /(^|\/)(node_modules|\.next|\.nuxt|\.output|\.svelte-kit|\.astro|\.turbo|\.vite|\.cache|\.parcel-cache|dist|build|out)\/$/;
+const REGENERABLE_FILE = /(^|\/)(next-env\.d\.ts|[^/]+\.tsbuildinfo)$/;
+
+// A stopped checkout kept for its contents is not rescanned every minute,
+// only once its activity or integration result changes. Skipping a scan can
+// only keep a checkout longer, never remove one.
+const keptCheckouts = new Map<number, string>();
+
+function keepKey(workspace: ChatWorkspaceRow): string {
+  return [
+    workspace.lastActiveAt?.getTime(),
+    workspace.integrationStatus,
+    workspace.lastIntegratedCommit,
+  ].join(":");
+}
+
 function eligible(
   workspace: ChatWorkspaceRow | undefined,
   cutoff: Date,
@@ -41,24 +62,36 @@ function eligible(
     workspace.lastActiveAt !== null &&
     workspace.lastActiveAt <= cutoff &&
     !isIntegrationPending(workspace.integrationStatus) &&
-    !isPreviewSelected(workspaceRuntimeId(workspace.id))
+    !isPreviewVisible(workspaceRuntimeId(workspace.id))
+  );
+}
+
+async function sameFile(source: string, copy: string): Promise<boolean> {
+  const [a, b] = await Promise.all(
+    [source, copy].map((file) => fs.lstat(file).catch(() => null)),
+  );
+  return (
+    !!a?.isFile() &&
+    !!b?.isFile() &&
+    (await fs.readFile(source)).equals(await fs.readFile(copy))
   );
 }
 
 // A clean Git status alone misses ignored local data, and the ordinary
 // user-visible status also hides install-written changes. Only discard
-// dependencies, Dyad's mirrors, and exact copies of the app's environment.
-async function canRecreate(
+// dependencies, build output, Dyad's mirrors, and exact copies of the app's
+// environment. Resolves to why the checkout must stay, or null.
+async function keepReason(
   workspace: ChatWorkspaceRow,
   original: string,
-): Promise<boolean> {
+): Promise<string | null> {
   const marker = await readMarker(workspace.path);
   if (
     marker?.chatId !== workspace.chatId ||
     marker.appId !== workspace.appId ||
     !isLinkedWorktreeOf(workspace.path, original)
   )
-    return false;
+    return "not a checkout Dyad owns";
   const health = await inspectRepositoryHealth({ path: workspace.path });
   if (
     health.operationInProgress ||
@@ -66,7 +99,18 @@ async function canRecreate(
     health.headOid !== workspace.lastIntegratedCommit ||
     !health.isClean
   )
-    return false;
+    return "uncommitted, unmerged or in-progress Git state";
+  // Status cannot see edits to files marked assume-unchanged or
+  // skip-worktree, so any such flag keeps the checkout.
+  const index = await execGit(
+    ["--no-optional-locks", "ls-files", "-v", "-z"],
+    workspace.path,
+  );
+  if (index.exitCode !== 0) return "unreadable index";
+  if (
+    index.stdout.split("\0").some((entry) => entry && !entry.startsWith("H "))
+  )
+    return "files hidden from git status";
   const status = await execGit(
     [
       "--no-optional-locks",
@@ -81,28 +125,28 @@ async function canRecreate(
     ],
     workspace.path,
   );
-  if (status.exitCode !== 0 || status.stderr.trim()) return false;
+  if (status.exitCode !== 0 || status.stderr.trim()) return "unreadable status";
   for (const entry of status.stdout.split("\0")) {
     if (!entry) continue;
-    if (!entry.startsWith("!! ")) return false;
+    if (!entry.startsWith("!! ")) return `changed ${entry.slice(3)}`;
     const file = entry.slice(3);
     const relative = toAppRelativePath(workspace, file);
     if (
       (file.endsWith("/") && (relative === ".dyad/" || relative === ".dyad")) ||
-      /(^|\/)node_modules\/$/.test(file)
+      REGENERABLE_DIRECTORY.test(file) ||
+      REGENERABLE_FILE.test(file)
     )
       continue;
-    if (!/^\.env[^/]*$/.test(relative)) return false;
-    const source = path.join(original, relative);
-    const copy = path.join(workspace.path, file);
     if (
-      !(await fs.lstat(source)).isFile() ||
-      !(await fs.lstat(copy)).isFile() ||
-      !(await fs.readFile(source)).equals(await fs.readFile(copy))
+      !/^\.env[^/]*$/.test(relative) ||
+      !(await sameFile(
+        path.join(original, relative),
+        path.join(workspace.path, file),
+      ))
     )
-      return false;
+      return `ignored local data in ${file}`;
   }
-  return true;
+  return null;
 }
 
 async function cleanWorkspace(
@@ -116,8 +160,9 @@ async function cleanWorkspace(
     !eligible(candidate, cutoff) ||
     chatWorkspaceRegistry.isWorkspaceInUse(id) ||
     (!runningApps.has(runtimeId) &&
-      candidate.integrationStatus !== "idle" &&
-      candidate.integrationStatus !== "merged")
+      ((candidate.integrationStatus !== "idle" &&
+        candidate.integrationStatus !== "merged") ||
+        keptCheckouts.get(id) === keepKey(candidate)))
   )
     return;
   await runWorkspaceScopedOperation(
@@ -141,6 +186,8 @@ async function cleanWorkspace(
       );
       if (!release) return;
       try {
+        // Read before stopping, which drops the running entry's URL.
+        const ports = [getAppPort(runtimeId), ...getServedPorts(runtimeId)];
         const running = runningApps.get(runtimeId);
         if (running) await stopAppByInfo(runtimeId, running);
         // Paused, failed and dirty workspaces still benefit from stopping
@@ -151,10 +198,24 @@ async function cleanWorkspace(
         )
           return;
         // A detached descendant may outlive the wrapper, including after
-        // an earlier ten-minute preview GC or a restart of Dyad.
-        if ((await probePort(getAppPort(runtimeId))) === null) return;
+        // an earlier ten-minute preview GC or a restart of Dyad. A custom
+        // start command may serve away from the deterministic port.
+        for (const port of new Set(ports)) {
+          if ((await probePort(port, { failClosed: true })) === null) {
+            logger.debug(
+              `Keeping idle checkout for workspace ${id}: port ${port} is in use`,
+            );
+            return;
+          }
+        }
         const original = await getOriginalAppPath(appId);
-        if (!original || !(await canRecreate(workspace, original))) return;
+        if (!original) return;
+        const reason = await keepReason(workspace, original);
+        if (reason) {
+          keptCheckouts.set(id, keepKey(workspace));
+          logger.info(`Keeping idle checkout for workspace ${id}: ${reason}`);
+          return;
+        }
         const current = getWorkspaceById(id);
         if (
           signal?.aborted ||
@@ -165,6 +226,7 @@ async function cleanWorkspace(
         // Persist before removal. Recovery repairs a surviving checkout
         // instead of ever resuming this as destructive manual deletion.
         updateWorkspace(id, { status: "dormant" });
+        keptCheckouts.delete(id);
         try {
           await removeLinkedWorktree({
             repositoryPath: original,

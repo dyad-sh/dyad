@@ -40,8 +40,10 @@ import {
   getActiveWorkspaceForChat,
   getWorkspaceAppPath,
   getWorkspaceForChat,
+  recordWorkspaceActivity,
   type ChatWorkspaceRow,
 } from "@/ipc/services/chat_workspace_store";
+import { chatWorkspaceService } from "@/ipc/services/chat_workspace_service";
 import { runWorkspaceScopedOperation } from "@/ipc/services/workspace_coordination";
 import { workspaceRuntimeId } from "../../../../../../../shared/workspace_runtime_id";
 import { sanitizeStepMessages } from "../prepare_step_utils";
@@ -2313,6 +2315,13 @@ async function buildCoordinatedReviewTarget(params: {
   });
   if (!initial?.app) {
     throw new DyadError("Chat app not found.", DyadErrorKind.NotFound);
+  }
+  // Review, Reviewer follow-ups and Fix findings restore a checkout freed
+  // after inactivity, as a turn, Undo or manual preview does.
+  const record = getWorkspaceForChat(params.chatId);
+  if (record?.status === "dormant") {
+    await chatWorkspaceService.restoreDormantWorkspace(record.id);
+    recordWorkspaceActivity(record.id);
   }
   const workspace = resolveReviewWorkspace(params.chatId);
   return runWorkspaceScopedOperation(

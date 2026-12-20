@@ -51,24 +51,27 @@ function bindProbe(
   });
 }
 
-/**
- * Whether something accepts connections on one loopback address.
- *
- * Any failure means nothing is listening, and so does the timeout: Windows takes
- * about two seconds to refuse a loopback connection to a closed port, while a
- * listener there — as everywhere — accepts at once.
- */
-function acceptsConnections(port: number, host: string): Promise<boolean> {
-  return new Promise<boolean>((resolve) => {
+/** How long a cleanup probe waits: past the ~2s Windows takes to refuse. */
+const STRICT_CONNECT_PROBE_TIMEOUT_MS = 5_000;
+
+type ConnectResult = "accepted" | "refused" | "unanswered";
+
+/** Whether something accepts connections on one loopback address. */
+function connectProbe(
+  port: number,
+  host: string,
+  timeoutMs: number,
+): Promise<ConnectResult> {
+  return new Promise<ConnectResult>((resolve) => {
     const socket = net.connect({ port, host });
     socket.unref();
-    const settle = (listening: boolean) => {
+    const settle = (result: ConnectResult) => {
       socket.destroy();
-      resolve(listening);
+      resolve(result);
     };
-    socket.setTimeout(CONNECT_PROBE_TIMEOUT_MS, () => settle(false));
-    socket.once("connect", () => settle(true));
-    socket.once("error", () => settle(false));
+    socket.setTimeout(timeoutMs, () => settle("unanswered"));
+    socket.once("connect", () => settle("accepted"));
+    socket.once("error", () => settle("refused"));
   });
 }
 
@@ -86,13 +89,33 @@ function acceptsConnections(port: number, host: string): Promise<boolean> {
  * (and Windows) a bind to `127.0.0.1` or `::1` succeeds next to a wildcard
  * listener — which is what Vite's `host: "::"` is. Connecting is what sees
  * every listener shape, so a port that binds is still taken if anything answers.
+ *
+ * By default an unanswered connection means nothing is listening: Windows takes
+ * about two seconds to refuse a loopback connection to a closed port, while a
+ * listener there — as everywhere — accepts at once. Pass `failClosed` when a
+ * free answer permits something destructive: the probe then waits out the
+ * Windows refusal and counts a connection that still gets no answer (a
+ * saturated accept queue, for example) as taken.
  */
-export async function probePort(port: number): Promise<number | null> {
+export async function probePort(
+  port: number,
+  { failClosed = false }: { failClosed?: boolean } = {},
+): Promise<number | null> {
   const bound = await bindProbe(port, "127.0.0.1", false);
   if (bound === null) return null;
   if ((await bindProbe(bound, "::1", true)) === null) return null;
-  const listening = await Promise.all(
-    ["127.0.0.1", "::1"].map((host) => acceptsConnections(bound, host)),
+  const results = await Promise.all(
+    ["127.0.0.1", "::1"].map((host) =>
+      connectProbe(
+        bound,
+        host,
+        failClosed ? STRICT_CONNECT_PROBE_TIMEOUT_MS : CONNECT_PROBE_TIMEOUT_MS,
+      ),
+    ),
   );
-  return listening.some(Boolean) ? null : bound;
+  const taken = results.some(
+    (result) =>
+      result === "accepted" || (failClosed && result === "unanswered"),
+  );
+  return taken ? null : bound;
 }

@@ -48,6 +48,7 @@ import {
   getRunningAppProcessPids,
   setCurrentlySelectedAppId,
   isPreviewSelected,
+  isPreviewVisible,
   removeAppIfCurrentProcess,
   runningApps,
   stopAppByInfo,
@@ -71,14 +72,75 @@ it("protects each window's preview until it switches, navigates or closes", () =
   first.emit("did-navigate");
   expect(isPreviewSelected(1_000_000_001)).toBe(false);
   setCurrentlySelectedAppId(1_000_000_002, first);
+  expect(isPreviewSelected(1_000_000_002)).toBe(true);
   first.emit("destroyed");
   expect(isPreviewSelected(1_000_000_002)).toBe(false);
+});
+
+it("keeps a hidden preview selected for GC without deferring idle cleanup", () => {
+  const window = Object.assign(new EventEmitter(), {
+    id: 6,
+  }) as unknown as WebContents;
+  setCurrentlySelectedAppId(1_000_000_003, window, { visible: false });
+  expect(isPreviewSelected(1_000_000_003)).toBe(true);
+  expect(isPreviewVisible(1_000_000_003)).toBe(false);
+  setCurrentlySelectedAppId(1_000_000_003, window);
+  expect(isPreviewVisible(1_000_000_003)).toBe(true);
+  setCurrentlySelectedAppId(null, window);
+  expect(isPreviewSelected(1_000_000_003)).toBe(false);
 });
 
 describe("stopAppByInfo", () => {
   beforeEach(() => {
     runningApps.clear();
     vi.clearAllMocks();
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  function exitedRoot({ pipesOpen }: { pipesOpen: boolean }) {
+    return Object.assign(new EventEmitter(), {
+      pid: 4242,
+      exitCode: 0,
+      signalCode: null,
+      stdout: { destroyed: !pipesOpen },
+      stderr: { destroyed: !pipesOpen },
+    }) as unknown as ChildProcess;
+  }
+
+  it("fails a workspace stop whose exited shell left a dev server holding its pipes", async () => {
+    vi.useFakeTimers();
+    const id = 1_000_000_004;
+    const appInfo: RunningAppInfo = {
+      process: exitedRoot({ pipesOpen: true }),
+      processId: 1,
+      mode: "host",
+      lastViewedAt: 0,
+    };
+    runningApps.set(id, appInfo);
+    const stop = expect(stopAppByInfo(id, appInfo)).rejects.toThrow(
+      "Could not stop workspace preview",
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    await stop;
+    expect(runningApps.get(id)).toBe(appInfo);
+  });
+
+  it("stops a workspace runtime that had already closed", async () => {
+    vi.useFakeTimers();
+    const id = 1_000_000_005;
+    const appInfo: RunningAppInfo = {
+      process: exitedRoot({ pipesOpen: false }),
+      processId: 1,
+      mode: "host",
+      lastViewedAt: 0,
+    };
+    runningApps.set(id, appInfo);
+    const stop = stopAppByInfo(id, appInfo);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await stop;
+    expect(treeKillMock).not.toHaveBeenCalledWith(4242, "SIGKILL");
+    expect(runningApps.has(id)).toBe(false);
   });
 
   it("keeps cloud apps registered when sandbox teardown fails", async () => {

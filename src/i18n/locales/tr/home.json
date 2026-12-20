@@ -372,7 +372,7 @@
     "commitMsgFailed": "İşleme mesajı kontrolü başarısız",
     "commitMsgFailedDescription": "Değişiklikleriniz işlenmedi. İşleme mesajını güncelleyip tekrar işleyin.",
     "sendToChat": "Sohbete gönder",
-    "idleWorkspace": "Dyad, bir saat işlem yapılmadığı için bu çalışma ağacını kaldırdı. Önizleme başlatıldığında çalışma ağacı geri yüklenir ve bağımlılıklar yeniden kurulabilir.",
+    "idleWorkspace": "Dyad, bir saat işlem yapılmadığı için bu worktree'yi kaldırdı. Önizleme başlatıldığında worktree geri yüklenir ve bağımlılıklar yeniden kurulabilir.",
     "startWorkspacePreview": "Önizlemeyi başlat",
     "systemMessages": "Sistem Mesajları",
     "consoleFilters": {

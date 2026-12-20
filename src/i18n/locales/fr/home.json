@@ -391,7 +391,7 @@
     "commitMsgFailed": "Échec de la vérification du message de commit",
     "commitMsgFailedDescription": "Vos modifications n'ont pas été validées. Modifiez le message de commit et validez à nouveau.",
     "sendToChat": "Envoyer au chat",
-    "idleWorkspace": "Dyad a libéré cet arbre de travail après une heure d’inactivité. Démarrer l’aperçu le restaure et peut réinstaller les dépendances.",
+    "idleWorkspace": "Dyad a libéré ce worktree après une heure d’inactivité. Démarrer l’aperçu le restaure et peut réinstaller les dépendances.",
     "startWorkspacePreview": "Démarrer l’aperçu",
     "systemMessages": "Messages système",
     "consoleFilters": {

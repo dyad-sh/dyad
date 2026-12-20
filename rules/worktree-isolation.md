@@ -178,17 +178,28 @@ worktree use the app's original folder.
 
 - After recovery and every minute, `workspace_cleanup_service` checks
   `lastActiveAt`. All settled turns (including Ask, Plan and proposal
-  approval), Undo and manual preview starts/restarts update it. Integration,
-  chat selection, preview auto-starts and status polling do not. A visible
-  preview in any window, a turn or pending integration defers cleanup.
+  approval), Undo, reviews and manual preview starts/restarts update it.
+  Integration, chat selection, preview auto-starts and status polling do not.
+  A visible preview in any window, a turn or pending integration defers
+  cleanup. `selectAppForPreview` carries `visible`: a selected runtime is
+  protected from the ten-minute preview GC on every tab, but only a visible
+  one (Preview tab, open panel, shown window) defers the idle-hour sweep.
 - After one idle hour the sweep stops the workspace runtime even when normal
   preview GC is disabled. Only an owned, clean, integrated checkout in idle
-  or merged phase can become `dormant`. Keep its row, marker and Git branch.
-  Restore it before a turn, Undo or manual preview. Polling Undo eligibility
+  or merged phase can become `dormant`. Ignored entries may only be
+  dependencies, known build output (`.next/`, `dist/`, `*.tsbuildinfo`, ...),
+  `.dyad/` or exact `.env*` copies, and no index entry may be
+  assume-unchanged or skip-worktree (status cannot see their edits). Before
+  removal, probe the deterministic port and the runtime's last served port
+  with `probePort(port, { failClosed: true })`; a workspace stop that never
+  saw `close` fails rather than orphaning a dev server. Keep its row, marker
+  and Git branch.
+  Restore it before a turn, Undo, review or manual preview. Polling Undo eligibility
   uses the shared commit graph without creating a checkout. An interrupted
   cleanup must never be resumed as a manual deletion.
-- Forget the workspace only through `deleteChatWorkspace` (the chat's Delete
-  worktree button), chat deletion or app deletion.
+- A registered workspace is forgotten through `deleteChatWorkspace` (the
+  chat's Delete worktree button), chat deletion or app deletion. Startup
+  recovery also deletes interrupted `creating` rows.
 - Deleting stops the workspace runtime, removes the worktree (uncommitted
   changes go with it), and deletes the branch only when the workspace is
   integrated (`isWorkspaceIntegrated`), so unmerged commits stay reachable.

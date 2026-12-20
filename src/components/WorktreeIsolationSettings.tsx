@@ -59,11 +59,13 @@ export function WorktreeIsolationSettings() {
       </p>
       {enabled && (
         <p className="text-xs text-muted-foreground">
-          After an hour of inactivity, Dyad stops the chat preview and frees
-          disk space by removing clean worktrees with no unmerged changes. The
-          Git branch stays available. Sending a message or starting the preview
-          restores the worktree and may reinstall dependencies. Active previews,
-          turns and merges delay cleanup.
+          Previews you aren&apos;t viewing still stop after ten minutes unless
+          you keep them running. After an hour of inactivity, Dyad also stops
+          the chat&apos;s preview and frees disk space by removing its worktree
+          when it is clean and has no unmerged changes. The Git branch stays
+          available. Sending a message or starting the preview restores the
+          worktree and may reinstall dependencies. A preview on screen, a
+          running turn or a pending merge delays cleanup.
         </p>
       )}
     </div>

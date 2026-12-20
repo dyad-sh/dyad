@@ -3422,12 +3422,34 @@ describe("worktree isolation (integration)", () => {
       (listed) => path.basename(listed) === path.basename(folder),
     );
 
+  // Each call is new activity: the sweep skips rescanning a stopped checkout
+  // it kept until its activity changes, so steps that change its contents
+  // re-age it before sweeping again.
+  let ageOffset = 0;
   function ageWorkspace(chatId: number, age = 60 * 60 * 1000) {
     harness.db
       .update(chatWorkspaces)
-      .set({ lastActiveAt: new Date(Date.now() - age) })
+      .set({ lastActiveAt: new Date(Date.now() - age - ++ageOffset) })
       .where(eq(chatWorkspaces.chatId, chatId))
       .run();
+  }
+
+  /** Ignores `patterns` in the app repository for the rest of `run`. */
+  async function withExcluded<T>(
+    patterns: string[],
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const exclude = path.join(harness.appDir, ".git", "info", "exclude");
+    const original = fs.existsSync(exclude)
+      ? fs.readFileSync(exclude, "utf8")
+      : null;
+    fs.appendFileSync(exclude, `\n${patterns.join("\n")}\n`);
+    try {
+      return await run();
+    } finally {
+      if (original === null) fs.rmSync(exclude, { force: true });
+      else fs.writeFileSync(exclude, original);
+    }
   }
 
   it("idle cleanup stops a real preview, preserves history and restores on read, preview and Undo", async () => {
@@ -3590,22 +3612,45 @@ describe("worktree isolation (integration)", () => {
       expect(fs.existsSync(workspace.path)).toBe(true);
       ageWorkspace(chatId);
       // A clean git status alone is not sufficient for deletion.
-      fs.appendFileSync(
-        path.join(harness.appDir, ".git", "info", "exclude"),
-        "\n/private.local\n",
-      );
-      const local = path.join(workspace.path, "private.local");
-      fs.writeFileSync(local, "untracked");
-      expect(git(["status", "--porcelain"], workspace.path)).toBe("");
-      await cleanIdleWorkspaces();
-      expect(fs.readFileSync(local, "utf8")).toBe("untracked");
-      fs.unlinkSync(local);
+      await withExcluded(["/private.local", "/.env.local"], async () => {
+        const local = path.join(workspace.path, "private.local");
+        fs.writeFileSync(local, "untracked");
+        expect(git(["status", "--porcelain"], workspace.path)).toBe("");
+        await cleanIdleWorkspaces();
+        expect(fs.readFileSync(local, "utf8")).toBe("untracked");
+        fs.unlinkSync(local);
+        // An environment file with no original is the only copy.
+        const env = path.join(workspace.path, ".env.local");
+        fs.writeFileSync(env, "SECRET=only-here");
+        ageWorkspace(chatId);
+        await cleanIdleWorkspaces();
+        expect(fs.readFileSync(env, "utf8")).toBe("SECRET=only-here");
+        fs.unlinkSync(env);
+      });
+      // Edits behind index flags are invisible to git status.
+      const manifest = path.join(workspace.path, "package.json");
+      const manifestContent = fs.readFileSync(manifest, "utf8");
+      for (const flag of ["--skip-worktree", "--assume-unchanged"]) {
+        git(["update-index", flag, "package.json"], workspace.path);
+        fs.writeFileSync(manifest, `${manifestContent}\n`);
+        expect(git(["status", "--porcelain"], workspace.path)).toBe("");
+        ageWorkspace(chatId);
+        await cleanIdleWorkspaces();
+        expect(fs.readFileSync(manifest, "utf8")).toBe(`${manifestContent}\n`);
+        fs.writeFileSync(manifest, manifestContent);
+        git(
+          ["update-index", flag.replace("--", "--no-"), "package.json"],
+          workspace.path,
+        );
+      }
       const lockfile = path.join(workspace.path, "pnpm-workspace.yaml");
       fs.writeFileSync(lockfile, "packages: []");
+      ageWorkspace(chatId);
       await cleanIdleWorkspaces();
       expect(fs.existsSync(lockfile)).toBe(true);
       fs.unlinkSync(lockfile);
       commitInWorkspace(workspace.path, "unmerged.txt", "only here");
+      ageWorkspace(chatId);
       await cleanIdleWorkspaces();
       expect(fs.existsSync(workspace.path)).toBe(true);
     } finally {
@@ -3632,21 +3677,29 @@ describe("worktree isolation (integration)", () => {
       expect(getWorkspaceForChat(chatId)?.status).toBe("active");
       expect(fs.existsSync(manifest)).toBe(true);
 
-      // An idle install should be reclaimed with its checkout.
-      fs.appendFileSync(
-        path.join(harness.appDir, ".git", "info", "exclude"),
-        "\nnode_modules/\n",
+      // An idle install and dev-server output are reclaimed with the
+      // checkout.
+      await withExcluded(
+        ["node_modules/", ".next/", "*.tsbuildinfo"],
+        async () => {
+          for (const [folder, file] of [
+            ["node_modules", "dependency"],
+            [".next", "build-manifest.json"],
+          ]) {
+            fs.mkdirSync(path.join(workspace.path, folder), {
+              recursive: true,
+            });
+            fs.writeFileSync(path.join(workspace.path, folder, file), "built");
+          }
+          fs.writeFileSync(
+            path.join(workspace.path, "tsconfig.tsbuildinfo"),
+            "{}",
+          );
+          ageWorkspace(chatId);
+          await cleanIdleWorkspaces();
+          await chatWorkspaceService.recover();
+        },
       );
-      fs.mkdirSync(path.join(workspace.path, "node_modules"), {
-        recursive: true,
-      });
-      fs.writeFileSync(
-        path.join(workspace.path, "node_modules", "dependency"),
-        "installed",
-      );
-      ageWorkspace(chatId);
-      await cleanIdleWorkspaces();
-      await chatWorkspaceService.recover();
       expect(getWorkspaceForChat(chatId)?.status).toBe("dormant");
       expect(fs.existsSync(workspace.path)).toBe(false);
       const next = await prepareWritable(chatId);

@@ -227,13 +227,18 @@ export function PreviewPanel() {
   ]);
 
   // Notify backend about app selection changes (for garbage collection tracking)
-  const notifyAppSelected = useCallback(async (appId: number | null) => {
-    try {
-      await ipc.app.selectAppForPreview({ appId });
-    } catch (error) {
-      console.error("Failed to notify app selection:", error);
-    }
-  }, []);
+  const notifyAppSelected = useCallback(
+    async (appId: number | null, visible = true) => {
+      try {
+        await ipc.app.selectAppForPreview(
+          appId === null ? { appId } : { appId, visible },
+        );
+      } catch (error) {
+        console.error("Failed to notify app selection:", error);
+      }
+    },
+    [],
+  );
 
   const { edgeLogsWarning } = useSupabase({
     // A self-hosted instance's function logs are read over SSH, so there are
@@ -276,7 +281,7 @@ export function PreviewPanel() {
       document.removeEventListener("visibilitychange", onVisibilityChange);
   }, []);
   // The panel stays mounted even when collapsed or showing another tab.
-  const skipWorkspacePreview =
+  const workspacePreviewHidden =
     previewRuntime.isWorkspace &&
     (previewRuntime.dormant ||
       !previewOpen ||
@@ -288,13 +293,16 @@ export function PreviewPanel() {
     const handleAppSelection = async () => {
       // Wait until the selected chat's workspace is known so switching to an
       // isolated chat never starts the app's main-folder preview by mistake.
-      if (!previewRuntimeResolved || skipWorkspacePreview) return;
+      if (!previewRuntimeResolved) return;
 
-      // Notify backend which runtime is currently shown (for GC tracking)
-      await notifyAppSelected(runtimeAppId);
+      // Notify backend which runtime is currently shown (for GC tracking).
+      // A selected runtime is protected from the ten-minute GC on every tab;
+      // only a visible one also defers the idle-hour workspace cleanup.
+      await notifyAppSelected(runtimeAppId, !workspacePreviewHidden);
 
-      // If the effect was cleaned up while awaiting, don't proceed
-      if (cancelled) return;
+      // If the effect was cleaned up while awaiting, don't proceed. A hidden
+      // or dormant workspace is never started, or restored, automatically.
+      if (cancelled || workspacePreviewHidden) return;
 
       // Start the app if it's selected
       // The backend will handle the case where the app is already running
@@ -330,7 +338,7 @@ export function PreviewPanel() {
   }, [
     runtimeAppId,
     previewRuntimeResolved,
-    skipWorkspacePreview,
+    workspacePreviewHidden,
     runApp,
     notifyAppSelected,
     nodeVersion,

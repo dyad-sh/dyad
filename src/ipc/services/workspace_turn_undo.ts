@@ -215,8 +215,11 @@ export async function undoIsolatedChatTurns({
   // Startup recovery may still be reconciling this worktree with Git.
   await chatWorkspaceService.waitForRecovery();
   const row = getWorkspaceForChat(chatId);
-  if (row?.status === "dormant")
+  if (row?.status === "dormant") {
     await chatWorkspaceService.restoreDormantWorkspace(row.id);
+    // A refused Undo must not leave the restored checkout to the next sweep.
+    recordWorkspaceActivity(row.id);
+  }
   const workspace = getActiveWorkspaceForChat(chatId);
   if (!workspace) {
     const unavailableReason = getUnavailableWorkspaceUndoReason(chatId);

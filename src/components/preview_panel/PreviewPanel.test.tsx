@@ -637,8 +637,11 @@ describe("PreviewPanel", () => {
       expect(mocks.runApp).toHaveBeenCalledTimes(1);
       expect(mocks.selectAppForPreview).toHaveBeenCalledWith({
         appId: WORKSPACE_RUNTIME_ID,
+        visible: true,
       });
-      expect(mocks.selectAppForPreview).not.toHaveBeenCalledWith({ appId: 1 });
+      expect(mocks.selectAppForPreview).not.toHaveBeenCalledWith(
+        expect.objectContaining({ appId: 1 }),
+      );
       expect(mocks.useRunAppTarget).toHaveBeenLastCalledWith(
         WORKSPACE_RUNTIME_ID,
       );
@@ -650,12 +653,44 @@ describe("PreviewPanel", () => {
       const start = await screen.findByRole("button", {
         name: "preview.startWorkspacePreview",
       });
-      expect(mocks.selectAppForPreview).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(mocks.selectAppForPreview).toHaveBeenCalledWith({
+          appId: WORKSPACE_RUNTIME_ID,
+          visible: false,
+        }),
+      );
       expect(mocks.runApp).not.toHaveBeenCalled();
       expect(mocks.preparePreview).not.toHaveBeenCalled();
       fireEvent.click(start);
       expect(mocks.preparePreview).toHaveBeenCalledWith({
         runtimeAppId: WORKSPACE_RUNTIME_ID,
+      });
+    });
+
+    it("keeps a workspace preview selected on another tab without starting it", async () => {
+      mocks.previewRuntime = workspaceRuntime;
+      mocks.previewMode = "code";
+      const { rerender } = render(<PreviewPanel />);
+      // Still protected from the ten-minute GC, but no longer deferring the
+      // idle-hour cleanup, and never started while nobody can see it.
+      await waitFor(() =>
+        expect(mocks.selectAppForPreview).toHaveBeenCalledWith({
+          appId: WORKSPACE_RUNTIME_ID,
+          visible: false,
+        }),
+      );
+      expect(mocks.runApp).not.toHaveBeenCalled();
+
+      mocks.previewMode = "preview";
+      rerender(<PreviewPanel />);
+      await waitFor(() =>
+        expect(mocks.runApp).toHaveBeenCalledWith(WORKSPACE_RUNTIME_ID, {
+          automatic: true,
+        }),
+      );
+      expect(mocks.selectAppForPreview).toHaveBeenLastCalledWith({
+        appId: WORKSPACE_RUNTIME_ID,
+        visible: true,
       });
     });
 

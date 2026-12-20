@@ -2532,8 +2532,8 @@ export function registerAppHandlers() {
   // Handler for selecting an app for preview (updates lastViewedAt to prevent GC)
   createTypedHandler(
     appContracts.selectAppForPreview,
-    async (event, { appId }) => {
-      setCurrentlySelectedAppId(appId, event.sender);
+    async (event, { appId, visible }) => {
+      setCurrentlySelectedAppId(appId, event.sender, { visible });
     },
   );
 

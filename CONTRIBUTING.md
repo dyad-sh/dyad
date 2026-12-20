@@ -69,7 +69,9 @@ npm run init-precommit
 npm test
 ```
 
-### Live Supabase log tests
+### Live Supabase tests
+
+The live Supabase integration test covers creating and linking a project, the keys and context the agent gets, SQL through the agent's tools, Edge Function deploys, preview redirect URLs, and the Tests panel's temporary users. Set `SUPABASE_ACCESS_TOKEN` and `SUPABASE_ORG_SLUG` for a test organization, leave `E2E_TEST_BUILD` unset, and run `npm run test:live:supabase`. The suite creates one project named `dyad-livetest-supabase-*` in `us-east-1` and deletes it during teardown; a run also deletes such projects left over (more than 3 hours old) by an interrupted run. It needs a free project slot in the organization. Use a personal access token: the suite also reads the project's secret API key, changes its Auth settings, and deletes projects.
 
 For the live Supabase Edge Function logs integration test, set `SUPABASE_ACCESS_TOKEN` and `SUPABASE_ORG_SLUG` for a test organization, leave `E2E_TEST_BUILD` unset, and run `npm run test:live:supabase-logs`. The suite creates one project in `us-east-1`, deploys and invokes a log-producing function, and deletes the project during teardown. A fine-grained token needs `organization_projects_create`, `project_admin_read`, `edge_functions_write`, `analytics_logs_read`, and `project_admin_write` for that organization and its new projects.
 

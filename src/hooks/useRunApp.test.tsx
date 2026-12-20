@@ -23,6 +23,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   addLog: vi.fn(),
+  preparePreview: vi.fn(),
   appOutputBatchListeners: new Set<(outputs: any[]) => void>(),
   appOutputListeners: new Set<(output: any) => void>(),
   respondToAppInput: vi.fn(),
@@ -41,6 +42,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/ipc/types", () => ({
   ipc: {
     app: { respondToAppInput: mocks.respondToAppInput },
+    workspace: { preparePreview: mocks.preparePreview },
     misc: { addLog: mocks.addLog },
     events: {
       misc: {
@@ -270,6 +272,19 @@ describe("useAppOutputSubscription", () => {
 });
 
 describe("useRunApp remote intents", () => {
+  it("refreshes workspace activity for manual starts and restarts only", async () => {
+    const id = 1_000_000_007;
+    const { Wrapper } = makeWrapper(id);
+    const hook = renderHook(() => useRunApp(id), { wrapper: Wrapper });
+    await act(async () => {
+      await hook.result.current.runApp(id, { automatic: true });
+      expect(mocks.preparePreview).not.toHaveBeenCalled();
+      await hook.result.current.runApp(id);
+      await hook.result.current.restartApp();
+    });
+    expect(mocks.preparePreview).toHaveBeenCalledTimes(2);
+    expect(mocks.preparePreview).toHaveBeenCalledWith({ runtimeAppId: id });
+  });
   it("dispatches start, restart, stop, and rebuild through the remote actor", async () => {
     const { connection, Wrapper } = makeWrapper(1);
     const hook = renderHook(

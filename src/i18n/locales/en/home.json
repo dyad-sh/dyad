@@ -394,6 +394,8 @@
     "commitMsgFailed": "Commit message check failed",
     "commitMsgFailedDescription": "Your changes were not committed. Update the commit message and commit again.",
     "sendToChat": "Send to chat",
+    "idleWorkspace": "Dyad freed this worktree after an hour of inactivity. Starting the preview restores it and may reinstall dependencies.",
+    "startWorkspacePreview": "Start preview",
     "systemMessages": "System Messages",
     "consoleFilters": {
       "allLevels": "All Levels",

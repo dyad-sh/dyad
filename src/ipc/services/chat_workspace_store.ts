@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   apps,
@@ -165,6 +165,34 @@ export function listAllWorkspaces(): ChatWorkspaceRow[] {
   return db.select().from(chatWorkspaces).all();
 }
 
+export function initializeWorkspaceActivity(): void {
+  // Pre-upgrade rows have no reliable activity timestamp.
+  db.update(chatWorkspaces)
+    .set({ lastActiveAt: new Date() })
+    .where(isNull(chatWorkspaces.lastActiveAt))
+    .run();
+}
+
+export function recordWorkspaceActivity(workspaceId: number): void {
+  db.update(chatWorkspaces)
+    .set({ lastActiveAt: new Date() })
+    .where(eq(chatWorkspaces.id, workspaceId))
+    .run();
+}
+
+export function listIdleWorkspaces(cutoff: Date): ChatWorkspaceRow[] {
+  return db
+    .select()
+    .from(chatWorkspaces)
+    .where(
+      and(
+        eq(chatWorkspaces.status, "active"),
+        lte(chatWorkspaces.lastActiveAt, cutoff),
+      ),
+    )
+    .all();
+}
+
 export function insertWorkspace(input: {
   appId: number;
   chatId: number;
@@ -185,7 +213,7 @@ export function insertWorkspace(input: {
   });
   return db
     .insert(chatWorkspaces)
-    .values({ ...input, id, status: "creating" })
+    .values({ ...input, id, status: "creating", lastActiveAt: new Date() })
     .returning()
     .get();
 }

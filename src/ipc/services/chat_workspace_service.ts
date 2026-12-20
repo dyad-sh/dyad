@@ -67,6 +67,8 @@ import {
   getWorkspaceById,
   getWorkspaceForChat,
   insertWorkspace,
+  initializeWorkspaceActivity,
+  recordWorkspaceActivity,
   isWorkspaceIntegrated,
   toAppRelativePath,
   listAllWorkspaces,
@@ -344,7 +346,7 @@ async function writeMarker(
   await fsPromises.rename(temporary, target);
 }
 
-async function readMarker(
+export async function readMarker(
   worktreeRoot: string,
 ): Promise<WorkspaceMarker | null> {
   try {
@@ -747,6 +749,10 @@ class ChatWorkspaceService {
     input: PrepareTurnWorkspaceInput,
   ): Promise<TurnWorkspace> {
     const workspace = getTurnWorkspaceRow(input.chatId);
+    if (workspace?.status === "dormant") {
+      await this.restoreDormantWorkspace(workspace.id, input.signal);
+      return this.prepareReadOnlyTurn(input);
+    }
     if (workspace?.status !== "active") {
       return this.buildHandle(input, null, [], async () => undefined);
     }
@@ -757,10 +763,12 @@ class ChatWorkspaceService {
       workspace.id,
     );
     if (!releaseReader) {
-      // The workspace is being removed. Read the app's folder instead: it
-      // has the chat's merged work, though not work the user chose to
-      // delete unmerged.
-      return this.buildHandle(input, null, [], async () => undefined);
+      // An idle sweep may be checking or removing this checkout. Wait for
+      // its decision so a reader never silently switches branches.
+      await chatWorkspaceRegistry.waitForChange(input.signal, {
+        timeoutMs: 2_000,
+      });
+      return this.prepareReadOnlyTurn(input);
     }
     try {
       await this.ensureLinked(workspace);
@@ -798,6 +806,10 @@ class ChatWorkspaceService {
             "The workspace for this merge repair is no longer active.",
             DyadErrorKind.Precondition,
           );
+        }
+        if (existing?.status === "dormant") {
+          await this.restoreDormantWorkspace(existing.id, signal);
+          continue;
         }
         if (existing && existing.status !== "active") {
           // The chat's previous workspace is still being cleaned up (or set
@@ -1150,6 +1162,31 @@ class ChatWorkspaceService {
     );
   }
 
+  private async recreateCheckout(
+    workspace: ChatWorkspaceRow,
+    original: string,
+  ) {
+    const root = await execGit(["rev-parse", "--show-toplevel"], original);
+    if (root.exitCode !== 0)
+      throw new DyadError(
+        "Cannot find the app repository",
+        DyadErrorKind.Precondition,
+      );
+    await writeMarker(workspace.path, {
+      schema: MARKER_SCHEMA,
+      appId: workspace.appId,
+      chatId: workspace.chatId,
+      sourceRepoPath: await fsPromises.realpath(root.stdout.trim()),
+      branch: workspace.branch,
+    });
+    await checkoutBranchWorktree({
+      repositoryPath: original,
+      worktreePath: workspace.path,
+      branch: workspace.branch,
+    });
+    await syncEnvironmentFiles(original, getWorkspaceAppPath(workspace));
+  }
+
   /**
    * Restores a workspace whose directory disappeared (for example deleted by
    * hand) from its branch. Returns null when the branch is gone too.
@@ -1193,13 +1230,7 @@ class ChatWorkspaceService {
       publishWorkspaceChanged(workspace.appId);
       return null;
     }
-    await fsPromises.mkdir(path.dirname(workspace.path), { recursive: true });
-    await checkoutBranchWorktree({
-      repositoryPath: original,
-      worktreePath: workspace.path,
-      branch: workspace.branch,
-    });
-    await syncEnvironmentFiles(original, getWorkspaceAppPath(workspace));
+    await this.recreateCheckout(workspace, original);
     return workspace;
   }
 
@@ -1644,7 +1675,13 @@ class ChatWorkspaceService {
       settle: async () => {
         if (settled) return;
         settled = true;
-        await onSettle(handle);
+        try {
+          await onSettle(handle);
+        } finally {
+          // Includes Ask, Plan and proposal approval. Status reads and
+          // integration bookkeeping never extend this deadline.
+          if (workspace) recordWorkspaceActivity(workspace.id);
+        }
       },
     };
     return handle;
@@ -1770,11 +1807,95 @@ class ChatWorkspaceService {
     appRuntimeService.cleanup(runtimeId);
   }
 
+  /** A crash may have interrupted removal or restoration. A remaining
+   * folder is never automatically deleted on the strength of its status. */
+  async reconcileDormantCheckout(workspace: ChatWorkspaceRow): Promise<void> {
+    if (await isFolderGone(workspace.path)) return;
+    const original = await getOriginalAppPath(workspace.appId);
+    if (
+      original &&
+      isLinkedWorktreeOf(workspace.path, original) &&
+      (await gitCurrentBranch({ path: workspace.path }).catch(() => null)) ===
+        workspace.branch &&
+      (await restoreMissingTrackedFiles(workspace.path).catch(() => false)) &&
+      fs.existsSync(getWorkspaceAppPath(workspace))
+    ) {
+      updateWorkspace(workspace.id, { status: "active" });
+    } else {
+      markWorkspaceUnavailable(workspace, INCOMPLETE_WORKTREE_DETAIL);
+    }
+  }
+
+  /** Recreate the checkout on demand, preserving its branch and runtime id.
+   * Concurrent requests serialize on the same claims as idle cleanup. */
+  async restoreDormantWorkspace(
+    workspaceId: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.waitForRecovery();
+    const candidate = getWorkspaceById(workspaceId);
+    if (candidate?.status !== "dormant") return;
+    const { appId } = candidate;
+    await runWorkspaceScopedOperation(
+      {
+        appId,
+        workspaceKey: workspaceRuntimeId(workspaceId),
+        signal,
+        operation: "restore idle chat workspace",
+        appResources: [
+          readAppResource("app-path"),
+          readAppResource("repository-ref"),
+        ],
+        workspaceResources: ["repository", "runtime"],
+      },
+      async () => {
+        const workspace = getWorkspaceById(workspaceId);
+        if (workspace?.status !== "dormant") return;
+        const release = chatWorkspaceRegistry.tryClaimWorkspaceForRemoval(
+          appId,
+          workspaceId,
+        );
+        if (!release)
+          throw new DyadError(
+            "This worktree is busy. Try again shortly.",
+            DyadErrorKind.Conflict,
+          );
+        try {
+          const original = await getOriginalAppPath(appId);
+          if (
+            !original ||
+            !(await isFolderGone(workspace.path)) ||
+            !(await gitBranchExists({
+              path: original,
+              branch: workspace.branch,
+            }))
+          ) {
+            markWorkspaceUnavailable(workspace, INCOMPLETE_WORKTREE_DETAIL);
+            throw new DyadError(
+              INCOMPLETE_WORKTREE_DETAIL,
+              DyadErrorKind.Precondition,
+            );
+          }
+          await withdrawWorktreeRegistration(original, workspace.path);
+          await this.recreateCheckout(workspace, original);
+          updateWorkspace(workspaceId, { status: "active" });
+        } catch (error) {
+          if (getWorkspaceById(workspaceId)?.status === "dormant")
+            await this.reconcileDormantCheckout(workspace);
+          throw error;
+        } finally {
+          release();
+          publishWorkspaceChanged(appId);
+        }
+      },
+    );
+  }
+
   /* Removal -------------------------------------------------------------- */
 
   /**
    * Deletes a chat's worktree on the user's request, whether or not its work
-   * is merged; nothing removes worktrees automatically. Refused while a turn,
+   * is merged. Unlike idle cleanup, this forgets the workspace. Refused while a turn,
    * a merge step, or a read-only turn is using it. Commits that are not merged
    * into the target stay reachable on the branch (only a fully merged branch
    * is deleted); uncommitted changes are discarded. The chat's next writable
@@ -1785,7 +1906,9 @@ class ChatWorkspaceService {
     const workspace = getWorkspaceForChat(chatId);
     if (
       !workspace ||
-      (workspace.status !== "active" && workspace.status !== "unavailable")
+      (workspace.status !== "active" &&
+        workspace.status !== "dormant" &&
+        workspace.status !== "unavailable")
     ) {
       throw new DyadError(
         "This chat has no worktree to delete",
@@ -1875,8 +1998,17 @@ class ChatWorkspaceService {
       isLinkedWorktreeOf(current.path, original) &&
       (await gitCurrentBranch({ path: current.path }).catch(() => null)) ===
         current.branch;
-    const integrated =
-      verified && (await isWorkspaceIntegrated(current).catch(() => false));
+    // A dormant checkout has no HEAD on disk. Verify its retained branch
+    // directly before deleting it on an explicit chat/worktree deletion.
+    const integrated = verified
+      ? await isWorkspaceIntegrated(current).catch(() => false)
+      : current.status === "dormant" &&
+        original !== null &&
+        (await isFolderGone(current.path)) &&
+        (await getCurrentCommitHash({
+          path: original,
+          ref: `refs/heads/${current.branch}`,
+        }).catch(() => null)) === current.lastIntegratedCommit;
     // Read before the files go: the functions this worktree's unmerged work
     // deployed are redeployed from the app's folder once it is removed.
     const supabaseFunctions = verified
@@ -2076,6 +2208,7 @@ class ChatWorkspaceService {
 
   private async recoverNow(): Promise<void> {
     try {
+      initializeWorkspaceActivity();
       const brokenApps = new Set(
         listAllWorkspaces()
           .filter(
@@ -2144,6 +2277,10 @@ class ChatWorkspaceService {
   }
 
   private async recoverWorkspace(workspace: ChatWorkspaceRow): Promise<void> {
+    if (workspace.status === "dormant") {
+      await this.reconcileDormantCheckout(workspace);
+      return;
+    }
     if (workspace.status === "unavailable") return;
     if (workspace.status === "removing") {
       await this.removeClaimedWorkspace(workspace);

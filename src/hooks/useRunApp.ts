@@ -276,7 +276,10 @@ export function useRunApp(targetRuntimeId?: number | null) {
   );
 
   const runApp = useCallback(
-    (appId: number) => {
+    async (appId: number, { automatic = false } = {}) => {
+      if (!automatic && isWorkspaceRuntimeId(appId)) {
+        await ipc.workspace.preparePreview({ runtimeAppId: appId });
+      }
       packageWarnings.clear(appId);
       return dispatchMutation(appId, {
         type: "START",
@@ -312,6 +315,9 @@ export function useRunApp(targetRuntimeId?: number | null) {
       const targetAppId = requestedAppId ?? appId;
       if (targetAppId === null) {
         return;
+      }
+      if (isWorkspaceRuntimeId(targetAppId)) {
+        await ipc.workspace.preparePreview({ runtimeAppId: targetAppId });
       }
       const warningBeforeRestart = packageWarnings.getSnapshot(targetAppId);
       await dispatchMutation(targetAppId, {

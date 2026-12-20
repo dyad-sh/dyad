@@ -44,11 +44,14 @@ const mocks = vi.hoisted(() => ({
     appId: number | null;
     resolved: boolean;
     isWorkspace: boolean;
+    dormant?: boolean;
   } | null,
   attachInterest: vi.fn(),
   detachInterest: vi.fn(),
   useRunAppTarget: vi.fn(),
   selectAppForPreview: vi.fn(),
+  preparePreview: vi.fn(),
+  isPreviewOpenAtom: Symbol("isPreviewOpenAtom"),
   selectedAppIdAtom: Symbol("selectedAppIdAtom"),
   selectedAppId: 1,
   settings: {
@@ -63,6 +66,7 @@ vi.mock("jotai", async (importOriginal) => ({
     if (atom === mocks.previewModeAtom) {
       return mocks.previewMode;
     }
+    if (atom === mocks.isPreviewOpenAtom) return true;
     if (atom === mocks.selectedAppIdAtom) {
       return mocks.selectedAppId;
     }
@@ -88,6 +92,10 @@ vi.mock("jotai", async (importOriginal) => ({
 vi.mock("../../atoms/appAtoms", () => ({
   previewModeAtom: mocks.previewModeAtom,
   selectedAppIdAtom: mocks.selectedAppIdAtom,
+}));
+
+vi.mock("@/atoms/viewAtoms", () => ({
+  isPreviewOpenAtom: mocks.isPreviewOpenAtom,
 }));
 
 vi.mock("@/atoms/previewAtoms", () => ({
@@ -124,6 +132,9 @@ vi.mock("@/hooks/useAppRun", () => ({
 }));
 
 vi.mock("@tanstack/react-query", () => ({
+  useMutation: ({ mutationFn }: { mutationFn: () => Promise<void> }) => ({
+    mutate: mutationFn,
+  }),
   useQueryClient: () => ({
     invalidateQueries: vi.fn(),
   }),
@@ -150,6 +161,7 @@ vi.mock("@/ipc/types", () => ({
     app: {
       selectAppForPreview: mocks.selectAppForPreview,
     },
+    workspace: { preparePreview: mocks.preparePreview },
     system: {
       getNodejsStatus: vi.fn(),
       installManagedNode: mocks.installManagedNode,
@@ -346,6 +358,7 @@ describe("PreviewPanel", () => {
     mocks.setPreviewNativeViewAppId.mockReset();
     mocks.selectedAppId = 1;
     mocks.selectAppForPreview.mockReset();
+    mocks.preparePreview.mockReset();
     mocks.settings = {
       disablePreviewNodeAutoInstall: false,
     };
@@ -617,7 +630,9 @@ describe("PreviewPanel", () => {
       rerender(<PreviewPanel />);
 
       await waitFor(() =>
-        expect(mocks.runApp).toHaveBeenCalledWith(WORKSPACE_RUNTIME_ID),
+        expect(mocks.runApp).toHaveBeenCalledWith(WORKSPACE_RUNTIME_ID, {
+          automatic: true,
+        }),
       );
       expect(mocks.runApp).toHaveBeenCalledTimes(1);
       expect(mocks.selectAppForPreview).toHaveBeenCalledWith({
@@ -627,6 +642,21 @@ describe("PreviewPanel", () => {
       expect(mocks.useRunAppTarget).toHaveBeenLastCalledWith(
         WORKSPACE_RUNTIME_ID,
       );
+    });
+
+    it("only restores an idle workspace after an explicit preview request", async () => {
+      mocks.previewRuntime = { ...workspaceRuntime, dormant: true };
+      render(<PreviewPanel />);
+      const start = await screen.findByRole("button", {
+        name: "preview.startWorkspacePreview",
+      });
+      expect(mocks.selectAppForPreview).not.toHaveBeenCalled();
+      expect(mocks.runApp).not.toHaveBeenCalled();
+      expect(mocks.preparePreview).not.toHaveBeenCalled();
+      fireEvent.click(start);
+      expect(mocks.preparePreview).toHaveBeenCalledWith({
+        runtimeAppId: WORKSPACE_RUNTIME_ID,
+      });
     });
 
     it("asks for the workspace's output while it is shown and stops when it is not", async () => {

@@ -584,10 +584,9 @@ export interface WorkspaceValidationCheck {
  * A chat's isolated Git workspace: a linked worktree on its own branch, cut
  * from the app's branch at the time the workspace was assigned.
  *
- * Chats that use the app's original directory have no row. A row outlives
- * successful integration so the chat keeps its workspace across turns. Nothing
- * removes it automatically: the user deletes it from the chat, or it goes with
- * the chat or the app.
+ * Chats that use the app's original directory have no row. A row and
+ * branch outlive idle cleanup. A dormant workspace has no checkout until
+ * the chat needs it again.
  */
 export const chatWorkspaces = sqliteTable(
   "chat_workspaces",
@@ -616,7 +615,7 @@ export const chatWorkspaces = sqliteTable(
      */
     targetBranch: text("target_branch").notNull(),
     status: text("status", {
-      enum: ["creating", "active", "removing", "unavailable"],
+      enum: ["creating", "active", "dormant", "removing", "unavailable"],
     })
       .notNull()
       .default("creating"),
@@ -642,6 +641,8 @@ export const chatWorkspaces = sqliteTable(
      * this commit.
      */
     lastIntegratedCommit: text("last_integrated_commit").notNull(),
+    /** Last user activity, independent of integration and other maintenance. */
+    lastActiveAt: integer("last_active_at", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp" })
       .notNull()
       .default(sql`(unixepoch())`),

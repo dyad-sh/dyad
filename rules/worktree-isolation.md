@@ -176,10 +176,19 @@ worktree use the app's original folder.
 
 ## Keeping and deleting workspaces
 
-- Nothing removes a workspace automatically: no idle or capacity sweep, and
-  integration never removes one after merging. Workspaces go only through
-  `deleteChatWorkspace` (the chat's Delete worktree button, refused while a
-  turn, merge step, or reader holds it), chat deletion, or app deletion.
+- After recovery and every minute, `workspace_cleanup_service` checks
+  `lastActiveAt`. All settled turns (including Ask, Plan and proposal
+  approval), Undo and manual preview starts/restarts update it. Integration,
+  chat selection, preview auto-starts and status polling do not. A visible
+  preview in any window, a turn or pending integration defers cleanup.
+- After one idle hour the sweep stops the workspace runtime even when normal
+  preview GC is disabled. Only an owned, clean, integrated checkout in idle
+  or merged phase can become `dormant`. Keep its row, marker and Git branch.
+  Restore it before a turn, Undo or manual preview. Polling Undo eligibility
+  uses the shared commit graph without creating a checkout. An interrupted
+  cleanup must never be resumed as a manual deletion.
+- Forget the workspace only through `deleteChatWorkspace` (the chat's Delete
+  worktree button), chat deletion or app deletion.
 - Deleting stops the workspace runtime, removes the worktree (uncommitted
   changes go with it), and deletes the branch only when the workspace is
   integrated (`isWorkspaceIntegrated`), so unmerged commits stay reachable.

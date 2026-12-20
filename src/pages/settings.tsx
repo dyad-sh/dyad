@@ -586,8 +586,9 @@ export function WorkflowSettings() {
       <div id={SETTING_IDS.keepPreviewsRunning} className="space-y-1.5">
         <KeepPreviewsRunningSwitch />
         <p className={hint}>
-          Note: this may take more memory but allows faster preview loads when
-          switching apps.
+          Keeps previews ready when switching apps and uses more memory.
+          Isolated chat previews still stop after an hour of inactivity. Dyad
+          frees clean, merged worktrees and keeps their Git history.
         </p>
       </div>
 

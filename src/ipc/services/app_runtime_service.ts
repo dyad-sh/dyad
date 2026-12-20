@@ -2557,6 +2557,14 @@ function runRuntimeLifecycle<T>(
     },
     async () => {
       if (lifecycle !== "stop") {
+        // Cleanup may have won admission while this start was queued.
+        // Never let environment sync recreate part of a dormant checkout.
+        if (getWorkspaceById(workspace.id)?.status !== "active") {
+          throw new DyadError(
+            "Workspace preview is unavailable",
+            DyadErrorKind.Precondition,
+          );
+        }
         // Under the app's runtime-config claim: the preview starts with the
         // app's current environment, not the one copied when it was created.
         const app = await db.query.apps.findFirst({

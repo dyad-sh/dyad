@@ -407,6 +407,13 @@
       "when": 1796303808525,
       "tag": "0057_chat_worktree_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "6",
+      "when": 1797784116762,
+      "tag": "0058_workspace_activity",
+      "breakpoints": true
     }
   ]
 }

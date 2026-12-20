@@ -39,17 +39,41 @@ vi.mock("../services/recording_registry", () => ({
   endRecordingForApp: endRecordingForAppMock,
 }));
 
+import { EventEmitter } from "node:events";
+import type { WebContents } from "electron";
 import type { ChildProcess } from "node:child_process";
 
 import {
   forceKillProcessTree,
   getRunningAppProcessPids,
+  setCurrentlySelectedAppId,
+  isPreviewSelected,
   removeAppIfCurrentProcess,
   runningApps,
   stopAppByInfo,
   stopAllAppsSync,
   type RunningAppInfo,
 } from "./process_manager";
+
+it("protects each window's preview until it switches, navigates or closes", () => {
+  const first = Object.assign(new EventEmitter(), {
+    id: 4,
+  }) as unknown as WebContents;
+  const second = Object.assign(new EventEmitter(), {
+    id: 5,
+  }) as unknown as WebContents;
+  setCurrentlySelectedAppId(1_000_000_001, first);
+  setCurrentlySelectedAppId(1_000_000_002, second);
+  expect(isPreviewSelected(1_000_000_001)).toBe(true);
+  setCurrentlySelectedAppId(null, second);
+  expect(isPreviewSelected(1_000_000_002)).toBe(false);
+  expect(isPreviewSelected(1_000_000_001)).toBe(true);
+  first.emit("did-navigate");
+  expect(isPreviewSelected(1_000_000_001)).toBe(false);
+  setCurrentlySelectedAppId(1_000_000_002, first);
+  first.emit("destroyed");
+  expect(isPreviewSelected(1_000_000_002)).toBe(false);
+});
 
 describe("stopAppByInfo", () => {
   beforeEach(() => {

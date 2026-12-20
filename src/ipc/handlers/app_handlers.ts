@@ -2530,16 +2530,12 @@ export function registerAppHandlers() {
   });
 
   // Handler for selecting an app for preview (updates lastViewedAt to prevent GC)
-  createTypedHandler(appContracts.selectAppForPreview, async (_, params) => {
-    const { appId } = params;
-    if (appId !== null) {
-      logger.debug(`App ${appId} selected for preview`);
-      setCurrentlySelectedAppId(appId);
-    } else {
-      logger.debug("No app selected for preview");
-      setCurrentlySelectedAppId(null);
-    }
-  });
+  createTypedHandler(
+    appContracts.selectAppForPreview,
+    async (event, { appId }) => {
+      setCurrentlySelectedAppId(appId, event.sender);
+    },
+  );
 
   // Screenshot handlers
   createTypedHandler(appContracts.getCurrentCommitHash, async (_, params) => {

@@ -13,6 +13,12 @@ import { readSettings } from "../../main/settings";
 import { endRecordingForApp } from "../services/recording_registry";
 import type { AppRunInvocationRef, PreviewAuthStatus } from "@/app_run/state";
 import type { AppRuntimeOutput } from "@/ipc/types/app_runtime";
+import type { WebContents } from "electron";
+import { chatWorkspaceRegistry } from "../services/chat_workspace_registry";
+import {
+  isWorkspaceRuntimeId,
+  workspaceIdFromRuntimeId,
+} from "../../../shared/workspace_runtime_id";
 import { killProcessTreeSync } from "./kill_process_tree_sync";
 import type { PreviewAuthTarget } from "../services/preview_auth_target";
 
@@ -315,7 +321,19 @@ export async function stopAppByInfo(
       const containerName = appInfo.containerName || `dyad-app-${appId}`;
       await stopDockerContainer(containerName);
     } else if (appInfo.process) {
-      await killProcess(appInfo.process);
+      const child = appInfo.process;
+      await killProcess(child);
+      // A timed-out stop must not orphan a workspace process. The idle
+      // sweep may need to delete its checkout after the ordinary preview GC.
+      if (
+        isWorkspaceRuntimeId(appId) &&
+        child.exitCode === null &&
+        child.signalCode === null
+      ) {
+        if (!(await forceKillProcessTree(child))) {
+          throw new Error(`Could not stop workspace preview ${appId}`);
+        }
+      }
     }
 
     if (appInfo.proxyWorker) {
@@ -421,30 +439,46 @@ const GC_CHECK_INTERVAL_MS = 60 * 1000;
 // Time in milliseconds after which an idle app is eligible for garbage collection (10 minutes)
 const IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 
-// Track the currently selected app ID to avoid garbage collecting it
-let currentlySelectedAppId: number | null = null;
+// Preview selection belongs to a window. Switching a second window must
+// never unprotect the first one's runtime. Key zero is the headless host.
+const selectedPreviews = new Map<number, number>();
+const observedWindows = new WeakSet<WebContents>();
 
-/**
- * Sets the currently selected app ID. The selected app will never be garbage collected.
- * @param appId The app ID that is currently selected, or null if none
- */
-export function setCurrentlySelectedAppId(appId: number | null): void {
-  // Update lastViewedAt for the previously selected app so the idle timer
-  // starts from when the user actually stopped viewing it
-  if (currentlySelectedAppId !== null && currentlySelectedAppId !== appId) {
-    updateAppLastViewed(currentlySelectedAppId);
+export function setCurrentlySelectedAppId(
+  appId: number | null,
+  sender?: WebContents,
+): void {
+  const id = sender?.id ?? 0;
+  if (sender && !observedWindows.has(sender)) {
+    observedWindows.add(sender);
+    sender.once("destroyed", () => clearPreviewSelection(id));
+    sender.on("render-process-gone", () => clearPreviewSelection(id));
+    sender.on("did-navigate", () => clearPreviewSelection(id));
   }
-  currentlySelectedAppId = appId;
+  clearPreviewSelection(id);
   if (appId !== null) {
+    selectedPreviews.set(id, appId);
     updateAppLastViewed(appId);
   }
 }
 
-/**
- * Gets the currently selected app ID.
- */
-export function getCurrentlySelectedAppId(): number | null {
-  return currentlySelectedAppId;
+function clearPreviewSelection(id: number): void {
+  const previous = selectedPreviews.get(id);
+  selectedPreviews.delete(id);
+  if (previous !== undefined) updateAppLastViewed(previous);
+}
+
+export function isPreviewSelected(appId: number): boolean {
+  return [...selectedPreviews.values()].includes(appId);
+}
+
+function isPreviewInUse(appId: number): boolean {
+  const workspaceId = workspaceIdFromRuntimeId(appId);
+  return (
+    isPreviewSelected(appId) ||
+    (workspaceId !== null &&
+      chatWorkspaceRegistry.isWorkspaceInUse(workspaceId))
+  );
 }
 
 /**
@@ -461,7 +495,7 @@ export async function garbageCollectIdleApps(): Promise<void> {
 
   for (const [appId, appInfo] of runningApps.entries()) {
     // Never garbage collect the currently selected app
-    if (appId === currentlySelectedAppId) {
+    if (isPreviewInUse(appId)) {
       continue;
     }
 
@@ -486,9 +520,9 @@ export async function garbageCollectIdleApps(): Promise<void> {
         },
         async () => {
           // Re-check: the user may have selected this app while we were stopping others
-          if (appId === currentlySelectedAppId) {
+          if (isPreviewInUse(appId)) {
             logger.info(
-              `Skipping GC for app ${appId}: it became the selected app during this GC cycle`,
+              `Skipping GC for app ${appId}: it became active during this GC cycle`,
             );
             return;
           }

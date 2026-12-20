@@ -39,7 +39,8 @@ import { useSupabase } from "@/hooks/useSupabase";
 import { useTranslation } from "react-i18next";
 import { ipc } from "@/ipc/types";
 import { useLoadApp } from "@/hooks/useLoadApp";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { isPreviewOpenAtom } from "@/atoms/viewAtoms";
 import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/queryKeys";
 import { Button } from "@/components/ui/button";
@@ -117,6 +118,37 @@ const ConsoleHeader = ({
     </div>
   );
 };
+
+function DormantPreview({
+  runtimeAppId,
+  appId,
+}: {
+  runtimeAppId: number;
+  appId: number;
+}) {
+  const { t } = useTranslation("home");
+  const client = useQueryClient();
+  const restore = useMutation({
+    networkMode: "always",
+    mutationFn: () => ipc.workspace.preparePreview({ runtimeAppId }),
+    onSuccess: () =>
+      client.invalidateQueries({
+        queryKey: queryKeys.workspaces.byApp({ appId }),
+      }),
+    onError: (error) => showError(error),
+  });
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+      <p className="max-w-sm text-sm text-muted-foreground">
+        {t("preview.idleWorkspace")}
+      </p>
+      <Button disabled={restore.isPending} onClick={() => restore.mutate()}>
+        {restore.isPending && <Loader2 className="animate-spin" />}
+        {t("preview.startWorkspacePreview")}
+      </Button>
+    </div>
+  );
+}
 
 // Main PreviewPanel component
 export function PreviewPanel() {
@@ -235,13 +267,28 @@ export function PreviewPanel() {
   }, [previewRuntime.isWorkspace, runtimeAppId]);
 
   const previewRuntimeResolved = previewRuntime.resolved;
+  const previewOpen = useAtomValue(isPreviewOpenAtom);
+  const [visible, setVisible] = useState(() => !document.hidden);
+  useEffect(() => {
+    const onVisibilityChange = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () =>
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
+  // The panel stays mounted even when collapsed or showing another tab.
+  const skipWorkspacePreview =
+    previewRuntime.isWorkspace &&
+    (previewRuntime.dormant ||
+      !previewOpen ||
+      previewMode !== "preview" ||
+      !visible);
   useEffect(() => {
     let cancelled = false;
 
     const handleAppSelection = async () => {
       // Wait until the selected chat's workspace is known so switching to an
       // isolated chat never starts the app's main-folder preview by mistake.
-      if (!previewRuntimeResolved) return;
+      if (!previewRuntimeResolved || skipWorkspacePreview) return;
 
       // Notify backend which runtime is currently shown (for GC tracking)
       await notifyAppSelected(runtimeAppId);
@@ -260,7 +307,10 @@ export function PreviewPanel() {
           "Running app (will start if not already running)",
           runtimeAppId,
         );
-        runAppLifecycleInBackground("start", runApp(runtimeAppId));
+        runAppLifecycleInBackground(
+          "start",
+          runApp(runtimeAppId, { automatic: true }),
+        );
       }
     };
 
@@ -280,6 +330,7 @@ export function PreviewPanel() {
   }, [
     runtimeAppId,
     previewRuntimeResolved,
+    skipWorkspacePreview,
     runApp,
     notifyAppSelected,
     nodeVersion,
@@ -360,7 +411,15 @@ export function PreviewPanel() {
                     }}
                   />
                 ) : previewMode === "preview" ? (
-                  useNativePreview ? (
+                  previewRuntime.dormant &&
+                  runtimeAppId !== null &&
+                  selectedAppId !== null ? (
+                    <DormantPreview
+                      key={runtimeAppId}
+                      runtimeAppId={runtimeAppId}
+                      appId={selectedAppId}
+                    />
+                  ) : useNativePreview ? (
                     <PreviewWebContentsView
                       key={`${selectedAppId}-${key}`}
                       loading={loading}

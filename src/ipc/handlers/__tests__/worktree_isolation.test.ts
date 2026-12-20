@@ -3,9 +3,15 @@
 // Node chat-flow integration test (plain `.test.ts` suffix because the harness
 // owns its Electron mock; see rules/hybrid-testing.md).
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { execFileSync } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { once } from "node:events";
+import { cleanIdleWorkspaces } from "@/ipc/services/workspace_cleanup_service";
+import {
+  runningApps,
+  setCurrentlySelectedAppId,
+} from "@/ipc/utils/process_manager";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 const h = vi.hoisted(() => {
@@ -1265,18 +1271,18 @@ describe("worktree isolation (integration)", () => {
     await discardWorkspace(chatId);
   }, 60_000);
 
-  it("keeps merged worktrees until the user deletes one", async () => {
+  it("keeps recently used worktrees regardless of the maintenance timestamp", async () => {
     await waitForQuietApp();
     const featureWorkspace = getWorkspaceForChat(featureChatId)!;
     const conflictWorkspace = getWorkspaceForChat(conflictChatId)!;
     const conflictPath = getWorkspaceAppPath(conflictWorkspace);
-    // Long idle and fully merged is no longer a reason to remove anything,
-    // including at startup.
+    // Only lastActiveAt determines the inactivity deadline.
     harness.db
       .update(chatWorkspaces)
       .set({ updatedAt: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) })
       .run();
     await chatWorkspaceService.recover();
+    await cleanIdleWorkspaces();
     expect(getWorkspaceForChat(featureChatId)?.status).toBe("active");
     expect(getWorkspaceForChat(conflictChatId)?.status).toBe("active");
     expect(fs.existsSync(getWorkspaceAppPath(featureWorkspace))).toBe(true);
@@ -3415,6 +3421,251 @@ describe("worktree isolation (integration)", () => {
     listedWorktrees(harness.appDir).some(
       (listed) => path.basename(listed) === path.basename(folder),
     );
+
+  function ageWorkspace(chatId: number, age = 60 * 60 * 1000) {
+    harness.db
+      .update(chatWorkspaces)
+      .set({ lastActiveAt: new Date(Date.now() - age) })
+      .where(eq(chatWorkspaces.chatId, chatId))
+      .run();
+  }
+
+  it("idle cleanup stops a real preview, preserves history and restores on read, preview and Undo", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    const [turn] = await landPromptedTurns(chatId, [
+      { prompt: "Add idle test file", files: { "idle-test.txt": "keep me" } },
+    ]);
+    const workspace = getWorkspaceForChat(chatId)!;
+    const runtimeAppId = workspaceRuntimeId(workspace.id);
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        "const server = require('node:http').createServer(); server.listen(0, '127.0.0.1', () => console.log(server.address().port))",
+      ],
+      { cwd: workspace.path },
+    );
+    const [port] = await once(child.stdout!, "data");
+    runningApps.set(runtimeAppId, {
+      originalUrl: `http://127.0.0.1:${String(port).trim()}`,
+      mode: "host",
+      process: child,
+      processId: 1,
+      lastViewedAt: Date.now(),
+    });
+    try {
+      ageWorkspace(chatId, 59 * 60 * 1000);
+      await cleanIdleWorkspaces();
+      expect(runningApps.has(runtimeAppId)).toBe(true);
+      ageWorkspace(chatId);
+      setCurrentlySelectedAppId(runtimeAppId);
+      await cleanIdleWorkspaces();
+      expect(runningApps.has(runtimeAppId)).toBe(true);
+      setCurrentlySelectedAppId(null);
+      await cleanIdleWorkspaces();
+      expect(runningApps.has(runtimeAppId)).toBe(false);
+      expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+      expect(fs.existsSync(workspace.path)).toBe(false);
+      expect(isListed(workspace.path)).toBe(false);
+      expect(git(["rev-parse", workspace.branch])).toBe(
+        workspace.lastIntegratedCommit,
+      );
+      expect(await workspaceStatus(chatId)).toMatchObject({
+        kind: "isolated",
+        dormant: true,
+        runtimeAppId,
+      });
+      const undoTarget = { chatId, fromUserMessageId: turn.userId };
+      const reason = await h.ipcHandlers.get("workspace:get-undo-block-reason")(
+        createFakeIpcEvent([]),
+        undoTarget,
+      );
+      expect(reason).toMatchObject({ ok: true, value: null });
+      expect(fs.existsSync(workspace.path)).toBe(false);
+
+      const reader = await chatWorkspaceService.prepareTurnWorkspace({
+        appId: harness.appId,
+        chatId,
+        originalAppPath: harness.appDir,
+        writable: false,
+        allowIsolation: false,
+        signal: new AbortController().signal,
+      });
+      try {
+        await cleanIdleWorkspaces();
+        expect(reader.appPath).toBe(getWorkspaceAppPath(workspace));
+        expect(
+          fs.readFileSync(path.join(reader.appPath, "idle-test.txt"), "utf8"),
+        ).toBe("keep me");
+      } finally {
+        await reader.settle();
+      }
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("active");
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("dormant");
+      const prepared = await h.ipcHandlers.get("workspace:prepare-preview")(
+        createFakeIpcEvent([]),
+        { runtimeAppId },
+      );
+      expect(prepared.ok).toBe(true);
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("active");
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("dormant");
+      await undoIsolatedChatTurns(undoTarget);
+      await waitForMerged(chatId);
+      expect(harness.appFileExists("idle-test.txt")).toBe(false);
+      expect(
+        getWorkspaceForChat(chatId)!.lastActiveAt!.getTime(),
+      ).toBeGreaterThan(Date.now() - 60_000);
+    } finally {
+      setCurrentlySelectedAppId(null);
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      runningApps.delete(runtimeAppId);
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("idle cleanup defers during repairs and only stops the preview when paused", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    const id = workspaceRuntimeId(workspace.id);
+    const setPhase = (integrationStatus: "resolving-conflicts" | "paused") => {
+      harness.db
+        .update(chatWorkspaces)
+        .set({ integrationStatus })
+        .where(eq(chatWorkspaces.id, workspace.id))
+        .run();
+    };
+    const abort = new AbortController();
+    runningApps.set(id, {
+      mode: "host",
+      process: null,
+      processId: 1,
+      lastViewedAt: Date.now(),
+      proxyAbortController: abort,
+    });
+    ageWorkspace(chatId);
+    try {
+      setPhase("resolving-conflicts");
+      await cleanIdleWorkspaces();
+      expect(abort.signal.aborted).toBe(false);
+      setPhase("paused");
+      await cleanIdleWorkspaces();
+      expect(abort.signal.aborted).toBe(true);
+      expect(runningApps.has(id)).toBe(false);
+      expect(fs.existsSync(workspace.path)).toBe(true);
+      expect(getWorkspaceForChat(chatId)).toMatchObject({
+        status: "active",
+        integrationStatus: "paused",
+      });
+    } finally {
+      setPhase("paused");
+      runningApps.delete(id);
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("idle cleanup protects writers, ignored local data, changes and unmerged commits", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    const writer = await prepareWritable(chatId);
+    const workspace = getWorkspaceForChat(chatId)!;
+    try {
+      ageWorkspace(chatId);
+      try {
+        await cleanIdleWorkspaces();
+        expect(fs.existsSync(workspace.path)).toBe(true);
+        writer.outcome.completed = true;
+      } finally {
+        await writer.settle();
+      }
+      await cleanIdleWorkspaces();
+      expect(fs.existsSync(workspace.path)).toBe(true);
+      ageWorkspace(chatId);
+      // A clean git status alone is not sufficient for deletion.
+      fs.appendFileSync(
+        path.join(harness.appDir, ".git", "info", "exclude"),
+        "\n/private.local\n",
+      );
+      const local = path.join(workspace.path, "private.local");
+      fs.writeFileSync(local, "untracked");
+      expect(git(["status", "--porcelain"], workspace.path)).toBe("");
+      await cleanIdleWorkspaces();
+      expect(fs.readFileSync(local, "utf8")).toBe("untracked");
+      fs.unlinkSync(local);
+      const lockfile = path.join(workspace.path, "pnpm-workspace.yaml");
+      fs.writeFileSync(lockfile, "packages: []");
+      await cleanIdleWorkspaces();
+      expect(fs.existsSync(lockfile)).toBe(true);
+      fs.unlinkSync(lockfile);
+      commitInWorkspace(workspace.path, "unmerged.txt", "only here");
+      await cleanIdleWorkspaces();
+      expect(fs.existsSync(workspace.path)).toBe(true);
+    } finally {
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("idle cleanup recovers a partial removal and wakes a dormant workspace on a writable turn", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    try {
+      // Model quitting after the row was written and a tracked file removed.
+      harness.db
+        .update(chatWorkspaces)
+        .set({ status: "dormant", lastActiveAt: null })
+        .where(eq(chatWorkspaces.id, workspace.id))
+        .run();
+      const manifest = path.join(workspace.path, "package.json");
+      fs.unlinkSync(manifest);
+      await chatWorkspaceService.recover();
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("active");
+      expect(fs.existsSync(manifest)).toBe(true);
+
+      // An idle install should be reclaimed with its checkout.
+      fs.appendFileSync(
+        path.join(harness.appDir, ".git", "info", "exclude"),
+        "\nnode_modules/\n",
+      );
+      fs.mkdirSync(path.join(workspace.path, "node_modules"), {
+        recursive: true,
+      });
+      fs.writeFileSync(
+        path.join(workspace.path, "node_modules", "dependency"),
+        "installed",
+      );
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      await chatWorkspaceService.recover();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("dormant");
+      expect(fs.existsSync(workspace.path)).toBe(false);
+      const next = await prepareWritable(chatId);
+      try {
+        expect(next.workspaceId).toBe(workspace.id);
+        expect(git(["branch", "--show-current"], next.appPath)).toBe(
+          workspace.branch,
+        );
+        expect(fs.existsSync(manifest)).toBe(true);
+        expect(fs.existsSync(path.join(workspace.path, "node_modules"))).toBe(
+          false,
+        );
+      } finally {
+        await next.settle();
+      }
+    } finally {
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
 
   it("recreates a worktree deleted by hand without unregistering the user's", async () => {
     await waitForQuietApp();

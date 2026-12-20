@@ -19,6 +19,9 @@ import {
   getActiveWorkspaceForChat,
   getWorkspaceForChat,
   getWorkspaceAppPath,
+  getWorkspaceById,
+  getOriginalAppPath,
+  recordWorkspaceActivity,
   isWorkspaceIntegrated,
   listWorkspacesForApp,
   readIntegrationState,
@@ -31,7 +34,10 @@ import {
   undoIsolatedChatTurns,
 } from "@/ipc/services/workspace_turn_undo";
 import { selectIntegrationCapabilities } from "@/workspace_integration/state";
-import { workspaceRuntimeId } from "../../../shared/workspace_runtime_id";
+import {
+  workspaceRuntimeId,
+  workspaceIdFromRuntimeId,
+} from "../../../shared/workspace_runtime_id";
 import { workspaceContracts } from "../types/workspace";
 import { createTypedHandler } from "./base";
 
@@ -58,6 +64,28 @@ async function resolvePreviewFolder(chatId: number): Promise<string> {
 }
 
 export function registerWorkspaceHandlers() {
+  // Only explicit preview actions use this endpoint. Automatic starts on
+  // chat selection must neither restore a checkout nor change its deadline.
+  createTypedHandler(
+    workspaceContracts.preparePreview,
+    async (_, { runtimeAppId }) => {
+      const id = workspaceIdFromRuntimeId(runtimeAppId);
+      if (id === null)
+        throw new DyadError(
+          "Invalid workspace preview",
+          DyadErrorKind.Validation,
+        );
+      await chatWorkspaceService.restoreDormantWorkspace(id);
+      if (getWorkspaceById(id)?.status !== "active") {
+        throw new DyadError(
+          "Workspace preview is unavailable",
+          DyadErrorKind.Precondition,
+        );
+      }
+      recordWorkspaceActivity(id);
+    },
+  );
+
   createTypedHandler(
     workspaceContracts.getChatWorkspaceStatus,
     async (_, { chatId }) => {
@@ -74,9 +102,11 @@ export function registerWorkspaceHandlers() {
         .includes(chatId);
       const workspace = getWorkspaceForChat(chatId);
       const unavailable = workspace?.status === "unavailable";
+      const dormant = workspace?.status === "dormant";
       if (
         workspace &&
-        (unavailable ||
+        (dormant ||
+          unavailable ||
           (workspace.status === "active" &&
             fs.existsSync(getWorkspaceAppPath(workspace))))
       ) {
@@ -85,21 +115,23 @@ export function registerWorkspaceHandlers() {
           chatId,
           appId: chat.appId,
           kind: "isolated" as const,
+          ...(dormant && { dormant }),
           branch: workspace.branch,
           targetBranch: workspace.targetBranch,
           workspaceId: workspace.id,
           runtimeAppId: workspaceRuntimeId(workspace.id),
           writableTurnRunning,
-          packageManager: unavailable
-            ? null
-            : await getWorkspacePackageManager(workspace),
+          packageManager:
+            dormant || unavailable
+              ? null
+              : await getWorkspacePackageManager(workspace),
           // Conservatively true while a turn runs: it may be writing (it may
           // not have edited anything yet), and the worktree can't be deleted
           // meanwhile, so skip running Git in the folder it writes to.
           hasUnmergedWork:
             unavailable ||
             writableTurnRunning ||
-            (await hasUnmergedWork(workspace)),
+            (!dormant && (await hasUnmergedWork(workspace))),
           integration: {
             phase: workspace.integrationStatus,
             detail: workspace.integrationDetail,
@@ -135,12 +167,16 @@ export function registerWorkspaceHandlers() {
       isolationEnabled: isWorktreeIsolationEnabled(),
       writableChatIds: chatWorkspaceRegistry.getWritableChatIds(appId),
       workspaces: listWorkspacesForApp(appId)
-        .filter((workspace) => workspace.status === "active")
+        .filter(
+          (workspace) =>
+            workspace.status === "active" || workspace.status === "dormant",
+        )
         .map((workspace) => ({
           chatId: workspace.chatId,
           workspaceId: workspace.id,
           branch: workspace.branch,
           phase: workspace.integrationStatus,
+          ...(workspace.status === "dormant" && { dormant: true }),
         })),
     }),
   );
@@ -189,6 +225,19 @@ export function registerWorkspaceHandlers() {
   createTypedHandler(
     workspaceContracts.getUndoBlockReason,
     async (_, { chatId, fromUserMessageId }) => {
+      // Eligibility only needs the shared commit graph. Polling it must
+      // not recreate a dormant checkout.
+      const row = getWorkspaceForChat(chatId);
+      if (row?.status === "dormant") {
+        const original = await getOriginalAppPath(row.appId);
+        if (!original) return "The app folder is unavailable.";
+        return (
+          await getWorkspaceTurnsToUndo(
+            { ...row, path: original },
+            fromUserMessageId,
+          )
+        ).blockedReason;
+      }
       const workspace = getActiveWorkspaceForChat(chatId);
       // Undo/Retry refuse an unavailable worktree; keep both disabled.
       if (!workspace) return getUnavailableWorkspaceUndoReason(chatId);

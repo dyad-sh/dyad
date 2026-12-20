@@ -31,6 +31,7 @@ import {
   getWorkspaceAppPath,
   getWorkspaceForChat,
   isWorkspaceIntegrated,
+  recordWorkspaceActivity,
   type ChatWorkspaceRow,
 } from "./chat_workspace_store";
 import { publishWorkspaceChanged } from "./workspace_events";
@@ -213,6 +214,9 @@ export async function undoIsolatedChatTurns({
 }): Promise<{ undoCommit: string | null }> {
   // Startup recovery may still be reconciling this worktree with Git.
   await chatWorkspaceService.waitForRecovery();
+  const row = getWorkspaceForChat(chatId);
+  if (row?.status === "dormant")
+    await chatWorkspaceService.restoreDormantWorkspace(row.id);
   const workspace = getActiveWorkspaceForChat(chatId);
   if (!workspace) {
     const unavailableReason = getUnavailableWorkspaceUndoReason(chatId);
@@ -406,6 +410,7 @@ export async function undoIsolatedChatTurns({
             }),
           );
         }
+        recordWorkspaceActivity(workspace.id);
         return { undoCommit };
       });
     } finally {

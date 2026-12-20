@@ -22,6 +22,8 @@ export interface PreviewRuntime {
   resolved: boolean;
   /** Whether the preview shows an isolated workspace, not the app's folder. */
   isWorkspace: boolean;
+  /** Only explicit actions may recreate a checkout removed after inactivity. */
+  dormant?: boolean;
 }
 
 /**
@@ -68,6 +70,7 @@ export function usePreviewRuntime(): PreviewRuntime {
       appId,
       resolved: true,
       isWorkspace: status.kind === "isolated",
+      ...(status.dormant && { dormant: true }),
     };
   }
   // Once the lookup has failed, the preview stays on the app's own folder.
@@ -88,6 +91,7 @@ export function usePreviewRuntime(): PreviewRuntime {
       appId,
       resolved: true,
       isWorkspace: true,
+      ...(workspace.dormant && { dormant: true }),
     };
   }
   // Nothing is known yet: show no runtime rather than the app's folder, which

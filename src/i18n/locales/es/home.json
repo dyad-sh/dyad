@@ -374,6 +374,8 @@
     "commitMsgFailedDescription": "Tus cambios no se confirmaron. Actualiza el mensaje del commit y vuelve a confirmar.",
     "commitFailed": "Error al confirmar los cambios",
     "sendToChat": "Enviar al chat",
+    "idleWorkspace": "Dyad liberó este árbol de trabajo tras una hora de inactividad. Al iniciar la vista previa se restaura y es posible que se reinstalen las dependencias.",
+    "startWorkspacePreview": "Iniciar vista previa",
     "systemMessages": "Mensajes del Sistema",
     "consoleFilters": {
       "allLevels": "Todos los Niveles",

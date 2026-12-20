@@ -91,6 +91,10 @@ worktree use the app's original folder.
 - Agent runtime tools (`read_logs`, lifecycle, `run_build`, `run_shell`) use
   `ctx.runtimeAppId`. The renderer's preview, console, and `useRunApp` default
   follow `usePreviewRuntime()`; app-level features stay keyed by the app.
+  Each component calls its own `useRunApp`: PreviewPanel's `loading` comes
+  from its hook while PreviewIframe and PreviewWebContentsView restart through
+  theirs. Async work before the dispatch (such as `preparePreview`) keeps its
+  pending state in the module-level store in `useRunApp.ts`, not hook state.
   The address bar's route suggestions read the previewed worktree's files
   (`useParseRouter(appId, chatId)`, `workspace:list-preview-files`), so they
   match the code the iframe serves.
@@ -197,6 +201,15 @@ worktree use the app's original folder.
   Restore it before a turn, Undo, review or manual preview. Polling Undo eligibility
   uses the shared commit graph without creating a checkout. An interrupted
   cleanup must never be resumed as a manual deletion.
+- A dormant chat's status is still `kind: "isolated"` (with `dormant: true`),
+  so the renderer routes Undo and Retry to the isolated path, which restores
+  it. App-branch guards such as the one in `version_handlers.ts` must keep
+  refusing for every workspace row, dormant included.
+- The sweep skips a stopped checkout it already kept (`keptCheckouts`) until
+  its `lastActiveAt`, integration status or integrated commit changes. An
+  integration test that edits a kept checkout must call `ageWorkspace` again
+  before the next `cleanIdleWorkspaces()`; otherwise the sweep never rescans
+  it and the assertion passes for the wrong reason.
 - A registered workspace is forgotten through `deleteChatWorkspace` (the
   chat's Delete worktree button), chat deletion or app deletion. Startup
   recovery also deletes interrupted `creating` rows.

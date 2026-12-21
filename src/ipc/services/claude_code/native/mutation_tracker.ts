@@ -11,7 +11,11 @@ import {
 } from "@/pro/main/ipc/handlers/local_agent/tools/run_pre_commit";
 import { deployAllFunctionsIfNeeded } from "@/pro/main/ipc/handlers/local_agent/processors/file_operations";
 import { execGit } from "@/ipc/utils/git_utils";
-import { NATIVE_FILE_EDIT_TOOLS, mayChangeFilesUntracked } from "./tool_policy";
+import {
+  NATIVE_FILE_EDIT_TOOLS,
+  NATIVE_SHELL_TOOLS,
+  mayChangeFilesUntracked,
+} from "./tool_policy";
 import { expandToolPath } from "./tool_paths";
 
 const logger = log.scope("claude_code_native");
@@ -117,6 +121,12 @@ export function createNativeMutationTracker(
   const deployedFingerprints = new Map<string, string>();
   /** Functions this turn removed from Supabase. */
   const deletedFunctions = new Set<string>();
+  /** How many changes this tracker has counted. */
+  let mutationsCounted = 0;
+  const track = (didMutateFile: boolean) => {
+    mutationsCounted++;
+    deps.trackMutation(ctx, didMutateFile);
+  };
 
   // During a merge repair, edits above a nested app (in the worktree's
   // root) count too, as Dyad's own file tools resolve them there.
@@ -155,7 +165,7 @@ export function createNativeMutationTracker(
     const changed = counted || state === undefined || state !== lastState;
     lastState = state;
     if (!changed) return undefined;
-    if (!counted) deps.trackMutation(ctx, true);
+    if (!counted) track(true);
     try {
       const note = await deps.scheduleSideEffects(
         ctx,
@@ -384,7 +394,7 @@ export function createNativeMutationTracker(
               : undefined;
         if (!filePath || !insideApp(expandToolPath(filePath))) return undefined;
         // Every edit counts, like each Dyad file-tool call does.
-        deps.trackMutation(ctx, true);
+        track(true);
         countedSinceCheck = true;
         dirty = true;
       } else if (mayChangeFilesUntracked(toolName)) {
@@ -392,7 +402,19 @@ export function createNativeMutationTracker(
       } else {
         return undefined;
       }
+      const countedBefore = mutationsCounted;
       const note = await flush();
+      // A command can change ignored files or state outside the app that Git
+      // cannot see, such as generated code or a local database. Once tests
+      // have run, count it anyway, so run_tests can rerun after such a fix.
+      // Before that, nothing needs the count, and it would mark a turn that
+      // only looked at the app as having changed it.
+      if (
+        NATIVE_SHELL_TOOLS.has(toolName) &&
+        mutationsCounted === countedBefore &&
+        ctx.testRunAttempts?.size
+      )
+        track(false);
       if (failed) {
         const waiting = ctx.pendingFunctionDeploys.length
           ? "The command failed, so Dyad did not deploy the changed Supabase functions yet; it deploys them at the end of the turn."

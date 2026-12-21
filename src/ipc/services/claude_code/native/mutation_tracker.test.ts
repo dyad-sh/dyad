@@ -92,7 +92,7 @@ describe("native change tracking", () => {
     expect(deps.trackMutation).toHaveBeenCalledTimes(3);
   });
 
-  it("counts a shell command only when it changed something", async () => {
+  it("counts a shell command only when it changed something, until tests run", async () => {
     const { git, deps, tracker } = setup();
     await tracker.start();
     await tracker.afterTool("Bash", { command: "ls" });
@@ -101,6 +101,24 @@ describe("native change tracking", () => {
     await tracker.afterTool("Bash", { command: "npx codemod" });
     await tracker.afterTool("Bash", { command: "git status" });
     expect(deps.trackMutation).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts every shell command once tests have run, so they can rerun", async () => {
+    const { git, ctx, deps, tracker } = setup();
+    await tracker.start();
+    Object.assign(ctx, { testRunAttempts: new Map([["e2e", {}]]) });
+    // Changes only ignored files: Git sees nothing.
+    await tracker.afterTool("Bash", { command: "npx prisma generate" });
+    expect(deps.trackMutation).toHaveBeenCalledTimes(1);
+    expect(deps.trackMutation).toHaveBeenLastCalledWith(ctx, false);
+    // A change Git sees is counted once, as a file change.
+    git.tree = "edited";
+    await tracker.afterTool("Bash", { command: "npx codemod" });
+    expect(deps.trackMutation).toHaveBeenCalledTimes(2);
+    expect(deps.trackMutation).toHaveBeenLastCalledWith(ctx, true);
+    // Only shell commands, not the user's MCP tools.
+    await tracker.afterTool("mcp__filesystem__read_file", { path: "a.ts" });
+    expect(deps.trackMutation).toHaveBeenCalledTimes(2);
   });
 
   it("checks for changes after the user's own MCP tools, not Dyad's", async () => {

@@ -46,9 +46,7 @@ export function ClaudeCodeSubscriptionMenu({
       >
         <ProviderIcon providerId="anthropic" />
         <span className="whitespace-nowrap">Claude Code subscription</span>
-        <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-200">
-          Experimental
-        </span>
+        <ExperimentalBadge />
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="w-80 max-w-[calc(100vw-1.5rem)] max-h-(--available-height) overflow-y-auto scrollbar-on-hover">
         <DropdownMenuLabel className="flex items-center gap-2">
@@ -127,8 +125,12 @@ export function ClaudeCodeSubscriptionMenu({
               checked={nativeTools}
               disabled={nativeToolsChange.isPending}
               onCheckedChange={(checked) => nativeToolsChange.mutate(checked)}
+              aria-label="Use native Claude Code tools. Experimental."
             >
-              Use native Claude Code tools
+              <span className="flex items-center gap-2">
+                Use native Claude Code tools
+                <ExperimentalBadge />
+              </span>
             </DropdownMenuCheckboxItem>
             <p className="px-2 pb-1 text-xs text-muted-foreground">
               Agent mode only. Includes Bash, which runs on your machine.
@@ -147,5 +149,13 @@ export function ClaudeCodeSubscriptionMenu({
         )}
       </DropdownMenuSubContent>
     </DropdownMenuSub>
+  );
+}
+
+function ExperimentalBadge() {
+  return (
+    <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+      Experimental
+    </span>
   );
 }

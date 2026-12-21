@@ -406,13 +406,13 @@ export function createNativeMutationTracker(
       const note = await flush();
       // A command can change ignored files or state outside the app that Git
       // cannot see, such as generated code or a local database. Once tests
-      // have run, count it anyway, so run_tests can rerun after such a fix.
-      // Before that, nothing needs the count, and it would mark a turn that
-      // only looked at the app as having changed it.
+      // or a build have run, count it anyway, so they can rerun after such a
+      // fix. Before that, nothing needs the count, and it would mark a turn
+      // that only looked at the app as having changed it.
       if (
         NATIVE_SHELL_TOOLS.has(toolName) &&
         mutationsCounted === countedBefore &&
-        ctx.testRunAttempts?.size
+        (ctx.testRunAttempts?.size || ctx.buildAttemptState)
       )
         track(false);
       if (failed) {

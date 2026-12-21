@@ -117,8 +117,18 @@ describe("native change tracking", () => {
     expect(deps.trackMutation).toHaveBeenCalledTimes(2);
     expect(deps.trackMutation).toHaveBeenLastCalledWith(ctx, true);
     // Only shell commands, not the user's MCP tools.
-    await tracker.afterTool("mcp__filesystem__read_file", { path: "a.ts" });
+    await tracker.afterTool("mcp__filesystem__write_file", { path: "a.ts" });
     expect(deps.trackMutation).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts every shell command once a build has run, so it can rerun", async () => {
+    const { ctx, deps, tracker } = setup();
+    await tracker.start();
+    await tracker.afterTool("Bash", { command: "ls" });
+    expect(deps.trackMutation).not.toHaveBeenCalled();
+    Object.assign(ctx, { buildAttemptState: { count: 1 } });
+    await tracker.afterTool("Bash", { command: "echo KEY=1 >> .env" });
+    expect(deps.trackMutation).toHaveBeenCalledExactlyOnceWith(ctx, false);
   });
 
   it("checks for changes after the user's own MCP tools, not Dyad's", async () => {

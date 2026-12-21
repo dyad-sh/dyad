@@ -67,15 +67,9 @@ export function ClaudeCodeSubscriptionMenu({
             </TooltipContent>
           </Tooltip>
         </DropdownMenuLabel>
-        <div className="mx-2 my-1.5 flex items-start gap-2 rounded-md bg-amber-100 px-2 py-1.5 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-200">
-          <TriangleAlert
-            className="mt-0.5 size-3.5 shrink-0"
-            aria-hidden="true"
-          />
-          <p>
-            Claude Code uses separate chats. Some features may be unavailable.
-          </p>
-        </div>
+        <p className="px-2 pb-1 text-xs text-muted-foreground">
+          Claude Code uses separate chats. Some features may be unavailable.
+        </p>
         <DropdownMenuCheckboxItem
           variant="switch"
           closeOnClick={false}

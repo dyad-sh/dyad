@@ -18,6 +18,7 @@ export function ClaudeCodeSubscriptionMenu({
   onEnabledChange,
   connected,
   subscription,
+  apiSignIn = connected && !subscription,
   detail,
   catalogMessage,
   onRefresh,
@@ -29,6 +30,8 @@ export function ClaudeCodeSubscriptionMenu({
   connected: boolean;
   /** Signed in with a Claude subscription rather than per-token billing. */
   subscription: boolean;
+  /** Signed in with an API account, even when the CLI is too old to use. */
+  apiSignIn?: boolean;
   detail: string;
   catalogMessage?: string;
   onRefresh(): void;
@@ -62,7 +65,7 @@ export function ClaudeCodeSubscriptionMenu({
               <Info className="size-3.5" />
             </TooltipTrigger>
             <TooltipContent>
-              {connected && !subscription
+              {apiSignIn
                 ? "Billed per token to your API account. Pro Agent also uses Dyad credits."
                 : "Claude subscription limits apply. Pro Agent also uses Dyad credits."}
             </TooltipContent>

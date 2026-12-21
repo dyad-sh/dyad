@@ -25,6 +25,7 @@ async function open(
   fail = false,
   enabled = true,
   subscription = true,
+  apiSignIn?: boolean,
 ) {
   const enablement = fail
     ? vi.fn().mockRejectedValue(new Error("Could not enable subscription"))
@@ -42,6 +43,7 @@ async function open(
             onEnabledChange={enablement}
             connected={connected}
             subscription={subscription}
+            apiSignIn={apiSignIn}
             detail="CLI connection details"
             onRefresh={refresh}
             nativeTools={false}
@@ -127,6 +129,16 @@ it("warns that a sign-in without a subscription is billed per token", async () =
   expect(
     screen.queryByText(/Claude subscription limits apply/),
   ).not.toBeInTheDocument();
+});
+
+it("describes API billing in the tooltip when the CLI is too old to connect", async () => {
+  const { user } = await open(false, false, true, false, true);
+  await user.hover(
+    screen.getByRole("button", { name: "Subscription billing details" }),
+  );
+  expect(
+    await screen.findByText(/Billed per token to your API account/),
+  ).toBeInTheDocument();
 });
 
 it("keeps disconnect instructions and allows disabling subscription usage", async () => {

@@ -1648,6 +1648,9 @@ export function ModelPicker() {
               !!claudeStatus.data?.connected && !!claudeStatus.data?.compatible
             }
             subscription={!!claudeStatus.data?.subscription}
+            apiSignIn={
+              !!claudeStatus.data?.connected && !claudeStatus.data?.subscription
+            }
             detail={
               claudeStatus.data?.detail ?? "Checking Claude Code connection…"
             }

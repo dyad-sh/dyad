@@ -129,22 +129,41 @@ const APPENDED_REMINDER = /\n*<system-reminder>[\s\S]*$/;
  * The CLI only runs a command when the message it receives starts with it,
  * so a command turn sends the user's text alone instead of Dyad's usual
  * serialized conversation. That is only safe when the CLI already has the
- * conversation (a resumed session) or there is none yet (a new chat).
+ * conversation (a resumed session) or there is none yet (a new chat);
+ * otherwise the turn is refused with an explanation.
  */
 export function nativeSlashCommand(
   prompt: LanguageModelV3Prompt,
   resume: boolean,
   commandNames: ReadonlySet<string>,
 ): string | undefined {
+  const command = latestSlashCommand(prompt, commandNames);
+  if (!command) return undefined;
+  // A fresh session on a chat that has history: Undo, Restore or a history
+  // change. The command would be folded into the conversation text and
+  // never run, so say so instead of sending it.
+  if (!resume && command.hasHistory)
+    throw new DyadError(
+      "Claude Code commands run only in a continuing session. After Undo or Restore, Claude Code starts a new one: send a regular message first, then run the command.",
+      DyadErrorKind.Precondition,
+    );
+  return command.text;
+}
+
+function latestSlashCommand(
+  prompt: LanguageModelV3Prompt,
+  commandNames: ReadonlySet<string>,
+): { text: string; hasHistory: boolean } | undefined {
   const conversation = prompt.filter((message) => message.role !== "system");
   const latest = conversation.at(-1);
   if (latest?.role !== "user") return undefined;
-  if (!resume && conversation.length > 1) return undefined;
   const first = latest.content.find((part) => part.type === "text");
   if (first?.type !== "text") return undefined;
   const text = first.text.replace(APPENDED_REMINDER, "").trim();
   const name = text.match(/^\/([\w:.-]+)(?:\s|$)/)?.[1];
-  return name && commandNames.has(name) ? text : undefined;
+  return name && commandNames.has(name)
+    ? { text, hasHistory: conversation.length > 1 }
+    : undefined;
 }
 
 /** Appended to Dyad's native prompt; Claude Code's own prompt comes first. */

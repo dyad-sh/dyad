@@ -23,6 +23,8 @@ const calls = vi.hoisted(() => ({
   version: "2.1.325",
   /** Required tools the user's own Claude Code settings deny. */
   denied: [] as string[],
+  /** Slash commands the CLI offers. */
+  commands: [] as { name: string; description: string; argumentHint: string }[],
 }));
 vi.mock("./runtime", async (original) => ({
   ...(await original<typeof import("./runtime")>()),
@@ -35,6 +37,7 @@ vi.mock("./runtime", async (original) => ({
   runClaudeTurn: calls.run,
   // Never the developer's real ~/.claude settings.
   nativeToolsDeniedByClaudeSettings: async () => calls.denied,
+  listClaudeCommands: async () => calls.commands,
 }));
 
 let harness: HybridChatHarness;
@@ -268,6 +271,29 @@ it("starts a fresh session from Dyad's history when the last answer is gone", as
     where: eq(chats.id, chatId),
   });
   expect(chat?.claudeSessionId).toBe(next.sessionId);
+});
+
+it("explains instead of dropping a command after the session was reset", async () => {
+  calls.commands = [{ name: "review", description: "", argumentHint: "" }];
+  try {
+    const chatId = await ipc.chat.createChat({
+      appId: harness.appId,
+      initialChatMode: "local-agent",
+    });
+    await harness.streamChat("First", { chatId });
+    await harness.streamChat("Second", { chatId });
+    const [, secondAnswer] = await assistantMessages(chatId);
+    // Like Undo: the last answer is gone, so the next turn needs a new session.
+    await harness.db.delete(messages).where(eq(messages.id, secondAnswer.id));
+    calls.run.mockClear();
+    const result = await harness.streamChat("/review", { chatId });
+    expect(calls.run).not.toHaveBeenCalled();
+    expect(JSON.stringify(result.event("chat:response:error"))).toContain(
+      "send a regular message first, then run the command",
+    );
+  } finally {
+    calls.commands = [];
+  }
 });
 
 it("keeps Dyad's tools when the app does not run on this computer", async () => {

@@ -114,10 +114,19 @@ describe("nativeSlashCommand", () => {
     );
   });
 
-  it("keeps the conversation for a fresh session that has history", () => {
-    expect(
+  it("refuses a command in a fresh session that has history", () => {
+    // After Undo or Restore the CLI would never see the command.
+    expect(() =>
       nativeSlashCommand(
         [user("Build a todo app"), assistant, user("/review")],
+        false,
+        commands,
+      ),
+    ).toThrow(/send a regular message first, then run the command/);
+    // Ordinary text in the same state is sent with the conversation.
+    expect(
+      nativeSlashCommand(
+        [user("Build a todo app"), assistant, user("Add a footer")],
         false,
         commands,
       ),

@@ -1450,6 +1450,7 @@ export async function handleLocalAgentStream(
           harness: nativeClaudeTurn ? "native" : "dyad-tools",
           continuity: wantsClaudeSessionContinuity(settings),
           appsRoot: getDyadAppsBaseDirectory(),
+          nativeFallback: claudeCodeHarness?.fallbackReason,
         },
       );
       if (claudeCodeHarness?.fallbackReason === "runtime")

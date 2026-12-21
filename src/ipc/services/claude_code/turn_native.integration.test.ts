@@ -296,6 +296,26 @@ it("explains instead of dropping a command after the session was reset", async (
   }
 });
 
+it("refuses a command when the turn would use Dyad's tools", async () => {
+  calls.commands = [{ name: "review", description: "", argumentHint: "" }];
+  writeSettings({ runtimeMode2: "docker" });
+  try {
+    const chatId = await ipc.chat.createChat({
+      appId: harness.appId,
+      initialChatMode: "local-agent",
+    });
+    calls.run.mockClear();
+    const result = await harness.streamChat("/review", { chatId });
+    expect(calls.run).not.toHaveBeenCalled();
+    expect(JSON.stringify(result.event("chat:response:error"))).toContain(
+      "this app runs in Docker or Dyad Cloud",
+    );
+  } finally {
+    writeSettings({ runtimeMode2: "host" });
+    calls.commands = [];
+  }
+});
+
 it("keeps Dyad's tools when the app does not run on this computer", async () => {
   writeSettings({ runtimeMode2: "docker" });
   try {

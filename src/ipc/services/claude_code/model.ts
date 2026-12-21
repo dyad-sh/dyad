@@ -49,13 +49,17 @@ import {
   claudeConversation,
   nativePromptFooter,
   nativeSlashCommand,
+  refuseFallbackSlashCommand,
 } from "./prompt";
 import { claudeSessionFingerprint } from "./session_fingerprint";
 import { getChatWorkspacesRoot } from "@/paths/chat_workspaces";
 import { getDyadAppPath, getUserDataPath } from "@/paths/paths";
 import { escapeXmlAttr, escapeXmlContent } from "../../../../shared/xmlEscape";
 import { withTrackedMutation } from "@/pro/main/ipc/handlers/local_agent/subagents/mutation_activity_tracker";
-import type { ClaudeCodeHarness } from "@/shared/claude_code_harness";
+import type {
+  ClaudeCodeHarness,
+  NativeHarnessFallbackReason,
+} from "@/shared/claude_code_harness";
 import {
   NATIVE_TOOL_ALLOWLIST,
   WORKSPACE_DEPENDENT_DYAD_TOOLS,
@@ -80,7 +84,18 @@ export interface ClaudeCodeTurnOptions {
   continuity: boolean;
   /** Dyad apps folder; native file tools may not edit sibling apps. */
   appsRoot?: string;
+  /** Why a turn that would have used native tools uses Dyad's tools. */
+  nativeFallback?: NativeHarnessFallbackReason;
 }
+
+/** What to fix so Claude Code commands run, by fallback reason. */
+const FALLBACK_COMMAND_FIX: Record<NativeHarnessFallbackReason, string> = {
+  runtime:
+    "they only run when the app runs on this computer, and this app runs in Docker or Dyad Cloud.",
+  "cli-version": `they need Claude Code ${NATIVE_HARNESS_MIN_VERSION} or later. Run claude update in your terminal, then run the command again.`,
+  "claude-settings":
+    "your Claude Code settings deny a tool they need (Bash, Read, Write or Edit). Remove that deny rule, then run the command again.",
+};
 
 /** Every other Dyad app's folder, so native edits cannot reach one. Apps
  * imported in place live outside the apps folder, so the folder alone is not
@@ -452,6 +467,16 @@ export class ClaudeCodeModel implements LanguageModelV3 {
       if (recovery.some((receipt) => receipt.outcome === "answered"))
         ctx.appBlueprintQuestionnaireCompleted = true;
       const conversation = claudeConversation(options.prompt, resume, recovery);
+      if (turn.nativeFallback)
+        refuseFallbackSlashCommand(
+          options.prompt,
+          new Set(
+            (await listClaudeCommands().catch(() => [])).map(
+              (entry) => entry.name,
+            ),
+          ),
+          FALLBACK_COMMAND_FIX[turn.nativeFallback],
+        );
       // A Claude Code slash command must reach the CLI as typed.
       const command = native
         ? nativeSlashCommand(

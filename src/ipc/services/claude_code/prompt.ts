@@ -150,6 +150,20 @@ export function nativeSlashCommand(
   return command.text;
 }
 
+/** Refuses a Claude Code command in a turn that fell back to Dyad's tools,
+ * where it would reach Claude as plain text. `why` says what to fix. */
+export function refuseFallbackSlashCommand(
+  prompt: LanguageModelV3Prompt,
+  commandNames: ReadonlySet<string>,
+  why: string,
+): void {
+  if (latestSlashCommand(prompt, commandNames))
+    throw new DyadError(
+      `Claude Code commands need native Claude Code tools, and this turn would use Dyad's tools: ${why}`,
+      DyadErrorKind.Precondition,
+    );
+}
+
 function latestSlashCommand(
   prompt: LanguageModelV3Prompt,
   commandNames: ReadonlySet<string>,

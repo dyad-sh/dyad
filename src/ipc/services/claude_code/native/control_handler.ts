@@ -15,7 +15,11 @@ import {
 import { readsAttachment } from "./attachments";
 import { nativeToolConsent } from "./consent_rules";
 import type { NativeShellLocks } from "./shell_locks";
-import { NATIVE_SHELL_TOOLS, mayChangeFilesUntracked } from "./tool_policy";
+import {
+  NATIVE_FILE_EDIT_TOOLS,
+  NATIVE_SHELL_TOOLS,
+  mayChangeFilesUntracked,
+} from "./tool_policy";
 
 /** Hook callback ids Dyad registers in `initialize`. */
 export const NATIVE_HOOK_IDS = {
@@ -191,8 +195,8 @@ export function createNativeControlHandler({
       const toolName = parsed.input.tool_name ?? "";
       const input = parsed.input.tool_input ?? {};
       if (parsed.callback_id === NATIVE_HOOK_IDS.PreToolUse[0]) {
-        // The saved approval comes first, as for Dyad's own tools: a rule's
-        // answer can carry file contents (a redacted .env). After an
+        // The saved approval comes first, as for Dyad's own tools: a read
+        // rule's answer can carry file contents (a redacted .env). After an
         // approval card, the rules run again before the tool does.
         const consent = nativeToolConsent(toolName, storedConsents());
         if (consent.kind === "deny")
@@ -204,6 +208,22 @@ export function createNativeControlHandler({
             },
           };
         if (consent.kind === "ask") {
+          // Edits and commands Dyad would refuse are refused before the
+          // approval card. Their refusals never contain file contents.
+          if (
+            NATIVE_FILE_EDIT_TOOLS.has(toolName) ||
+            NATIVE_SHELL_TOOLS.has(toolName)
+          ) {
+            const reason = await nativeToolRefusal(workspace, toolName, input);
+            if (reason)
+              return {
+                hookSpecificOutput: {
+                  hookEventName: "PreToolUse",
+                  permissionDecision: "deny",
+                  permissionDecisionReason: reason,
+                },
+              };
+          }
           // Without an id the call still asks, on the generic approval card.
           if (parsed.tool_use_id)
             consentNeeded.set(parsed.tool_use_id, consent.dyadTool);

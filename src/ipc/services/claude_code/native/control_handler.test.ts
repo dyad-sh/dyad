@@ -149,6 +149,26 @@ describe("saved Dyad approvals in native turns", () => {
     });
   });
 
+  it.each([
+    ["Write", "write_file", "This file belongs to a different Dyad app."],
+    ["Bash", "run_shell", "Add packages with mcp__dyad__add_dependency."],
+  ])(
+    "refuses a %s call Dyad would refuse without asking first",
+    async (tool, dyadTool, reason) => {
+      settings.agentToolConsents = { [dyadTool]: "ask" };
+      vi.mocked(nativeToolRefusal).mockResolvedValueOnce(reason);
+      const answer = handler();
+      expect(await answer(preTool(tool), signal)).toEqual({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: reason,
+        },
+      });
+      expect(requireConsent).not.toHaveBeenCalled();
+    },
+  );
+
   it("applies the saved approval before a rule that shows file contents", async () => {
     const redacted = "Dyad keeps .env values out. Contents: API_KEY=[redacted]";
     for (const tool of ["Read", "Grep"]) {

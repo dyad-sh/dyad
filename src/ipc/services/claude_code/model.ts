@@ -614,6 +614,7 @@ export class ClaudeCodeModel implements LanguageModelV3 {
                 ? ctx.dyadMetadataPath
                 : undefined,
             chatWorkspacesRoot: getChatWorkspacesRoot(),
+            userDataPath: getUserDataPath(),
             repairRepositoryPath: ctx.repairRepositoryPath,
             runTestsAvailable: "run_tests" in bridgeTools,
           }

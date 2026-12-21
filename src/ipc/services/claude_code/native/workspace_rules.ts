@@ -48,6 +48,8 @@ export interface NativeWorkspaceContext {
   originalAppPath?: string;
   /** Where Dyad keeps every chat's worktree. */
   chatWorkspacesRoot?: string;
+  /** Dyad's own data folder: settings, deploy keys, the chat database. */
+  userDataPath?: string;
   /** The worktree's root, editable while Dyad repairs a merge in it. */
   repairRepositoryPath?: string;
   /** Whether Dyad's run_tests tool is offered (the app has testing on). */
@@ -292,6 +294,8 @@ async function resolvedWorkspace(
     chatWorkspacesRoot:
       workspace.chatWorkspacesRoot &&
       (await real(workspace.chatWorkspacesRoot)),
+    userDataPath:
+      workspace.userDataPath && (await real(workspace.userDataPath)),
     repairRepositoryPath:
       workspace.repairRepositoryPath &&
       (await real(workspace.repairRepositoryPath)),
@@ -406,6 +410,8 @@ async function pathRefusal(
     return `This file is outside the app. Only edit files in the app's folder, ${workspace.appPath}.`;
   }
 
+  if (inDyadData(workspace, file)) return DYAD_DATA_REFUSAL;
+
   // Git metadata can hold credentials and hooks wherever it is: a chat
   // worktree's lives in the app's own repository, outside the worktree.
   if (isGitMetadataPath(file))
@@ -428,6 +434,19 @@ function dotenvRoots(workspace: NativeWorkspaceContext): string[] {
     ...workspace.otherAppPaths,
     ...workspace.referencedApps.values(),
   ].filter((folder): folder is string => folder !== undefined);
+}
+
+const DYAD_DATA_REFUSAL =
+  "Dyad's own data folder, with its settings, keys and chat history, is off limits to file tools.";
+
+/** Whether `file` is in Dyad's own data folder, outside the app folders and
+ * chat worktrees kept there. */
+function inDyadData(workspace: NativeWorkspaceContext, file: string): boolean {
+  return (
+    workspace.userDataPath !== undefined &&
+    isInside(file, workspace.userDataPath) &&
+    !dotenvRoots(workspace).some((folder) => isInside(file, folder))
+  );
 }
 
 /** The app whose `.dyad/media` folder holds `file`. */
@@ -504,7 +523,10 @@ async function grepRefusal(
   // Claude Code skips .git folders unless the call's own glob brings them
   // back, since a later glob wins.
   if (
-    !roots.some(
+    ![
+      ...roots,
+      ...(workspace.userDataPath ? [workspace.userDataPath] : []),
+    ].some(
       (root) =>
         isInside(target, root) ||
         isInside(root, target) ||
@@ -529,6 +551,7 @@ async function grepRefusal(
       name === written.file ||
       [name, realFile(name)].some(
         (file) =>
+          inDyadData(workspace, path.resolve(workspace.appPath, file)) ||
           isDotenvFilePath(file) ||
           DYAD_FOLDER.test(file) ||
           isGitMetadataPath(file),
@@ -546,6 +569,8 @@ async function grepRefusal(
     const file = realFile(name);
     if (isGitMetadataPath(path.relative(root, file)))
       return 'Cannot access Git metadata through file tools. This search matches files in a .git folder; add "!.git" to the end of the glob.';
+    if (inDyadData(workspace, file))
+      return `${DYAD_DATA_REFUSAL} This search reaches it; search a narrower path.`;
     const referenced = await owningReferencedApp(workspace, file);
     if (referenced && !(await isOwnedBy(file, workspace.appPath))) {
       const internal = refusal(() =>

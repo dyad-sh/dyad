@@ -766,6 +766,33 @@ describe("native workspace rules", () => {
       }
     });
 
+    it("keeps Dyad's own data folder out, but not the worktrees in it", async () => {
+      const userData = path.dirname(worktrees);
+      workspace = { ...workspace, userDataPath: userData };
+      const key = path.join(userData, "coolify_deploy_keys", "repo");
+      await mkdir(path.dirname(key), { recursive: true });
+      await writeFile(key, "-----BEGIN OPENSSH PRIVATE KEY-----\n");
+      await writeFile(path.join(workspace.appPath, "a.ts"), "PRIVATE KEY\n");
+
+      expect(await refusal("Read", { file_path: key })).toMatch(
+        /data folder.*off limits/,
+      );
+      expect(
+        await refusal("Glob", { pattern: "*", path: path.dirname(key) }),
+      ).toMatch(/data folder/);
+      expect(
+        await refusal("Grep", { pattern: "PRIVATE KEY", path: root }),
+      ).toMatch(/data folder.*narrower path/);
+      // The chat's own worktree and other chats' copies stay readable.
+      expect(await refusal("Read", { file_path: "a.ts" })).toBeUndefined();
+      expect(await refusal("Grep", { pattern: "PRIVATE KEY" })).toBeUndefined();
+      expect(
+        await refusal("Read", {
+          file_path: path.join(worktrees, "app-1", "chat-8-def", "a.ts"),
+        }),
+      ).toBeUndefined();
+    });
+
     it.skipIf(process.platform === "win32")(
       "follows a symlink in the worktree back to the app's folder",
       async () => {

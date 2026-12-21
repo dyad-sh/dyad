@@ -602,12 +602,24 @@ describe("native workspace rules", () => {
         file_path: path.join(config, ".credentials.json"),
       }),
     ).toMatch(OUTSIDE);
-    if (process.platform !== "win32")
+    if (process.platform !== "win32") {
       expect(
         await refusal("Read", {
           file_path: path.join(config, "skills", "notes.md"),
         }),
       ).toBeUndefined();
+      // Only skills and plugins may lead elsewhere through a link.
+      await mkdir(saved("session-1"), { recursive: true });
+      await symlink(
+        path.join(root, "apps", "other"),
+        path.join(saved("session-1"), "link"),
+      );
+      expect(
+        await refusal("Read", {
+          file_path: path.join(saved("session-1"), "link", "a.ts"),
+        }),
+      ).toMatch(OUTSIDE);
+    }
   });
 
   it("checks a path under ~ where the tool will look", async () => {
@@ -705,7 +717,49 @@ describe("native workspace rules", () => {
     expect(
       await refusal("Read", { file_path: path.join(media, "def456.txt") }),
     ).toBeUndefined();
+    // Another app's uploads, imported from outside the apps folder.
+    const imported = getDyadMediaDir(path.join(root, "elsewhere", "imported"));
+    await mkdir(imported, { recursive: true });
+    await writeFile(path.join(imported, "abc123"), "API_KEY=sk_upload_2\n");
+    for (const [tool, input] of [
+      ["Read", { file_path: path.join(imported, "abc123") }],
+      ["Grep", { pattern: "API", path: imported }],
+    ] as const) {
+      const reason = await refusal(tool, input);
+      expect(reason).toMatch(OUTSIDE);
+      expect(reason).not.toContain("sk_upload_2");
+    }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "checks a relative path from the app's real folder, as the CLI does",
+    async () => {
+      // The app folder is a link to the project; the project has a sibling
+      // with the app's folder name.
+      const project = path.join(root, "source", "project");
+      const sibling = path.join(root, "source", "linked");
+      await mkdir(path.join(project, "src"), { recursive: true });
+      await mkdir(sibling, { recursive: true });
+      await writeFile(path.join(sibling, ".env"), "API_KEY=sk_sibling_1\n");
+      const app = path.join(root, "apps", "linked");
+      await symlink(project, app);
+      workspace = {
+        ...workspace,
+        appPath: app,
+        otherAppPaths: [...workspace.otherAppPaths, sibling],
+      };
+      const search = await refusal("Grep", {
+        pattern: "API_KEY",
+        path: "../linked",
+        output_mode: "content",
+      });
+      expect(search).toMatch(OUTSIDE);
+      expect(search).not.toContain("sk_sibling_1");
+      expect(
+        await refusal("Grep", { pattern: "x", path: "src" }),
+      ).toBeUndefined();
+    },
+  );
 
   it("refuses edits anywhere outside the app", async () => {
     expect(

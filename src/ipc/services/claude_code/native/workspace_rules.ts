@@ -209,24 +209,27 @@ export async function nativeToolRefusal(
     toolName === "Glob" && typeof input.pattern === "string"
       ? globBase(expandToolPath(input.pattern))
       : undefined;
+  // The CLI works in the app folder's real path, so a relative path starts
+  // there, even when the app folder is a link.
+  const fromCwd = (p: string) => path.resolve(resolved.appPath, p);
   const searches = globFrom
-    ? [target, path.resolve(current.appPath, target, globFrom)]
+    ? [target, path.resolve(fromCwd(target), globFrom)]
     : [target];
   for (const searched of searches) {
-    const written = path.resolve(current.appPath, searched);
+    const written = fromCwd(searched);
     const file = await asAppPath(written, current.appPath, resolved.appPath);
     const real = await realTarget(file);
     // The user's skills folder is often a link to their dotfiles: a path
     // there stays readable wherever it leads.
-    const outside = !edits && (await readableOutsideApp(current, file));
+    const linked = !edits && (await inUserSkills(current, file));
     const refused =
-      (await pathRefusal(current, toolName, file, edits, outside)) ??
+      (await pathRefusal(current, toolName, file, edits)) ??
       (await pathRefusal(
         resolved,
         toolName,
         real,
         edits,
-        outside || undefined,
+        linked || undefined,
       )) ??
       (toolName === "Grep"
         ? // Ripgrep matches globs against the path as Claude wrote it.
@@ -413,7 +416,7 @@ async function pathRefusal(
   toolName: string,
   file: string,
   edits: boolean,
-  /** Already known to be readable outside the app. */
+  /** Known to be readable outside the app, wherever its links lead. */
   readableOutside?: boolean,
 ): Promise<string | undefined> {
   const referenced = await owningReferencedApp(workspace, file);
@@ -492,19 +495,30 @@ async function readableOutsideApp(
   workspace: NativeWorkspaceContext,
   file: string,
 ): Promise<boolean> {
+  if (await inUserSkills(workspace, file)) return true;
+  const media =
+    workspace.originalAppPath && getDyadMediaDir(workspace.originalAppPath);
+  if (await isOwnedBy(file, media)) return true;
   const config = workspace.claudeConfigDir;
-  for (const folder of [
-    workspace.originalAppPath && getDyadMediaDir(workspace.originalAppPath),
-    config && path.join(config, "skills"),
-    config && path.join(config, "plugins"),
-  ])
-    if (folder && (await isOwnedBy(file, folder))) return true;
   const sessionId = workspace.claudeSessionId?.();
   if (!config || !sessionId) return false;
   // projects/<project>/<session id>/...
   const projects = path.join(config, "projects");
   if (!(await isOwnedBy(file, projects))) return false;
   return path.relative(projects, file).split(path.sep)[1] === sessionId;
+}
+
+/** Whether `file` is in the user's Claude Code skills or plugins. */
+async function inUserSkills(
+  workspace: NativeWorkspaceContext,
+  file: string,
+): Promise<boolean> {
+  const config = workspace.claudeConfigDir;
+  if (!config) return false;
+  return (
+    (await isOwnedBy(file, path.join(config, "skills"))) ||
+    (await isOwnedBy(file, path.join(config, "plugins")))
+  );
 }
 
 /** The app whose `.dyad/media` folder holds `file`. */

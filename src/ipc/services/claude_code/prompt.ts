@@ -139,12 +139,12 @@ export function nativeSlashCommand(
 ): string | undefined {
   const command = latestSlashCommand(prompt, commandNames);
   if (!command) return undefined;
-  // A fresh session on a chat that has history: Undo, Restore or a history
-  // change. The command would be folded into the conversation text and
-  // never run, so say so instead of sending it.
+  // A fresh session on a chat that has history (after Undo, Restore, a
+  // stopped or failed turn, or a settings change): the command would be folded
+  // into the conversation text and never run, so say so instead of sending it.
   if (!resume && command.hasHistory)
     throw new DyadError(
-      "Claude Code commands run only in a continuing session. After Undo or Restore, Claude Code starts a new one: send a regular message first, then run the command.",
+      "Claude Code commands run only in a continuing session, and this chat's Claude Code session was restarted. Send a regular message first, then run the command.",
       DyadErrorKind.Precondition,
     );
   return command.text;

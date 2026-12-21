@@ -289,7 +289,7 @@ it("explains instead of dropping a command after the session was reset", async (
     const result = await harness.streamChat("/review", { chatId });
     expect(calls.run).not.toHaveBeenCalled();
     expect(JSON.stringify(result.event("chat:response:error"))).toContain(
-      "send a regular message first, then run the command",
+      "Send a regular message first, then run the command",
     );
   } finally {
     calls.commands = [];

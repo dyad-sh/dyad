@@ -221,7 +221,10 @@ describe("commitAllChanges", () => {
       chatId: 5,
       messageId: 12,
       isolatedWorkspace: { branch: "dyad/chat-5", targetBranch: "main" },
+      turnStartCommitHash: "start-head",
     } as Parameters<typeof commitAllChanges>[0];
+    const tagged = (turnId: number) =>
+      `Add page\n\nChanged: src/page.tsx\n\nDyad-Chat: 5\nDyad-Turn: ${turnId}\nDyad-Workspace: dyad/chat-5\n`;
     const headMessage = (stdout: string) =>
       mocks.execGit.mockResolvedValue({ exitCode: 0, stdout, stderr: "" });
 
@@ -248,14 +251,34 @@ describe("commitAllChanges", () => {
       });
     });
 
-    it("reuses a checkpoint this chat already tagged", async () => {
-      headMessage(
-        "Add page\n\nChanged: src/page.tsx\n\nDyad-Chat: 5\nDyad-Turn: 12\nDyad-Workspace: dyad/chat-5\n",
-      );
+    it("reuses a checkpoint already tagged for this turn", async () => {
+      headMessage(tagged(12));
 
       await expect(commitAllChanges(turn, "Add page")).resolves.toEqual({
         commitHash: "current-head",
       });
+      expect(mocks.gitCommit).not.toHaveBeenCalled();
+    });
+
+    it("tags a commit that reused an earlier turn's message", async () => {
+      // `git commit -C HEAD` copies the previous turn's trailers.
+      headMessage(tagged(11));
+
+      await expect(commitAllChanges(turn, "Add page")).resolves.toEqual({
+        commitHash: "tagged-checkpoint",
+      });
+      const [{ message }] = mocks.gitCommit.mock.calls[0];
+      expect(parseDyadCommitTrailers(message).turnMessageIds).toEqual([12]);
+    });
+
+    it("adds nothing when HEAD did not move, or its start is unknown", async () => {
+      // Edits that were undone leave the tree clean on the starting commit.
+      headMessage("Earlier work\n");
+      for (const turnStartCommitHash of ["current-head", null]) {
+        await expect(
+          commitAllChanges({ ...turn, turnStartCommitHash }, "Add page"),
+        ).resolves.toEqual({ commitHash: "current-head" });
+      }
       expect(mocks.gitCommit).not.toHaveBeenCalled();
     });
   });

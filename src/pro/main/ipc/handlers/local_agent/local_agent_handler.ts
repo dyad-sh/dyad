@@ -2618,7 +2618,19 @@ export async function handleLocalAgentStream(
       ctx.isolatedWorkspace !== undefined && isMergeInProgress(appPath);
     if (!readOnly && !planModeOnly && !mergeOwnedByIntegration) {
       // Commit all changes
-      const commitResult = await commitAllChanges(ctx, ctx.chatSummary);
+      // A worktree checkpoint needs the commit the turn started from.
+      const turnStart = ctx.isolatedWorkspace
+        ? await db.query.messages
+            .findFirst({
+              where: eq(messages.id, placeholderMessageId),
+              columns: { sourceCommitHash: true },
+            })
+            .catch(() => undefined)
+        : undefined;
+      const commitResult = await commitAllChanges(
+        { ...ctx, turnStartCommitHash: turnStart?.sourceCommitHash ?? null },
+        ctx.chatSummary,
+      );
 
       if (commitResult.commitHash) {
         await db

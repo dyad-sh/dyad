@@ -325,7 +325,10 @@ export async function commitAllChanges(
         | "preCommitLastRunPassed"
         | "preCommitFileMutationCountAtLastRun"
       >
-    >,
+    > & {
+      /** The commit the turn started from, when known. */
+      turnStartCommitHash?: string | null;
+    },
   chatSummary?: string,
 ): Promise<{
   commitHash?: string;
@@ -400,13 +403,21 @@ export async function commitAllChanges(
             logger.warn("Failed to resolve the clean checkpoint HEAD", error);
           }
           // In a worktree, a command such as `git commit` may have committed
-          // the turn's edits itself. Restore needs the chat's `Dyad-*`
+          // the turn's edits itself. Restore needs this turn's `Dyad-*`
           // trailers on the checkpoint, so add an empty commit that has them.
+          // If HEAD has not moved, the edits were undone; nothing to tag.
           const tagged = isolatedMessage(true);
           if (
             commitHash &&
             tagged &&
-            (await commitChatId(ctx.appPath, commitHash)) !== ctx.chatId
+            ctx.turnStartCommitHash &&
+            commitHash !== ctx.turnStartCommitHash &&
+            !(await isTurnCheckpoint(
+              ctx.appPath,
+              commitHash,
+              ctx.chatId!,
+              ctx.messageId!,
+            ))
           ) {
             try {
               commitHash = await gitCommit({
@@ -434,18 +445,21 @@ export async function commitAllChanges(
   );
 }
 
-/** The chat named by a commit's `Dyad-Chat` trailer. */
-async function commitChatId(
+/** Whether `commit` is tagged as this chat's checkpoint for this turn. A
+ * command can reuse an earlier turn's message (`git commit -C HEAD`). */
+async function isTurnCheckpoint(
   appPath: string,
   commit: string,
-): Promise<number | null> {
+  chatId: number,
+  messageId: number,
+): Promise<boolean> {
   const result = await execGit(
     ["show", "-s", "--format=%B", commit, "--"],
     appPath,
   );
-  return result.exitCode === 0
-    ? parseDyadCommitTrailers(result.stdout).chatId
-    : null;
+  if (result.exitCode !== 0) return false;
+  const origin = parseDyadCommitTrailers(result.stdout);
+  return origin.chatId === chatId && origin.turnMessageIds.includes(messageId);
 }
 
 const COMMIT_LISTED_FILES = 15;

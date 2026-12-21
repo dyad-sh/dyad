@@ -62,8 +62,9 @@ export function ClaudeCodeSubscriptionMenu({
               <Info className="size-3.5" />
             </TooltipTrigger>
             <TooltipContent>
-              Claude subscription limits apply. Pro Agent also uses Dyad
-              credits.
+              {connected && !subscription
+                ? "Billed per token to your API account. Pro Agent also uses Dyad credits."
+                : "Claude subscription limits apply. Pro Agent also uses Dyad credits."}
             </TooltipContent>
           </Tooltip>
         </DropdownMenuLabel>

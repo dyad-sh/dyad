@@ -112,12 +112,21 @@ it("opens the branded submenu, displays usage, and refreshes without closing", a
 });
 
 it("warns that a sign-in without a subscription is billed per token", async () => {
-  await open(true, false, true, false);
+  const { user } = await open(true, false, true, false);
   expect(screen.getByText("Connected · API billing")).toBeInTheDocument();
   expect(screen.getByRole("note")).toHaveTextContent(
     /not a Claude subscription.*billed per token.*add up quickly/,
   );
   expect(screen.queryByText("Claude usage details")).not.toBeInTheDocument();
+  await user.hover(
+    screen.getByRole("button", { name: "Subscription billing details" }),
+  );
+  expect(
+    await screen.findByText(/Billed per token to your API account/),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByText(/Claude subscription limits apply/),
+  ).not.toBeInTheDocument();
 });
 
 it("keeps disconnect instructions and allows disabling subscription usage", async () => {

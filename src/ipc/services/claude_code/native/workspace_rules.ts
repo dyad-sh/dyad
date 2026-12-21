@@ -352,15 +352,24 @@ async function isOwnedBy(
   return isInside(file, folder, process.platform, { exactCase });
 }
 
+/** The referenced app whose folder holds `file`, compared with each
+ * volume's own case rule: two referenced apps may differ only in case. */
+async function owningReferencedApp(
+  workspace: Pick<NativeWorkspaceContext, "referencedApps">,
+  file: string,
+): Promise<[string, string] | undefined> {
+  for (const entry of workspace.referencedApps)
+    if (await isOwnedBy(file, entry[1])) return entry;
+  return undefined;
+}
+
 async function pathRefusal(
   workspace: NativeWorkspaceContext,
   toolName: string,
   file: string,
   edits: boolean,
 ): Promise<string | undefined> {
-  const referenced = [...workspace.referencedApps.entries()].find(([, app]) =>
-    isInside(file, app),
-  );
+  const referenced = await owningReferencedApp(workspace, file);
   if (referenced && !(await isOwnedBy(file, workspace.appPath))) {
     const [name, appPath] = referenced;
     if (edits)
@@ -537,9 +546,7 @@ async function grepRefusal(
     const file = realFile(name);
     if (isGitMetadataPath(path.relative(root, file)))
       return 'Cannot access Git metadata through file tools. This search matches files in a .git folder; add "!.git" to the end of the glob.';
-    const referenced = [...workspace.referencedApps].find(([, app]) =>
-      isInside(file, app),
-    );
+    const referenced = await owningReferencedApp(workspace, file);
     if (referenced && !(await isOwnedBy(file, workspace.appPath))) {
       const internal = refusal(() =>
         assertDyadInternalAccessAllowed({

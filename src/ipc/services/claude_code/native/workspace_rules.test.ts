@@ -267,6 +267,34 @@ describe("native workspace rules", () => {
     },
   );
 
+  it("keeps the internal files of a referenced app that differs only in case private", async () => {
+    const upper = path.join(root, "sources", "Client");
+    const lower = path.join(root, "sources", "client");
+    await mkdir(path.join(upper, ".dyad"), { recursive: true });
+    await mkdir(path.join(lower, ".dyad"), { recursive: true });
+    await writeFile(path.join(lower, ".dyad", "plan.md"), "private plan\n");
+    workspace = {
+      ...workspace,
+      referencedApps: new Map([
+        ["Client", upper],
+        ["client", lower],
+      ]),
+      otherAppPaths: [upper, lower],
+    };
+    // A case-sensitive macOS volume, faked on Linux.
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    try {
+      const plan = path.join(lower, ".dyad", "plan.md");
+      expect(await refusal("Read", { file_path: plan })).toBeDefined();
+      expect(
+        await refusal("Grep", { pattern: "private", path: lower }),
+      ).toBeDefined();
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
   // Symlinks need extra privileges on Windows.
   it.skipIf(process.platform === "win32")(
     "follows symlinks inside the app like Dyad's own tools do",

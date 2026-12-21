@@ -193,13 +193,23 @@ function envValue(
   return key === undefined ? undefined : env[key];
 }
 
+/** Claude Code's own config folder: settings, skills, plugins and saved
+ * sessions. */
+export function claudeConfigDir(
+  env: NodeJS.ProcessEnv = nativeClaudeEnvironment(),
+  platform = process.platform,
+): string {
+  return (
+    envValue(env, "CLAUDE_CONFIG_DIR", platform) ||
+    path.join(homedir(), ".claude")
+  );
+}
+
 function claudeUserSettingsFiles(
   env: NodeJS.ProcessEnv,
   platform = process.platform,
 ): string[] {
-  const configDir =
-    envValue(env, "CLAUDE_CONFIG_DIR", platform) ||
-    path.join(homedir(), ".claude");
+  const configDir = claudeConfigDir(env, platform);
   const managed =
     platform === "darwin"
       ? ["/Library/Application Support/ClaudeCode/managed-settings.json"]

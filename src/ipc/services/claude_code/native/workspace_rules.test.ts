@@ -71,6 +71,9 @@ afterEach(async () => {
 const refusal = (tool: string, input: Record<string, unknown>) =>
   nativeToolRefusal(workspace, tool, input);
 
+/** The refusal for a read outside the app and referenced apps. */
+const OUTSIDE = /read only the app's folder/;
+
 describe("native workspace rules", () => {
   it("lets Claude edit and read the current app", async () => {
     expect(await refusal("Edit", { file_path: "src/App.tsx" })).toBeUndefined();
@@ -333,10 +336,11 @@ describe("native workspace rules", () => {
         expect(search).toMatch(/did not run this search/);
         expect(search).not.toMatch(/sk_linked_1|secret-value/);
       }
-      // A .env file in a folder outside the app, reached through a link.
+      // A folder outside the app, reached through a link.
       const outside = path.join(root, "outside");
       await mkdir(outside, { recursive: true });
       await writeFile(path.join(outside, ".env"), "TOKEN=sk_outside_1\n");
+      await writeFile(path.join(outside, "notes.md"), "plain\n");
       await symlink(outside, path.join(app, "config"));
       for (const target of ["config/.env", "config"]) {
         const search = await refusal("Grep", {
@@ -344,9 +348,12 @@ describe("native workspace rules", () => {
           path: target,
           output_mode: "content",
         });
-        expect(search).toMatch(/did not run this search/);
+        expect(search).toMatch(OUTSIDE);
         expect(search).not.toContain("sk_outside_1");
       }
+      expect(await refusal("Read", { file_path: "config/notes.md" })).toMatch(
+        OUTSIDE,
+      );
     },
   );
 
@@ -541,15 +548,66 @@ describe("native workspace rules", () => {
     ).toBeUndefined();
   });
 
-  it("redacts other Dyad apps' .env files", async () => {
+  it("reads only the app and referenced apps, as Dyad's own tools do", async () => {
     const other = path.join(root, "apps", "other");
     await writeFile(path.join(other, ".env"), "OTHER_KEY=sk_other_1\n");
-    const read = await refusal("Read", { file_path: path.join(other, ".env") });
-    expect(read).toMatch(/values redacted/);
-    expect(read).not.toContain("sk_other_1");
-    const search = await refusal("Grep", { pattern: "OTHER_KEY", path: ".." });
-    expect(search).toMatch(/did not run this search/);
-    expect(search).not.toContain("sk_other_1");
+    await writeFile(path.join(other, "a.ts"), "OTHER_KEY\n");
+    for (const [tool, input] of [
+      ["Read", { file_path: path.join(other, ".env") }],
+      ["Read", { file_path: path.join(other, "a.ts") }],
+      ["Read", { file_path: path.join(root, "home", ".ssh", "id_rsa") }],
+      ["Grep", { pattern: "OTHER_KEY", path: ".." }],
+      ["Glob", { pattern: "*", path: other }],
+      ["Glob", { pattern: path.join(other, "*") }],
+      ["Glob", { pattern: "../other/*" }],
+      ["Glob", { pattern: "src/**/../../../other/*" }],
+    ] as const) {
+      const reason = await refusal(tool, input);
+      expect(reason).toMatch(OUTSIDE);
+      expect(reason).not.toContain("sk_other_1");
+    }
+    expect(await refusal("Glob", { pattern: "src/**/*.ts" })).toBeUndefined();
+    expect(
+      await refusal("Glob", { pattern: path.join(workspace.appPath, "*") }),
+    ).toBeUndefined();
+  });
+
+  it("reads the user's skills and this session's saved output", async () => {
+    const config = path.join(root, "claude-config");
+    const dotfiles = path.join(root, "dotfiles", "skills");
+    await mkdir(dotfiles, { recursive: true });
+    await mkdir(config, { recursive: true });
+    await writeFile(path.join(dotfiles, "notes.md"), "skill\n");
+    if (process.platform !== "win32")
+      await symlink(dotfiles, path.join(config, "skills"));
+    workspace = {
+      ...workspace,
+      claudeConfigDir: config,
+      claudeSessionId: () => "session-1",
+    };
+    const saved = (session: string) =>
+      path.join(config, "projects", "-apps-current", session, "tool-results");
+    expect(
+      await refusal("Read", {
+        file_path: path.join(saved("session-1"), "a.txt"),
+      }),
+    ).toBeUndefined();
+    expect(
+      await refusal("Read", {
+        file_path: path.join(saved("session-2"), "a.txt"),
+      }),
+    ).toMatch(OUTSIDE);
+    expect(
+      await refusal("Read", {
+        file_path: path.join(config, ".credentials.json"),
+      }),
+    ).toMatch(OUTSIDE);
+    if (process.platform !== "win32")
+      expect(
+        await refusal("Read", {
+          file_path: path.join(config, "skills", "notes.md"),
+        }),
+      ).toBeUndefined();
   });
 
   it("checks a path under ~ where the tool will look", async () => {
@@ -563,11 +621,14 @@ describe("native workspace rules", () => {
         path: "~/apps/other",
         output_mode: "content",
       });
-      expect(search).toMatch(/did not run this search/);
+      expect(search).toMatch(OUTSIDE);
       expect(search).not.toContain("sk_tilde_1");
-      const read = await refusal("Read", { file_path: "~/apps/other/.env" });
-      expect(read).toMatch(/values redacted/);
-      expect(read).not.toContain("sk_tilde_1");
+      expect(
+        await refusal("Grep", { pattern: "x", path: "~/apps/current" }),
+      ).toBeUndefined();
+      expect(await refusal("Glob", { pattern: "~/apps/other/*" })).toMatch(
+        OUTSIDE,
+      );
       expect(
         await refusal("Write", { file_path: "~/apps/other/x.ts", content: "" }),
       ).toMatch(/different Dyad app/);
@@ -582,18 +643,15 @@ describe("native workspace rules", () => {
     }
   });
 
-  it("checks Grep searches of a folder that contains the app", async () => {
+  it("refuses Grep searches of a folder that contains the app", async () => {
     await writeFile(path.join(workspace.appPath, ".env"), "API_KEY=sk_up_1\n");
     const parent = await refusal("Grep", {
       pattern: "API_KEY",
       path: "..",
       output_mode: "content",
     });
-    expect(parent).toMatch(/did not run this search/);
+    expect(parent).toMatch(OUTSIDE);
     expect(parent).not.toContain("sk_up_1");
-    expect(
-      await refusal("Grep", { pattern: "API_KEY", path: "../other" }),
-    ).toBeUndefined();
   });
 
   it("checks multiline Grep patterns that span .env lines", async () => {
@@ -613,45 +671,40 @@ describe("native workspace rules", () => {
   });
 
   it("redacts an uploaded .env file stored under a hash name", async () => {
-    // In the current app, and in another app imported from elsewhere.
-    for (const app of [
-      workspace.appPath,
-      path.join(root, "elsewhere", "imported"),
-    ]) {
-      const media = getDyadMediaDir(app);
-      await mkdir(media, { recursive: true });
-      await writeFile(path.join(media, "abc123"), "API_KEY=sk_upload_1\n");
-      await writeFile(path.join(media, "def456.txt"), "notes\n");
-      await appendAttachmentManifestEntries(app, [
-        {
-          logicalName: ".env",
-          originalName: ".env",
-          storedFileName: "abc123",
-          mimeType: "text/plain",
-          sizeBytes: 20,
-          createdAt: new Date().toISOString(),
-        },
-        {
-          logicalName: "notes.txt",
-          originalName: "notes.txt",
-          storedFileName: "def456.txt",
-          mimeType: "text/plain",
-          sizeBytes: 6,
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-      const read = await refusal("Read", {
-        file_path: path.join(media, "abc123"),
-      });
-      expect(read).toMatch(/values redacted/);
-      expect(read).not.toContain("sk_upload_1");
-      const search = await refusal("Grep", { pattern: "API", path: media });
-      expect(search).toMatch(/did not run this search/);
-      expect(search).not.toContain("sk_upload_1");
-      expect(
-        await refusal("Read", { file_path: path.join(media, "def456.txt") }),
-      ).toBeUndefined();
-    }
+    const app = workspace.appPath;
+    const media = getDyadMediaDir(app);
+    await mkdir(media, { recursive: true });
+    await writeFile(path.join(media, "abc123"), "API_KEY=sk_upload_1\n");
+    await writeFile(path.join(media, "def456.txt"), "notes\n");
+    await appendAttachmentManifestEntries(app, [
+      {
+        logicalName: ".env",
+        originalName: ".env",
+        storedFileName: "abc123",
+        mimeType: "text/plain",
+        sizeBytes: 20,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        logicalName: "notes.txt",
+        originalName: "notes.txt",
+        storedFileName: "def456.txt",
+        mimeType: "text/plain",
+        sizeBytes: 6,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    const read = await refusal("Read", {
+      file_path: path.join(media, "abc123"),
+    });
+    expect(read).toMatch(/values redacted/);
+    expect(read).not.toContain("sk_upload_1");
+    const search = await refusal("Grep", { pattern: "API", path: media });
+    expect(search).toMatch(/did not run this search/);
+    expect(search).not.toContain("sk_upload_1");
+    expect(
+      await refusal("Read", { file_path: path.join(media, "def456.txt") }),
+    ).toBeUndefined();
   });
 
   it("refuses edits anywhere outside the app", async () => {
@@ -752,8 +805,11 @@ describe("native workspace rules", () => {
         await refusal("Read", {
           file_path: path.join(original, ".git", "worktrees", "chat-7", "HEAD"),
         }),
-      ).toMatch(/Git metadata/);
+      ).toMatch(OUTSIDE);
       expect(await refusal("Write", { file_path: ".git" })).toMatch(
+        /Git metadata/,
+      );
+      expect(await refusal("Read", { file_path: ".git" })).toMatch(
         /Git metadata/,
       );
       for (const env of [
@@ -761,36 +817,36 @@ describe("native workspace rules", () => {
         path.join(worktrees, "app-1", "chat-8-def", ".env"),
       ]) {
         const reason = await refusal("Read", { file_path: env });
-        expect(reason).toContain("STRIPE_KEY=[redacted]");
+        expect(reason).toMatch(OUTSIDE);
         expect(reason).not.toContain("sk_live");
       }
     });
 
-    it("keeps Dyad's own data folder out, but not the worktrees in it", async () => {
+    it("reads only its own worktree in Dyad's data folder, and the app's uploads", async () => {
       const userData = path.dirname(worktrees);
-      workspace = { ...workspace, userDataPath: userData };
       const key = path.join(userData, "coolify_deploy_keys", "repo");
       await mkdir(path.dirname(key), { recursive: true });
       await writeFile(key, "-----BEGIN OPENSSH PRIVATE KEY-----\n");
       await writeFile(path.join(workspace.appPath, "a.ts"), "PRIVATE KEY\n");
+      const upload = path.join(getDyadMediaDir(original), "abc.png");
+      await mkdir(path.dirname(upload), { recursive: true });
+      await writeFile(upload, "png");
 
-      expect(await refusal("Read", { file_path: key })).toMatch(
-        /data folder.*off limits/,
-      );
-      expect(
-        await refusal("Glob", { pattern: "*", path: path.dirname(key) }),
-      ).toMatch(/data folder/);
-      expect(
-        await refusal("Grep", { pattern: "PRIVATE KEY", path: root }),
-      ).toMatch(/data folder.*narrower path/);
-      // The chat's own worktree and other chats' copies stay readable.
+      for (const [tool, input] of [
+        ["Read", { file_path: key }],
+        ["Glob", { pattern: "*", path: path.dirname(key) }],
+        ["Grep", { pattern: "PRIVATE KEY", path: root }],
+        ["Read", { file_path: path.join(original, "src", "App.tsx") }],
+        [
+          "Read",
+          { file_path: path.join(worktrees, "app-1", "chat-8-def", "a.ts") },
+        ],
+      ] as const)
+        expect(await refusal(tool, input)).toMatch(OUTSIDE);
       expect(await refusal("Read", { file_path: "a.ts" })).toBeUndefined();
       expect(await refusal("Grep", { pattern: "PRIVATE KEY" })).toBeUndefined();
-      expect(
-        await refusal("Read", {
-          file_path: path.join(worktrees, "app-1", "chat-8-def", "a.ts"),
-        }),
-      ).toBeUndefined();
+      // Uploads stay in the app's own folder while the chat works in a copy.
+      expect(await refusal("Read", { file_path: upload })).toBeUndefined();
     });
 
     it.skipIf(process.platform === "win32")(

@@ -22,6 +22,7 @@ import { CancellationReason } from "@/shared/cancellation_reason";
 import { createDyadToolBridge } from "./tool_bridge";
 import {
   NATIVE_HARNESS_MIN_VERSION,
+  claudeConfigDir,
   claudeStatus,
   isNativeHarnessVersionSupported,
   listClaudeCommands,
@@ -614,7 +615,8 @@ export class ClaudeCodeModel implements LanguageModelV3 {
                 ? ctx.dyadMetadataPath
                 : undefined,
             chatWorkspacesRoot: getChatWorkspacesRoot(),
-            userDataPath: getUserDataPath(),
+            claudeConfigDir: claudeConfigDir(),
+            claudeSessionId: () => sessionId,
             repairRepositoryPath: ctx.repairRepositoryPath,
             runTestsAvailable: "run_tests" in bridgeTools,
           }

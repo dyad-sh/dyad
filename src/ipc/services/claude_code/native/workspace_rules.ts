@@ -13,7 +13,10 @@ import { isGitMetadataPath } from "@/ipc/utils/path_utils";
 import { getRgExecutablePath } from "@/ipc/utils/ripgrep_utils";
 import { matchedFiles, nativeGrepArgs, splitGlobs } from "./grep_guard";
 import { expandToolPath } from "./tool_paths";
-import { listStoredAttachments } from "@/ipc/utils/media_path_utils";
+import {
+  getDyadMediaDir,
+  listStoredAttachments,
+} from "@/ipc/utils/media_path_utils";
 import {
   NATIVE_FILE_EDIT_TOOLS,
   NATIVE_FILE_READ_TOOLS,
@@ -25,7 +28,9 @@ import {
  *
  * Every rule calls the same check Dyad's own tools use (Git metadata and
  * referenced-app `.dyad/` blocking, the app blueprint gate, recordings,
- * dotenv redaction), so one policy covers both kinds of turn. Rules apply to
+ * dotenv redaction), so one policy covers both kinds of turn. File tools read
+ * only the app and referenced apps, as Dyad's read tools do, plus the few
+ * files Claude Code itself points to. Rules apply to
  * the tools Dyad can read the target of; arbitrary shell commands cannot be
  * parsed reliably, so Bash gets only the checks that do not depend on its
  * command text, plus a redirect for package installs.
@@ -48,8 +53,11 @@ export interface NativeWorkspaceContext {
   originalAppPath?: string;
   /** Where Dyad keeps every chat's worktree. */
   chatWorkspacesRoot?: string;
-  /** Dyad's own data folder: settings, deploy keys, the chat database. */
-  userDataPath?: string;
+  /** Claude Code's own config folder, with the user's skills and plugins and
+   * each session's saved tool output. */
+  claudeConfigDir?: string;
+  /** The Claude Code session this turn runs. */
+  claudeSessionId?: () => string | undefined;
   /** The worktree's root, editable while Dyad repairs a merge in it. */
   repairRepositoryPath?: string;
   /** Whether Dyad's run_tests tool is offered (the app has testing on). */
@@ -197,20 +205,53 @@ export async function nativeToolRefusal(
   // Dyad's own tools do: a symlink inside the app must not reach another
   // app, a referenced app, Git metadata or a .env file.
   const resolved = await resolvedWorkspace(current);
-  const written = path.resolve(current.appPath, target);
-  const file = await asAppPath(written, current.appPath, resolved.appPath);
-  const real = await realTarget(file);
-  return (
-    (await pathRefusal(current, toolName, file, edits)) ??
-    (await pathRefusal(resolved, toolName, real, edits)) ??
-    (toolName === "Grep"
-      ? // Ripgrep matches globs against the path as Claude wrote it.
-        await grepRefusal(resolved, real, input, {
-          file: written,
-          roots: dotenvRoots(current),
-        })
-      : undefined)
-  );
+  const globFrom =
+    toolName === "Glob" && typeof input.pattern === "string"
+      ? globBase(expandToolPath(input.pattern))
+      : undefined;
+  const searches = globFrom
+    ? [target, path.resolve(current.appPath, target, globFrom)]
+    : [target];
+  for (const searched of searches) {
+    const written = path.resolve(current.appPath, searched);
+    const file = await asAppPath(written, current.appPath, resolved.appPath);
+    const real = await realTarget(file);
+    // The user's skills folder is often a link to their dotfiles: a path
+    // there stays readable wherever it leads.
+    const outside = !edits && (await readableOutsideApp(current, file));
+    const refused =
+      (await pathRefusal(current, toolName, file, edits, outside)) ??
+      (await pathRefusal(
+        resolved,
+        toolName,
+        real,
+        edits,
+        outside || undefined,
+      )) ??
+      (toolName === "Grep"
+        ? // Ripgrep matches globs against the path as Claude wrote it.
+          await grepRefusal(resolved, real, input, {
+            file: written,
+            roots: dotenvRoots(current),
+          })
+        : undefined);
+    if (refused) return refused;
+  }
+  return undefined;
+}
+
+/** Where a Glob pattern that leaves its search folder starts: the part
+ * before its first wildcard, for an absolute pattern or one with `..`. When
+ * `..` follows a wildcard, the search could reach anywhere. */
+export function globBase(pattern: string): string | undefined {
+  const parts = pattern.split(/[\\/]/);
+  const climbs = parts.lastIndexOf("..");
+  if (!path.isAbsolute(pattern) && climbs < 0) return undefined;
+  const wildcard = parts.findIndex((part) => /[*?[\]{}]/.test(part));
+  if (wildcard >= 0 && wildcard < climbs)
+    return path.parse(path.resolve()).root;
+  const fixed = wildcard < 0 ? parts : parts.slice(0, wildcard);
+  return fixed.join(path.sep) || path.sep;
 }
 
 /** `file` spelled under `appPath` when it is under the app folder's real
@@ -294,8 +335,8 @@ async function resolvedWorkspace(
     chatWorkspacesRoot:
       workspace.chatWorkspacesRoot &&
       (await real(workspace.chatWorkspacesRoot)),
-    userDataPath:
-      workspace.userDataPath && (await real(workspace.userDataPath)),
+    claudeConfigDir:
+      workspace.claudeConfigDir && (await real(workspace.claudeConfigDir)),
     repairRepositoryPath:
       workspace.repairRepositoryPath &&
       (await real(workspace.repairRepositoryPath)),
@@ -372,6 +413,8 @@ async function pathRefusal(
   toolName: string,
   file: string,
   edits: boolean,
+  /** Already known to be readable outside the app. */
+  readableOutside?: boolean,
 ): Promise<string | undefined> {
   const referenced = await owningReferencedApp(workspace, file);
   if (referenced && !(await isOwnedBy(file, workspace.appPath))) {
@@ -410,7 +453,12 @@ async function pathRefusal(
     return `This file is outside the app. Only edit files in the app's folder, ${workspace.appPath}.`;
   }
 
-  if (inDyadData(workspace, file)) return DYAD_DATA_REFUSAL;
+  if (
+    !edits &&
+    !own &&
+    !(readableOutside ?? (await readableOutsideApp(workspace, file)))
+  )
+    return `Dyad's file tools read only the app's folder, ${workspace.appPath}, and the apps referenced with @. This path is outside them.`;
 
   // Git metadata can hold credentials and hooks wherever it is: a chat
   // worktree's lives in the app's own repository, outside the worktree.
@@ -436,17 +484,27 @@ function dotenvRoots(workspace: NativeWorkspaceContext): string[] {
   ].filter((folder): folder is string => folder !== undefined);
 }
 
-const DYAD_DATA_REFUSAL =
-  "Dyad's own data folder, with its settings, keys and chat history, is off limits to file tools.";
-
-/** Whether `file` is in Dyad's own data folder, outside the app folders and
- * chat worktrees kept there. */
-function inDyadData(workspace: NativeWorkspaceContext, file: string): boolean {
-  return (
-    workspace.userDataPath !== undefined &&
-    isInside(file, workspace.userDataPath) &&
-    !dotenvRoots(workspace).some((folder) => isInside(file, folder))
-  );
+/** Files outside the app that a turn still needs: the app's attachments
+ * (kept in its own folder when the chat works in a worktree), the user's
+ * Claude Code skills and plugins, and the output this session saved to a
+ * file. */
+async function readableOutsideApp(
+  workspace: NativeWorkspaceContext,
+  file: string,
+): Promise<boolean> {
+  const config = workspace.claudeConfigDir;
+  for (const folder of [
+    workspace.originalAppPath && getDyadMediaDir(workspace.originalAppPath),
+    config && path.join(config, "skills"),
+    config && path.join(config, "plugins"),
+  ])
+    if (folder && (await isOwnedBy(file, folder))) return true;
+  const sessionId = workspace.claudeSessionId?.();
+  if (!config || !sessionId) return false;
+  // projects/<project>/<session id>/...
+  const projects = path.join(config, "projects");
+  if (!(await isOwnedBy(file, projects))) return false;
+  return path.relative(projects, file).split(path.sep)[1] === sessionId;
 }
 
 /** The app whose `.dyad/media` folder holds `file`. */
@@ -523,10 +581,7 @@ async function grepRefusal(
   // Claude Code skips .git folders unless the call's own glob brings them
   // back, since a later glob wins.
   if (
-    ![
-      ...roots,
-      ...(workspace.userDataPath ? [workspace.userDataPath] : []),
-    ].some(
+    !roots.some(
       (root) =>
         isInside(target, root) ||
         isInside(root, target) ||
@@ -551,7 +606,6 @@ async function grepRefusal(
       name === written.file ||
       [name, realFile(name)].some(
         (file) =>
-          inDyadData(workspace, path.resolve(workspace.appPath, file)) ||
           isDotenvFilePath(file) ||
           DYAD_FOLDER.test(file) ||
           isGitMetadataPath(file),
@@ -569,8 +623,6 @@ async function grepRefusal(
     const file = realFile(name);
     if (isGitMetadataPath(path.relative(root, file)))
       return 'Cannot access Git metadata through file tools. This search matches files in a .git folder; add "!.git" to the end of the glob.';
-    if (inDyadData(workspace, file))
-      return `${DYAD_DATA_REFUSAL} This search reaches it; search a narrower path.`;
     const referenced = await owningReferencedApp(workspace, file);
     if (referenced && !(await isOwnedBy(file, workspace.appPath))) {
       const internal = refusal(() =>

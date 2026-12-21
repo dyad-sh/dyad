@@ -12,6 +12,7 @@ import {
 import { deployAllFunctionsIfNeeded } from "@/pro/main/ipc/handlers/local_agent/processors/file_operations";
 import { execGit } from "@/ipc/utils/git_utils";
 import { NATIVE_FILE_EDIT_TOOLS, mayChangeFilesUntracked } from "./tool_policy";
+import { expandToolPath } from "./tool_paths";
 
 const logger = log.scope("claude_code_native");
 
@@ -381,7 +382,7 @@ export function createNativeMutationTracker(
             : typeof input.notebook_path === "string"
               ? input.notebook_path
               : undefined;
-        if (!filePath || !insideApp(filePath)) return undefined;
+        if (!filePath || !insideApp(expandToolPath(filePath))) return undefined;
         // Every edit counts, like each Dyad file-tool call does.
         deps.trackMutation(ctx, true);
         countedSinceCheck = true;

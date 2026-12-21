@@ -12,6 +12,7 @@ import {
 import { isGitMetadataPath } from "@/ipc/utils/path_utils";
 import { getRgExecutablePath } from "@/ipc/utils/ripgrep_utils";
 import { matchedFiles, nativeGrepArgs, splitGlobs } from "./grep_guard";
+import { expandToolPath } from "./tool_paths";
 import { listStoredAttachments } from "@/ipc/utils/media_path_utils";
 import {
   NATIVE_FILE_EDIT_TOOLS,
@@ -106,7 +107,7 @@ export function nativeToolPath(
 ): string | undefined {
   for (const key of ["file_path", "notebook_path", "path"]) {
     const value = input[key];
-    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "string" && value.trim()) return expandToolPath(value);
   }
   // Grep and Glob search the app folder when no path is given.
   return NATIVE_FILE_READ_TOOLS.has(toolName) ? "." : undefined;

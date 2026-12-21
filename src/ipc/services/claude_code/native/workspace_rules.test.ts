@@ -7,7 +7,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -522,6 +522,36 @@ describe("native workspace rules", () => {
     const search = await refusal("Grep", { pattern: "OTHER_KEY", path: ".." });
     expect(search).toMatch(/did not run this search/);
     expect(search).not.toContain("sk_other_1");
+  });
+
+  it("checks a path under ~ where the tool will look", async () => {
+    // Claude Code expands Read's ~ before Dyad sees it, but not Grep's path.
+    vi.spyOn(os, "homedir").mockReturnValue(root);
+    try {
+      const other = path.join(root, "apps", "other");
+      await writeFile(path.join(other, ".env"), "OTHER_KEY=sk_tilde_1\n");
+      const search = await refusal("Grep", {
+        pattern: "OTHER_KEY",
+        path: "~/apps/other",
+        output_mode: "content",
+      });
+      expect(search).toMatch(/did not run this search/);
+      expect(search).not.toContain("sk_tilde_1");
+      const read = await refusal("Read", { file_path: "~/apps/other/.env" });
+      expect(read).toMatch(/values redacted/);
+      expect(read).not.toContain("sk_tilde_1");
+      expect(
+        await refusal("Write", { file_path: "~/apps/other/x.ts", content: "" }),
+      ).toMatch(/different Dyad app/);
+      expect(
+        await refusal("Write", {
+          file_path: "~/apps/current/x.ts",
+          content: "",
+        }),
+      ).toBeUndefined();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("checks Grep searches of a folder that contains the app", async () => {

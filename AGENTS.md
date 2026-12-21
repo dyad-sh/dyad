@@ -169,6 +169,8 @@ Tests that inspect repository text files must account for Git's platform-specifi
 
 When a Git unit test needs an unmerged index, seed explicit stage 1/2/3 blob entries instead of relying on `git merge` to reject. On Windows, a merge can reject later in the workflow while leaving a stage-0 entry, so rejection alone does not prove the intended conflict fixture exists.
 
+To cover submodule (gitlink) handling in a Git unit test without a second repository, commit a gitlink with `git update-index --add --cacheinfo 160000,<any commit sha>,<path>` (see `git_worktree_utils.test.ts`). A repository's `diff.ignoreSubmodules=all`, or `ignore = all` in `.gitmodules`, hides gitlink updates even from a commit-to-commit `git diff`, so a diff that classifies changes must pass `--ignore-submodules=none`.
+
 Vitest's `toMatchObject({ key: undefined })` fails when `key` is absent from the received object. To assert "not set", use `toEqual` (which treats missing and `undefined` alike) or `expect(obj).not.toHaveProperty("key")`.
 
 When mocking a widely imported module such as `@/lib/schemas`, prefer a partial mock with `importOriginal` and override only the target exports. A full replacement can make unrelated transitive imports fail with `No "<export>" export is defined` as the module graph evolves.

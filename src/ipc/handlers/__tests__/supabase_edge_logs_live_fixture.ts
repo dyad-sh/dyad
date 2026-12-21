@@ -57,7 +57,10 @@ async function projectRequest(
   );
 }
 
-export async function deleteLiveLogsProject(projectRef: string, token: string) {
+export async function deleteLiveSupabaseProject(
+  projectRef: string,
+  token: string,
+) {
   await waitForLiveCondition(
     `Delete live Supabase project ${projectRef}`,
     2 * MINUTE,
@@ -76,27 +79,7 @@ export async function deployLogProbe(
   organizationSlug: string,
   token: string,
 ) {
-  await waitForLiveCondition(
-    `Provision project ${projectRef}`,
-    6 * MINUTE,
-    async () => {
-      const response = await projectRequest(projectRef, token, "GET").catch(
-        () => undefined,
-      );
-      if (
-        !response ||
-        response.status === 404 ||
-        response.status === 429 ||
-        response.status >= 500
-      ) {
-        return `GET returned ${response?.status ?? "a network error"}`;
-      }
-      if (!response.ok)
-        throw new Error(`Read project ${projectRef}: HTTP ${response.status}`);
-      const { status } = await response.json();
-      if (status !== "ACTIVE_HEALTHY") return `project status ${status}`;
-    },
-  );
+  await waitForLiveProjectHealthy(projectRef, token);
 
   const deployed = await deploySupabaseFunction({
     supabaseProjectId: projectRef,
@@ -115,6 +98,35 @@ export async function deployLogProbe(
     }
   });
   return url;
+}
+
+/** A new project answers 404 for a while, then reports COMING_UP. */
+export async function waitForLiveProjectHealthy(
+  projectRef: string,
+  token: string,
+  timeoutMs = 6 * MINUTE,
+) {
+  await waitForLiveCondition(
+    `Provision project ${projectRef}`,
+    timeoutMs,
+    async () => {
+      const response = await projectRequest(projectRef, token, "GET").catch(
+        () => undefined,
+      );
+      if (
+        !response ||
+        response.status === 404 ||
+        response.status === 429 ||
+        response.status >= 500
+      ) {
+        return `GET returned ${response?.status ?? "a network error"}`;
+      }
+      if (!response.ok)
+        throw new Error(`Read project ${projectRef}: HTTP ${response.status}`);
+      const { status } = await response.json();
+      if (status !== "ACTIVE_HEALTHY") return `project status ${status}`;
+    },
+  );
 }
 
 export async function invokeLogProbe(

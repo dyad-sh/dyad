@@ -50,6 +50,7 @@ test("starts with one fresh window instead of restoring saved product windows", 
   const appName = await po.appManagement.getCurrentAppName();
   if (!appName) throw new Error("Imported app name was not available");
   await po.navigation.goToAppsTab();
+  await po.appManagement.showAppList();
   const appItem = po.page.getByTestId(`app-list-item-${appName}`);
   await appItem.click({ button: "right" });
   await expect(

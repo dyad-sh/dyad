@@ -213,6 +213,18 @@ if (process.env.NODE_ENV === "development") {
   app.setPath("crashDumps", devCrashDumps);
 }
 
+// Each E2E test launches with its own --user-data-dir, but on macOS
+// electron-log writes to ~/Library/Logs/dyad whatever userData is. Every test
+// and retry on a runner would then append to one main.log, which also rotates
+// mid-run. Keep each launch's log under its userData, where Linux and Windows
+// already put it, and point app.getPath("logs") there too.
+if (IS_TEST_BUILD) {
+  const testLogsDir = path.join(app.getPath("userData"), "logs");
+  app.setAppLogsPath(testLogsDir);
+  log.transports.file.resolvePathFn = (variables) =>
+    path.join(testLogsDir, variables.fileName ?? "main.log");
+}
+
 log.eventLogger.startLogging();
 log.scope.labelPadding = false;
 

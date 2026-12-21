@@ -20,7 +20,12 @@ const trigger = () =>
     name: "Claude Code subscription. Experimental. Open submenu.",
   });
 
-async function open(connected = true, fail = false, enabled = true) {
+async function open(
+  connected = true,
+  fail = false,
+  enabled = true,
+  subscription = true,
+) {
   const enablement = fail
     ? vi.fn().mockRejectedValue(new Error("Could not enable subscription"))
     : vi.fn().mockResolvedValue(undefined);
@@ -36,6 +41,7 @@ async function open(connected = true, fail = false, enabled = true) {
             enabled={enabled}
             onEnabledChange={enablement}
             connected={connected}
+            subscription={subscription}
             detail="CLI connection details"
             onRefresh={refresh}
             nativeTools={false}
@@ -98,8 +104,20 @@ it("opens the branded submenu, displays usage, and refreshes without closing", a
   expect(screen.getByText("Claude usage details")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Refresh connection" }));
   expect(refresh).toHaveBeenCalledOnce();
-  expect(screen.getByText("Connected")).toBeInTheDocument();
+  expect(
+    screen.getByText("Connected · Claude subscription"),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("note")).not.toBeInTheDocument();
   expect(screen.queryByText("CLI connection details")).not.toBeInTheDocument();
+});
+
+it("warns that a sign-in without a subscription is billed per token", async () => {
+  await open(true, false, true, false);
+  expect(screen.getByText("Connected · API billing")).toBeInTheDocument();
+  expect(screen.getByRole("note")).toHaveTextContent(
+    /not a Claude subscription.*billed per token.*add up quickly/,
+  );
+  expect(screen.queryByText("Claude usage details")).not.toBeInTheDocument();
 });
 
 it("keeps disconnect instructions and allows disabling subscription usage", async () => {

@@ -1647,6 +1647,7 @@ export function ModelPicker() {
             connected={
               !!claudeStatus.data?.connected && !!claudeStatus.data?.compatible
             }
+            subscription={!!claudeStatus.data?.subscription}
             detail={
               claudeStatus.data?.detail ?? "Checking Claude Code connection…"
             }

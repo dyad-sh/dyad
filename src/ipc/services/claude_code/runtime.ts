@@ -355,6 +355,7 @@ async function probeClaudeStatus() {
     return {
       installed: true,
       connected,
+      subscription,
       compatible,
       version,
       detail: !compatible
@@ -370,6 +371,7 @@ async function probeClaudeStatus() {
     return {
       installed,
       connected: false,
+      subscription: false,
       compatible,
       version,
       detail: installed

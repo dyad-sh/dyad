@@ -17,6 +17,7 @@ export function ClaudeCodeSubscriptionMenu({
   enabled,
   onEnabledChange,
   connected,
+  subscription,
   detail,
   catalogMessage,
   onRefresh,
@@ -26,6 +27,8 @@ export function ClaudeCodeSubscriptionMenu({
   enabled: boolean;
   onEnabledChange(value: boolean): Promise<unknown>;
   connected: boolean;
+  /** Signed in with a Claude subscription rather than per-token billing. */
+  subscription: boolean;
   detail: string;
   catalogMessage?: string;
   onRefresh(): void;
@@ -96,7 +99,9 @@ export function ClaudeCodeSubscriptionMenu({
                     aria-hidden="true"
                     className="size-1.5 rounded-full bg-emerald-500"
                   />
-                  Connected
+                  {subscription
+                    ? "Connected · Claude subscription"
+                    : "Connected · API billing"}
                 </span>
               ) : (
                 <span>{detail}</span>
@@ -112,7 +117,23 @@ export function ClaudeCodeSubscriptionMenu({
                 <TooltipContent>Refresh connection</TooltipContent>
               </Tooltip>
             </div>
-            {connected && (
+            {connected && !subscription && (
+              <div
+                role="note"
+                className="mx-2 my-1.5 flex items-start gap-2 rounded-md bg-amber-100 px-2 py-1.5 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-200"
+              >
+                <TriangleAlert
+                  className="mt-0.5 size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <p>
+                  Claude Code is signed in with an API account, not a Claude
+                  subscription. Every message is billed per token to that
+                  account, and costs can add up quickly.
+                </p>
+              </div>
+            )}
+            {connected && subscription && (
               <>
                 <DropdownMenuSeparator />
                 <ClaudeCodeUsage open={open} />

@@ -68,6 +68,16 @@ export async function functionFingerprint(
   }
 }
 
+/** Whether a production build ran this turn, or its setup failed. A build
+ * refused before it started leaves no attempt behind. */
+function buildRan(ctx: AgentContext): boolean {
+  const state = ctx.buildAttemptState;
+  return (
+    !!state &&
+    (state.count > 0 || state.mutationCountAtLastSetupFailure !== undefined)
+  );
+}
+
 export interface NativeMutationTrackerDeps {
   readHead: typeof readHead;
   fingerprint: typeof tryGetGitStateFingerprint;
@@ -412,7 +422,7 @@ export function createNativeMutationTracker(
       if (
         NATIVE_SHELL_TOOLS.has(toolName) &&
         mutationsCounted === countedBefore &&
-        (ctx.testRunAttempts?.size || ctx.buildAttemptState)
+        (ctx.testRunAttempts?.size || buildRan(ctx))
       )
         track(false);
       if (failed) {

@@ -126,9 +126,18 @@ describe("native change tracking", () => {
     await tracker.start();
     await tracker.afterTool("Bash", { command: "ls" });
     expect(deps.trackMutation).not.toHaveBeenCalled();
+    // A build refused before it started does not count.
+    Object.assign(ctx, { buildAttemptState: { count: 0 } });
+    await tracker.afterTool("Bash", { command: "ls" });
+    expect(deps.trackMutation).not.toHaveBeenCalled();
     Object.assign(ctx, { buildAttemptState: { count: 1 } });
     await tracker.afterTool("Bash", { command: "echo KEY=1 >> .env" });
     expect(deps.trackMutation).toHaveBeenCalledExactlyOnceWith(ctx, false);
+    Object.assign(ctx, {
+      buildAttemptState: { count: 0, mutationCountAtLastSetupFailure: 0 },
+    });
+    await tracker.afterTool("Bash", { command: "echo KEY=2 >> .env" });
+    expect(deps.trackMutation).toHaveBeenCalledTimes(2);
   });
 
   it("checks for changes after the user's own MCP tools, not Dyad's", async () => {

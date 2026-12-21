@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   getCurrentCommitHash: vi.fn(),
   gitAddAll: vi.fn(),
   gitCommit: vi.fn(),
+  execGit: vi.fn(),
   deployAffectedSupabaseFunctions: vi.fn(),
   deleteSupabaseFunction: vi.fn(),
   readSettings: vi.fn(),
@@ -38,6 +39,7 @@ vi.mock("@/ipc/utils/git_utils", () => ({
   getCurrentCommitHash: mocks.getCurrentCommitHash,
   gitAddAll: mocks.gitAddAll,
   gitCommit: mocks.gitCommit,
+  execGit: mocks.execGit,
 }));
 
 vi.mock("../../../../../../supabase_admin/supabase_utils", async () => {
@@ -208,6 +210,54 @@ describe("commitAllChanges", () => {
     ).resolves.toEqual({ commitHash: undefined });
 
     expect(mocks.getCurrentCommitHash).not.toHaveBeenCalled();
+  });
+
+  describe("in a chat worktree whose turn committed its own edits", () => {
+    const turn = {
+      appId: 1,
+      appPath: "/mock/worktree",
+      fileMutationCount: 2,
+      supabaseProjectId: null,
+      chatId: 5,
+      messageId: 12,
+      isolatedWorkspace: { branch: "dyad/chat-5", targetBranch: "main" },
+    } as Parameters<typeof commitAllChanges>[0];
+    const headMessage = (stdout: string) =>
+      mocks.execGit.mockResolvedValue({ exitCode: 0, stdout, stderr: "" });
+
+    beforeEach(() => {
+      mocks.getGitUncommittedFiles.mockResolvedValue([]);
+      mocks.gitCommit.mockResolvedValue("tagged-checkpoint");
+    });
+
+    it("adds an empty checkpoint carrying the chat's trailers", async () => {
+      // `git commit -m "Add page"` run by a command during the turn.
+      headMessage("Add page\n");
+
+      await expect(commitAllChanges(turn, "Add page")).resolves.toEqual({
+        commitHash: "tagged-checkpoint",
+      });
+      expect(mocks.gitAddAll).not.toHaveBeenCalled();
+      const [{ message, allowEmpty }] = mocks.gitCommit.mock.calls[0];
+      expect(allowEmpty).toBe(true);
+      expect(message).toContain("Changed: committed during this turn");
+      expect(parseDyadCommitTrailers(message)).toEqual({
+        chatId: 5,
+        workspaceBranch: "dyad/chat-5",
+        turnMessageIds: [12],
+      });
+    });
+
+    it("reuses a checkpoint this chat already tagged", async () => {
+      headMessage(
+        "Add page\n\nChanged: src/page.tsx\n\nDyad-Chat: 5\nDyad-Turn: 12\nDyad-Workspace: dyad/chat-5\n",
+      );
+
+      await expect(commitAllChanges(turn, "Add page")).resolves.toEqual({
+        commitHash: "current-head",
+      });
+      expect(mocks.gitCommit).not.toHaveBeenCalled();
+    });
   });
 
   it("keeps a clean mutated turn successful when HEAD cannot be resolved", async () => {

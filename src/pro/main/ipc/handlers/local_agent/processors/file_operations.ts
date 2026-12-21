@@ -4,11 +4,13 @@
 
 import log from "electron-log";
 import {
+  execGit,
   gitCommit,
   gitAddAll,
   getCurrentCommitHash,
   getGitUncommittedFiles,
 } from "@/ipc/utils/git_utils";
+import { parseDyadCommitTrailers } from "@/shared/dyad_commit_trailers";
 import {
   deployAffectedSupabaseFunctions,
   supabaseFunctionEntryExists,
@@ -349,13 +351,14 @@ export async function commitAllChanges(
           path: ctx.appPath,
         });
         const trimmedChatSummary = chatSummary?.trim();
-        const message =
+        const isolatedMessage = (committedInTurn: boolean) =>
           ctx.isolatedWorkspace &&
           ctx.chatId !== undefined &&
           ctx.messageId !== undefined
             ? buildIsolatedTurnCommitMessage({
                 summary: trimmedChatSummary,
                 changedFiles: uncommittedFiles,
+                committedInTurn,
                 chatId: ctx.chatId,
                 messageId: ctx.messageId,
                 branch: ctx.isolatedWorkspace.branch,
@@ -366,8 +369,10 @@ export async function commitAllChanges(
                   ctx.preCommitFileMutationCountAtLastRun ===
                   (ctx.fileMutationCount ?? 0),
               })
-            : trimmedChatSummary ||
-              `(${uncommittedFiles.length} files changed)`;
+            : undefined;
+        const message =
+          isolatedMessage(false) ??
+          (trimmedChatSummary || `(${uncommittedFiles.length} files changed)`);
         let commitHash: string | undefined;
 
         if (uncommittedFiles.length > 0) {
@@ -394,6 +399,25 @@ export async function commitAllChanges(
           } catch (error) {
             logger.warn("Failed to resolve the clean checkpoint HEAD", error);
           }
+          // In a worktree, a command such as `git commit` may have committed
+          // the turn's edits itself. Restore needs the chat's `Dyad-*`
+          // trailers on the checkpoint, so add an empty commit that has them.
+          const tagged = isolatedMessage(true);
+          if (
+            commitHash &&
+            tagged &&
+            (await commitChatId(ctx.appPath, commitHash)) !== ctx.chatId
+          ) {
+            try {
+              commitHash = await gitCommit({
+                path: ctx.appPath,
+                message: tagged,
+                allowEmpty: true,
+              });
+            } catch (error) {
+              logger.error("Failed to tag the turn's checkpoint", error);
+            }
+          }
         }
 
         return {
@@ -408,6 +432,20 @@ export async function commitAllChanges(
       }
     },
   );
+}
+
+/** The chat named by a commit's `Dyad-Chat` trailer. */
+async function commitChatId(
+  appPath: string,
+  commit: string,
+): Promise<number | null> {
+  const result = await execGit(
+    ["show", "-s", "--format=%B", commit, "--"],
+    appPath,
+  );
+  return result.exitCode === 0
+    ? parseDyadCommitTrailers(result.stdout).chatId
+    : null;
 }
 
 const COMMIT_LISTED_FILES = 15;
@@ -435,9 +473,12 @@ export function buildIsolatedTurnCommitMessage({
   preCommitRan,
   preCommitPassed,
   preCommitSawFinalEdits = true,
+  committedInTurn = false,
 }: {
   summary?: string;
   changedFiles: readonly string[];
+  /** The turn's edits were committed during the turn, not by this commit. */
+  committedInTurn?: boolean;
   chatId: number;
   messageId: number;
   branch: string;
@@ -448,7 +489,10 @@ export function buildIsolatedTurnCommitMessage({
   preCommitSawFinalEdits?: boolean;
 }): string {
   const subject = oneLine(
-    summary || `(${changedFiles.length} files changed)`,
+    summary ||
+      (committedInTurn
+        ? "(changes committed during this turn)"
+        : `(${changedFiles.length} files changed)`),
     120,
   );
   // Each path on one line: a file name containing a newline must not be
@@ -472,7 +516,13 @@ export function buildIsolatedTurnCommitMessage({
   return [
     subject,
     "",
-    `Changed: ${changedFiles.length > 0 ? `${listed}${more}` : "no files"}`,
+    `Changed: ${
+      committedInTurn
+        ? "committed during this turn"
+        : changedFiles.length > 0
+          ? `${listed}${more}`
+          : "no files"
+    }`,
     `Checks: ${checks}`,
     "",
     `Dyad-Chat: ${chatId}`,

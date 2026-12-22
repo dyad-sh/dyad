@@ -475,6 +475,38 @@ describe("native Claude Code turns", () => {
     expect(asked).toBe(0);
   }, 15_000);
 
+  it("does not start the turn when the CLI rejects Dyad's hooks", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
+    directories.push(directory);
+    const events: CliEvent[] = [];
+    let asked = 0;
+    await expect(
+      runClaudeTurn({
+        cwd: directory,
+        prompt: "start a watcher",
+        model: "sonnet",
+        sessionId: "session-rejected-hooks",
+        resume: false,
+        signal: new AbortController().signal,
+        mcpConfigPath: path.join(directory, "mcp.json"),
+        native,
+        command: {
+          executable: process.execPath,
+          args: [fakeCli, "--fake-reject-hooks"],
+        },
+        onEvent: async (event) => {
+          events.push(event);
+        },
+        onControlRequest: async () => {
+          asked++;
+          return {};
+        },
+      }),
+    ).rejects.toThrow(/did not accept Dyad's checks.*hooks must map/);
+    expect(events).toEqual([]);
+    expect(asked).toBe(0);
+  }, 30_000);
+
   it("returns an error response when a control handler fails", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
     directories.push(directory);

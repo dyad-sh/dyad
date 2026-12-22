@@ -795,6 +795,18 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
       child.stdin.write(JSON.stringify(value) + "\n");
       return true;
     };
+    const initializeId = turn.native ? randomUUID() : undefined;
+    const sendPrompt = () =>
+      writeLine({
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            { type: "text", text: turn.prompt },
+            ...(turn.content ?? []),
+          ],
+        },
+      });
     const answerControlRequest = (event: CliEvent) => {
       const requestId = String(event.request_id ?? "");
       const request = event.request as CliControlRequest | undefined;
@@ -874,7 +886,26 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
             return;
           }
           // Responses to Dyad's own control requests (initialize, interrupt).
-          if (parsed.type === "control_response") return;
+          if (parsed.type === "control_response") {
+            const response = parsed.response;
+            if (!initializeId || response?.request_id !== initializeId) return;
+            // Dyad's checks run only as these hooks, so the turn must not
+            // start without them.
+            if (
+              response.subtype !== "success" ||
+              response.response?.hooks_applied !== true
+            ) {
+              const detail = safeClaudeDiagnostic(
+                typeof response.error === "string" ? response.error : "",
+              );
+              throw new DyadError(
+                `Claude Code did not accept Dyad's checks for file edits and commands, so the turn did not start. Update Claude Code and try again.${detail ? ` (${detail})` : ""}`,
+                DyadErrorKind.Precondition,
+              );
+            }
+            sendPrompt();
+            return;
+          }
           recordClaudeUsageLimits(parsed, usageGeneration);
           if (
             parsed.type === "assistant" &&
@@ -1038,12 +1069,13 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     });
     turn.signal.addEventListener("abort", abort, { once: true });
     if (turn.signal.aborted) abort();
-    if (turn.native)
+    if (initializeId)
       // Register Dyad's hooks before the first message so they cover
       // every tool call. The user's own hooks still run alongside them.
+      // The message is sent once the CLI confirms them.
       writeLine({
         type: "control_request",
-        request_id: randomUUID(),
+        request_id: initializeId,
         request: {
           subtype: "initialize",
           hooks: Object.fromEntries(
@@ -1065,13 +1097,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
           ),
         },
       });
-    writeLine({
-      type: "user",
-      message: {
-        role: "user",
-        content: [{ type: "text", text: turn.prompt }, ...(turn.content ?? [])],
-      },
-    });
+    else sendPrompt();
   });
 }
 

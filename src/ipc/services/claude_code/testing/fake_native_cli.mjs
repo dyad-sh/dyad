@@ -189,6 +189,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     event.type === "control_request" &&
     event.request?.subtype === "initialize"
   ) {
+    // --fake-reject-hooks: answer as the CLI does for a hook format it does
+    // not accept.
+    if (args.includes("--fake-reject-hooks")) {
+      write({
+        type: "control_response",
+        response: {
+          subtype: "error",
+          request_id: event.request_id,
+          error: "initialize: hooks must map hook events to arrays of matchers",
+        },
+      });
+      return;
+    }
     for (const [name, matchers] of Object.entries(event.request.hooks ?? {}))
       hooks[name] = matchers.flatMap(
         (matcher) => matcher.hookCallbackIds ?? [],
@@ -198,7 +211,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       response: {
         subtype: "success",
         request_id: event.request_id,
-        response: {},
+        response: { hooks_applied: true },
       },
     });
     return;

@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DyadErrorKind } from "@/errors/dyad_error";
 import {
   claudeConversation,
   nativePromptFooter,
   nativeSlashCommand,
+  refuseFallbackSlashCommand,
 } from "./prompt";
 
 it.each([
@@ -136,6 +137,17 @@ describe("nativeSlashCommand", () => {
   it("treats unknown names and paths as ordinary text", () => {
     for (const text of ["/etc/hosts is broken", "/unknown", "review /src"])
       expect(nativeSlashCommand([user(text)], true, commands)).toBeUndefined();
+  });
+
+  it("lists commands for a fallback turn only when the message starts with a slash", async () => {
+    const load = vi.fn(async () => commands);
+    await refuseFallbackSlashCommand([user("Add a footer")], load, "fix it");
+    expect(load).not.toHaveBeenCalled();
+    await refuseFallbackSlashCommand([user("/unknown")], load, "fix it");
+    await expect(
+      refuseFallbackSlashCommand([user("/review")], load, "fix it"),
+    ).rejects.toThrow(/fix it/);
+    expect(load).toHaveBeenCalledTimes(2);
   });
 });
 

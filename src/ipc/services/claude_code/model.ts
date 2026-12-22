@@ -468,13 +468,14 @@ export class ClaudeCodeModel implements LanguageModelV3 {
         ctx.appBlueprintQuestionnaireCompleted = true;
       const conversation = claudeConversation(options.prompt, resume, recovery);
       if (turn.nativeFallback)
-        refuseFallbackSlashCommand(
+        await refuseFallbackSlashCommand(
           options.prompt,
-          new Set(
-            (await listClaudeCommands().catch(() => [])).map(
-              (entry) => entry.name,
+          async () =>
+            new Set(
+              (await listClaudeCommands().catch(() => [])).map(
+                (entry) => entry.name,
+              ),
             ),
-          ),
           FALLBACK_COMMAND_FIX[turn.nativeFallback],
         );
       // A Claude Code slash command must reach the CLI as typed.

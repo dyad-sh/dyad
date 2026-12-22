@@ -152,12 +152,15 @@ export function nativeSlashCommand(
 
 /** Refuses a Claude Code command in a turn that fell back to Dyad's tools,
  * where it would reach Claude as plain text. `why` says what to fix. */
-export function refuseFallbackSlashCommand(
+export async function refuseFallbackSlashCommand(
   prompt: LanguageModelV3Prompt,
-  commandNames: ReadonlySet<string>,
+  /** Loaded only when the message starts with a slash, since listing
+   * commands starts the CLI. */
+  commandNames: () => Promise<ReadonlySet<string>>,
   why: string,
-): void {
-  if (latestSlashCommand(prompt, commandNames))
+): Promise<void> {
+  const typed = typedSlashCommand(prompt);
+  if (typed && (await commandNames()).has(typed.name))
     throw new DyadError(
       `Claude Code commands need native Claude Code tools, and this turn would use Dyad's tools: ${why}`,
       DyadErrorKind.Precondition,
@@ -168,6 +171,14 @@ function latestSlashCommand(
   prompt: LanguageModelV3Prompt,
   commandNames: ReadonlySet<string>,
 ): { text: string; hasHistory: boolean } | undefined {
+  const typed = typedSlashCommand(prompt);
+  return typed && commandNames.has(typed.name) ? typed : undefined;
+}
+
+/** The command the latest message starts with, if it starts with a slash. */
+function typedSlashCommand(
+  prompt: LanguageModelV3Prompt,
+): { name: string; text: string; hasHistory: boolean } | undefined {
   const conversation = prompt.filter((message) => message.role !== "system");
   const latest = conversation.at(-1);
   if (latest?.role !== "user") return undefined;
@@ -175,9 +186,7 @@ function latestSlashCommand(
   if (first?.type !== "text") return undefined;
   const text = first.text.replace(APPENDED_REMINDER, "").trim();
   const name = text.match(/^\/([\w:.-]+)(?:\s|$)/)?.[1];
-  return name && commandNames.has(name)
-    ? { text, hasHistory: conversation.length > 1 }
-    : undefined;
+  return name ? { name, text, hasHistory: conversation.length > 1 } : undefined;
 }
 
 /** Appended to Dyad's native prompt; Claude Code's own prompt comes first. */

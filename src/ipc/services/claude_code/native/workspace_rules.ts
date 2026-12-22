@@ -209,16 +209,22 @@ export async function nativeToolRefusal(
     toolName === "Glob" && typeof input.pattern === "string"
       ? globBase(expandToolPath(input.pattern))
       : undefined;
-  // The CLI works in the app folder's real path, so a relative path starts
-  // there, even when the app folder is a link.
-  const fromCwd = (p: string) => path.resolve(resolved.appPath, p);
   const searches = globFrom
-    ? [target, path.resolve(fromCwd(target), globFrom)]
+    ? [
+        target,
+        path.isAbsolute(globFrom) ? globFrom : path.join(target, globFrom),
+      ]
     : [target];
   for (const searched of searches) {
-    const written = fromCwd(searched);
+    const written = path.resolve(current.appPath, searched);
     const file = await asAppPath(written, current.appPath, resolved.appPath);
-    const real = await realTarget(file);
+    // The CLI works in the app folder's real path, so a relative path
+    // really starts there, even when the app folder is a link.
+    const real = await realTarget(
+      path.isAbsolute(searched)
+        ? file
+        : path.resolve(resolved.appPath, searched),
+    );
     // The user's skills folder is often a link to their dotfiles: a path
     // there stays readable wherever it leads.
     const linked = !edits && (await inUserSkills(current, file));

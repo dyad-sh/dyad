@@ -761,6 +761,32 @@ describe("native workspace rules", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "checks a relative path when the apps folder is reached through a link",
+    async () => {
+      // Like a macOS temp folder, reached through /var -> /private/var.
+      const via = path.join(root, "via");
+      await symlink(path.join(root, "apps"), via);
+      workspace = {
+        ...workspace,
+        appPath: path.join(via, "current"),
+        otherAppPaths: [path.join(via, "other")],
+        appsRoot: via,
+      };
+      expect(
+        await refusal("Write", { file_path: "../other/index.ts" }),
+      ).toMatch(/different Dyad app/);
+      workspace = {
+        ...workspace,
+        appPath: path.join(via, "current", "web"),
+        repairRepositoryPath: path.join(via, "current"),
+      };
+      expect(
+        await refusal("Edit", { file_path: "../package-lock.json" }),
+      ).toBeUndefined();
+    },
+  );
+
   it("refuses edits anywhere outside the app", async () => {
     expect(
       await refusal("Write", { file_path: path.join(root, "notes.txt") }),

@@ -544,9 +544,13 @@ async function isStoredDotenvUpload(
   file: string,
   lists = new Map<string, Promise<Set<string>>>(),
 ): Promise<boolean> {
-  const app = MEDIA_FILE.exec(file)?.[1];
-  if (!app || !dotenvRoots(workspace).some((root) => isInside(app, root)))
-    return false;
+  const media = MEDIA_FILE.exec(file);
+  const found = media
+    ? { app: media[1], stored: file }
+    : await viaLinkedMediaFolder(workspace, file);
+  if (!found) return false;
+  const { app, stored } = found;
+  if (!dotenvRoots(workspace).some((root) => isInside(app, root))) return false;
   const key = comparable(app);
   let list = lists.get(key);
   if (!list) {
@@ -562,7 +566,41 @@ async function isStoredDotenvUpload(
       );
     lists.set(key, list);
   }
-  return (await list).has(comparable(file));
+  return (await list).has(comparable(stored));
+}
+
+/** For an app whose `.dyad/media` folder is a link to another folder in
+ * the app, `file` spelled under `.dyad/media` when it is in that folder. */
+async function viaLinkedMediaFolder(
+  workspace: NativeWorkspaceContext,
+  file: string,
+): Promise<{ app: string; stored: string } | undefined> {
+  for (const { app, media, real } of await linkedMediaFolders(workspace, file))
+    if (isInside(file, real))
+      return { app, stored: path.join(media, path.relative(real, file)) };
+  return undefined;
+}
+
+/** The `.dyad/media` folders that are links, with where they lead, of the
+ * apps that contain `near` or are inside it. */
+async function linkedMediaFolders(
+  workspace: NativeWorkspaceContext,
+  near: string,
+): Promise<{ app: string; media: string; real: string }[]> {
+  const found = [];
+  for (const app of new Set([
+    workspace.appPath,
+    workspace.repairRepositoryPath,
+    workspace.originalAppPath,
+    ...workspace.otherAppPaths,
+    ...workspace.referencedApps.values(),
+  ])) {
+    if (!app || !(isInside(near, app) || isInside(app, near))) continue;
+    const media = getDyadMediaDir(app);
+    const real = await realpath(media).catch(() => undefined);
+    if (real && !isInside(real, media)) found.push({ app, media, real });
+  }
+  return found;
 }
 
 async function readDotenvRefusal(
@@ -621,6 +659,10 @@ async function grepRefusal(
       ? path.join(target, path.relative(written.file, listed))
       : listed;
   };
+  // Uploads are stored under .dyad, unless that folder is a link.
+  const linkedMedia = (await linkedMediaFolders(workspace, target)).map(
+    (folder) => folder.real,
+  );
   const result = await matchedFiles(
     getRgExecutablePath(),
     workspace.appPath,
@@ -631,7 +673,8 @@ async function grepRefusal(
         (file) =>
           isDotenvFilePath(file) ||
           DYAD_FOLDER.test(file) ||
-          isGitMetadataPath(file),
+          isGitMetadataPath(file) ||
+          linkedMedia.some((folder) => isInside(file, folder)),
       ),
   );
   if ("unchecked" in result)

@@ -1069,7 +1069,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     });
     turn.signal.addEventListener("abort", abort, { once: true });
     if (turn.signal.aborted) abort();
-    if (initializeId)
+    if (turn.native && initializeId)
       // Register Dyad's hooks before the first message so they cover
       // every tool call. The user's own hooks still run alongside them.
       // The message is sent once the CLI confirms them.

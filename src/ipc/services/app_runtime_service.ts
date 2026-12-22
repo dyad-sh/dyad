@@ -1341,16 +1341,11 @@ function listenToProcess({
         trackInstall?.("\n");
         trackStdout("\n");
         trackStderr("\n");
-        // The failed install never reached the start command. Its retry
-        // will own a separate pending launch, even across application restarts.
-        if (
-          installMarker &&
-          !installCompleted &&
-          code !== null &&
-          code !== 0 &&
-          isPnpmIgnoredBuildsError(processOutput)
-        )
-          customPreview?.settle();
+        // A shell that closed before the marker never reached the start
+        // command (`install && echo marker && start`), whatever made the
+        // install fail. A pnpm retry owns a separate pending launch, even
+        // across application restarts.
+        if (installMarker && !installCompleted) customPreview?.settle();
         const suppressedNote = outputLogLimiter.takeSuppressedNote();
         if (suppressedNote) {
           logger.warn(`${logPrefix} ${suppressedNote}`);

@@ -42,16 +42,14 @@ describe("GithubBranchManager machine projection", () => {
     mocks.state = { type: "idle", banner: null };
   });
 
-  it("disables deletion of a chat branch even without a checkout", () => {
+  it("disables renaming and deletion of a chat branch even without a checkout", () => {
     mocks.workspaces = [{ branch: "feature" }];
     render(<GithubBranchManager appId={1} provider="github" />);
     fireEvent.click(screen.getByTestId("branches-header"));
     fireEvent.click(screen.getByTestId("branch-actions-feature"));
-    expect(
-      screen
-        .getByTestId("delete-branch-menu-item")
-        .hasAttribute("data-disabled"),
-    ).toBe(true);
+    for (const item of ["rename-branch-menu-item", "delete-branch-menu-item"]) {
+      expect(screen.getByTestId(item).hasAttribute("data-disabled")).toBe(true);
+    }
   });
 
   it("disables branch controls while switch is running", () => {

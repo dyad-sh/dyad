@@ -587,8 +587,9 @@ export function WorkflowSettings() {
         <KeepPreviewsRunningSwitch />
         <p className={hint}>
           Keeps previews ready when switching apps and uses more memory.
-          Isolated chat previews still stop after an hour of inactivity. Dyad
-          frees clean, merged worktrees and keeps their Git history.
+          Isolated chat previews still stop after an hour of inactivity unless
+          they are on screen, running a turn or waiting to merge. Dyad frees
+          clean, merged worktrees and keeps their Git history.
         </p>
       </div>
 

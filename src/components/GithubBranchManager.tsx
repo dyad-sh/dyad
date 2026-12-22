@@ -591,7 +591,10 @@ export function GithubBranchManager({
                                 setBranchToRename(branch);
                                 setRenameBranchName(branch);
                               }}
-                              disabled={!canMutateBranches}
+                              disabled={
+                                !canMutateBranches ||
+                                workspaceBranches.has(branch)
+                              }
                               data-testid="rename-branch-menu-item"
                             >
                               <Edit2 className="mr-2 h-4 w-4" />

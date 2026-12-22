@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { chats } from "@/db/schema";
 import { DyadError, DyadErrorKind, isDyadError } from "@/errors/dyad_error";
 import { getDyadAppPath } from "@/paths/paths";
-import { gitCurrentBranch } from "@/ipc/utils/git_utils";
+import { getCurrentCommitHash, gitCurrentBranch } from "@/ipc/utils/git_utils";
 import { getFilesRecursively } from "@/ipc/utils/file_utils";
 import { readAppFileForEditor } from "@/ipc/utils/bounded_text_file";
 import { safeJoin } from "@/ipc/utils/path_utils";
@@ -47,6 +47,18 @@ import { createTypedHandler } from "./base";
  */
 async function hasUnmergedWork(workspace: ChatWorkspaceRow): Promise<boolean> {
   try {
+    if (workspace.status === "dormant") {
+      // No checkout to inspect, but Git outside Dyad can still move (or
+      // delete) the branch it kept.
+      const original = await getOriginalAppPath(workspace.appId);
+      return (
+        !original ||
+        (await getCurrentCommitHash({
+          path: original,
+          ref: `refs/heads/${workspace.branch}`,
+        })) !== workspace.lastIntegratedCommit
+      );
+    }
     if (!(await isWorkspaceIntegrated(workspace))) return true;
     return !(await hasOnlyInstallWrittenChanges(workspace.path));
   } catch {
@@ -134,7 +146,7 @@ export function registerWorkspaceHandlers() {
           hasUnmergedWork:
             unavailable ||
             writableTurnRunning ||
-            (!dormant && (await hasUnmergedWork(workspace))),
+            (await hasUnmergedWork(workspace)),
           integration: {
             phase: workspace.integrationStatus,
             detail: workspace.integrationDetail,

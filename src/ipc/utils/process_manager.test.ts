@@ -21,15 +21,20 @@ const {
 const histories = vi.hoisted(
   () => new Map<number, { ports: number[]; pending: number }>(),
 );
+// Like the real store: a workspace without a row has no history.
 vi.mock("../services/chat_workspace_store", () => ({
-  readWorkspacePreviewHistory: (id: number) =>
-    histories.get(id) ?? { ports: [], pending: 0 },
+  readWorkspacePreviewHistory: (id: number) => histories.get(id),
   writeWorkspacePreviewHistory: (
     id: number,
     history: { ports: number[]; pending: number },
   ) => histories.set(id, history),
 }));
 beforeEach(() => histories.clear());
+
+/** Creates the rows of the workspaces a test runs, by workspace id. */
+function seedWorkspaces(...ids: number[]) {
+  for (const id of ids) histories.set(id, { ports: [], pending: 0 });
+}
 
 vi.mock("./probe_port", () => ({ probePort: probePortMock }));
 
@@ -115,6 +120,7 @@ it("keeps a hidden preview selected for GC without deferring idle cleanup", () =
 
 it("records every port a workspace runtime announced, and only for workspaces", () => {
   const id = 1_000_000_010;
+  seedWorkspaces(10);
   recordServedUrl(id, "http://localhost:4100/");
   // A superseded process announcing later adds its port, never replaces one.
   recordServedUrl(id, "http://127.0.0.1:4101");
@@ -155,6 +161,7 @@ describe("stopAppByInfo", () => {
 
   it("does not treat diagnostic URLs as proof that a custom server stopped", async () => {
     const id = 1_000_000_011;
+    seedWorkspaces(11);
     const customPreview = {
       ports: new Set<number>(),
       settle: markPreviewPending(id),
@@ -175,6 +182,7 @@ describe("stopAppByInfo", () => {
   });
 
   it("keeps the checkout when preview output exceeds the port history limit", async () => {
+    seedWorkspaces(12);
     const output = workspacePreviewOutput(1_000_000_012);
     for (let port = 1000; port < 1100; port++)
       output(`http://localhost:${port}/\n`);
@@ -185,6 +193,7 @@ describe("stopAppByInfo", () => {
 
   it("reports a failed probe without forgetting the port on retry", async () => {
     const error = new Error("socket error");
+    seedWorkspaces(13);
     recordServedUrl(1_000_000_013, "http://localhost:5678");
     probePortMock.mockRejectedValueOnce(error);
     expect(await stopPreviewForReclamation(13)).toEqual({
@@ -215,6 +224,7 @@ describe("stopAppByInfo", () => {
 
   it("lets a user's stop go once no port the exited shell's runtime served on answers", async () => {
     const id = 1_000_000_006;
+    seedWorkspaces(6);
     recordServedUrl(id, "http://localhost:4321");
     const appInfo = workspaceApp(exitedRoot({ pipesOpen: true }));
     runningApps.set(id, appInfo);
@@ -235,6 +245,7 @@ describe("stopAppByInfo", () => {
 
   it("refuses a user's stop while a port the runtime served on still answers", async () => {
     const id = 1_000_000_007;
+    seedWorkspaces(7);
     recordServedUrl(id, "http://localhost:4322");
     probePortMock.mockImplementation(async (port: number) =>
       port === 4322 ? null : port,
@@ -250,6 +261,7 @@ describe("stopAppByInfo", () => {
   });
 
   it("invalidates a shutdown verdict if a superseded process announces another port", async () => {
+    seedWorkspaces(9);
     const stopped = await stopPreviewForReclamation(9);
     expect(stopped.kind).toBe("confirmed-stopped");
     if (stopped.kind !== "confirmed-stopped") return;
@@ -257,6 +269,13 @@ describe("stopAppByInfo", () => {
     expect(stopped.stillStopped()).toBe(false);
     stopped.checkoutRemoved();
     expect(histories.get(9)?.ports).toEqual([4323]);
+  });
+
+  it("never approves reclamation for a workspace without a row", async () => {
+    recordServedUrl(1_000_000_016, "http://localhost:4324");
+    expect(histories.has(16)).toBe(false);
+    expect((await stopPreviewForReclamation(16)).kind).toBe("possibly-running");
+    expect(probePortMock).not.toHaveBeenCalled();
   });
 
   it("keeps an unidentifiable host runtime and refuses to reclaim its checkout", async () => {

@@ -312,7 +312,7 @@ describe("useRunApp remote intents", () => {
       }),
     );
     const id = 1_000_000_009;
-    const { Wrapper } = makeWrapper(id);
+    const { connection, Wrapper } = makeWrapper(id);
     const hook = renderHook(
       () => ({ toolbar: useRunApp(id), panel: useRunApp(id) }),
       { wrapper: Wrapper },
@@ -324,12 +324,18 @@ describe("useRunApp remote intents", () => {
     expect(hook.result.current.panel.loading).toBe(true);
     await act(async () => {
       await hook.result.current.toolbar.restartApp();
+      await hook.result.current.panel.runApp(id);
     });
     expect(mocks.preparePreview).toHaveBeenCalledTimes(1);
+    // Neither the second click nor the other hook reached the runtime.
+    expect(connection.dispatches).toEqual([]);
     await act(async () => {
       finish();
       await first;
     });
+    expect(connection.dispatches.map((event) => event.type)).toEqual([
+      "RESTART",
+    ]);
     expect(hook.result.current.panel.loading).toBe(false);
   });
   it("dispatches start, restart, stop, and rebuild through the remote actor", async () => {

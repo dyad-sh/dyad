@@ -1047,6 +1047,42 @@ describe("executeApp", () => {
     }
   });
 
+  it("releases the pending launch of a custom install that failed before starting", async () => {
+    const appId = workspaceRuntimeId(8);
+    const child = new FakeChildProcess(103);
+    let history = { ports: [] as number[], pending: 0 };
+    const read = vi
+      .spyOn(workspaceStore, "readWorkspacePreviewHistory")
+      .mockImplementation(() => history);
+    const write = vi
+      .spyOn(workspaceStore, "writeWorkspacePreviewHistory")
+      .mockImplementation((_, next) => {
+        history = next;
+      });
+    spawnMock.mockReturnValueOnce(child);
+    try {
+      await executeApp({
+        appPath: "/tmp/app",
+        appId,
+        output: createOutput(),
+        isNeon: false,
+        installCommand: "npm install",
+        startCommand: "npm run dev",
+      });
+      expect(history.pending).toBe(1);
+      // Not pnpm's ignored-builds error: nothing retries this install.
+      child.stderr.emit("data", "npm ERR! network request failed");
+      Object.assign(child, { exitCode: 1 });
+      child.emit("close", 1, null);
+      await waitForAssertion(() => expect(runningApps.has(appId)).toBe(false));
+      expect(history.pending).toBe(0);
+      expect(readPnpmIgnoredBuildsMock).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+      write.mockRestore();
+    }
+  });
+
   it.each([1, workspaceRuntimeId(1)])(
     "clears node_modules and retries custom pnpm commands after ignored builds are denied (runtime %i)",
     async (appId) => {

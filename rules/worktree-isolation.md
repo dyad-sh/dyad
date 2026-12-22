@@ -208,9 +208,10 @@ worktree use the app's original folder.
 - A printed URL can be a help link. For custom host previews, require a
   listener before stopping the live process tree and a free port afterwards.
   An exited wrapper cannot establish that a detached server stopped.
-  The shell prints a private marker between install and start. Only a
-  failed install before that marker can release its pending launch for
-  pnpm's automatic retry.
+  The shell prints a private marker between install and start. A shell
+  that closes before that marker never ran the start command, so it
+  releases its pending launch whatever made the install fail (pnpm's
+  automatic retry adds its own).
 - Only an owned, clean, integrated checkout in idle or merged phase can
   become `dormant`. Keep its row, marker and branch. Allow dependencies,
   framework output such as `.next/` and TypeScript build metadata. Check
@@ -232,8 +233,9 @@ worktree use the app's original folder.
   so the renderer routes Undo and Retry to the isolated path, which restores
   it. App-branch guards such as the one in `version_handlers.ts` must keep
   refusing for every workspace row, dormant included.
-  Git loses its checkout guard during dormancy. Block app branch switches
-  and branch deletion by workspace ownership even when no folder exists.
+  Git loses its checkout guard during dormancy. Block app branch switches,
+  renames (from or to a chat's branch) and branch deletion by workspace
+  ownership even when no folder exists.
 - The sweep skips a stopped checkout it already kept (`keptCheckouts`) until
   its `lastActiveAt`, integration status or integrated commit changes. An
   integration test that edits a kept checkout must call `ageWorkspace` again

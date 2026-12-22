@@ -1986,7 +1986,13 @@ class ChatWorkspaceService {
       // no chat left to show it, and would keep the port a later workspace
       // with the same id is given.
       workspaceIntegrationQueue.forget(workspace.appId, workspace.id);
-      await stopWorkspacePreview(workspace.id);
+      // The chat is already deleted, so nothing would retry a failed stop.
+      await stopWorkspacePreview(workspace.id).catch((error) =>
+        logger.warn(
+          `Failed to stop deleted workspace preview ${workspace.id}`,
+          error,
+        ),
+      );
       await this.disposeWorkspaceRuntime(workspace.id);
       logger.warn(
         `Left workspace ${workspace.id} for the startup sweep: it is still in use`,

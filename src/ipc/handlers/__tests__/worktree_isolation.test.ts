@@ -3599,6 +3599,85 @@ describe("worktree isolation (integration)", () => {
     }
   }, 60_000);
 
+  it("keeps a mirrored file an editor changes after it was hashed", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    const relative = path.join(".dyad", "media", "rewritten.txt");
+    const original = path.join(harness.appDir, relative);
+    const local = path.join(workspace.path, relative);
+    const createStream = fs.createReadStream;
+    // Only the mirror recheck can see this: the hash already matched and
+    // `.dyad/` stays one ignored entry in Git's status.
+    const stream = vi
+      .spyOn(fs, "createReadStream")
+      .mockImplementation((file, options) => {
+        const opened = createStream(file, options);
+        if (file === local)
+          opened.once("end", () =>
+            fs.writeFileSync(local, "edited after hashing"),
+          );
+        return opened;
+      });
+    try {
+      for (const file of [original, local]) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, "same contents");
+      }
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(stream.mock.calls.some(([file]) => file === local)).toBe(true);
+      expect(fs.readFileSync(local, "utf8")).toBe("edited after hashing");
+      expect(getWorkspaceForChat(chatId)?.status).toBe("active");
+    } finally {
+      stream.mockRestore();
+      fs.rmSync(original, { force: true });
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("warns before deleting a dormant chat whose branch moved outside Dyad", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    try {
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(await workspaceStatus(chatId)).toMatchObject({
+        dormant: true,
+        hasUnmergedWork: false,
+      });
+      // Another Git client commits on the branch the dormant chat kept.
+      const outside = git([
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit-tree",
+        `${workspace.lastIntegratedCommit}^{tree}`,
+        "-p",
+        workspace.lastIntegratedCommit,
+        "-m",
+        "Committed outside Dyad",
+      ]);
+      git(["update-ref", `refs/heads/${workspace.branch}`, outside]);
+      expect(await workspaceStatus(chatId)).toMatchObject({
+        dormant: true,
+        hasUnmergedWork: true,
+      });
+    } finally {
+      // Put the tip back so deletion removes the branch like any other.
+      git([
+        "update-ref",
+        `refs/heads/${workspace.branch}`,
+        workspace.lastIntegratedCommit,
+      ]);
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
   it("keeps the only copy of a Dyad attachment until it is mirrored back to the app", async () => {
     await waitForQuietApp();
     const chatId = await createChat();

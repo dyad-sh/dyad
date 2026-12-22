@@ -21,7 +21,11 @@ import {
   getFileAtCommit,
   isMissingRemoteBranchError,
 } from "../utils/git_utils";
-import { listWorkspacesForApp } from "../services/chat_workspace_store";
+import {
+  listWorkspacesForApp,
+  renameBranchReferences,
+} from "../services/chat_workspace_store";
+import { publishWorkspaceChanged } from "../services/workspace_events";
 import { gitService } from "../services/git_service";
 import { getDyadAppPath } from "../../paths/paths";
 import { safeJoin } from "../utils/path_utils";
@@ -146,7 +150,7 @@ function assertBranchAvailable(appId: number, branch: string): void {
     )
   ) {
     throw new DyadError(
-      "This branch belongs to a chat worktree. Delete the worktree before switching to or deleting its branch.",
+      "This branch belongs to a chat worktree. Delete the worktree before switching to, renaming or deleting its branch.",
       DyadErrorKind.Conflict,
     );
   }
@@ -286,6 +290,9 @@ export async function handleRenameBranch(
 ): Promise<void> {
   const app = await db.query.apps.findFirst({ where: eq(apps.id, appId) });
   if (!app) throw new DyadError("App not found", DyadErrorKind.NotFound);
+  // A dormant chat restores its checkout from this exact branch name.
+  assertBranchAvailable(appId, oldBranch);
+  assertBranchAvailable(appId, newBranch);
   const appPath = getDyadAppPath(app.path);
 
   // Check if we're renaming the current branch BEFORE renaming to avoid race conditions
@@ -297,6 +304,11 @@ export async function handleRenameBranch(
     oldBranch,
     newBranch,
   });
+  // Renaming a chat's target is not switching away from it: its
+  // workspaces follow the new name. This runs under the repository claim.
+  if (renameBranchReferences({ appId, oldBranch, newBranch })) {
+    publishWorkspaceChanged(appId);
+  }
 
   // Only update DB if we were on oldBranch before renaming
   // (git branch -m renames the current branch if we're on it, so HEAD now points to newBranch)

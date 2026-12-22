@@ -467,28 +467,21 @@ export class ClaudeCodeModel implements LanguageModelV3 {
       if (recovery.some((receipt) => receipt.outcome === "answered"))
         ctx.appBlueprintQuestionnaireCompleted = true;
       const conversation = claudeConversation(options.prompt, resume, recovery);
+      const commandNames = async () =>
+        new Set(
+          (await listClaudeCommands().catch(() => [])).map(
+            (entry) => entry.name,
+          ),
+        );
       if (turn.nativeFallback)
         await refuseFallbackSlashCommand(
           options.prompt,
-          async () =>
-            new Set(
-              (await listClaudeCommands().catch(() => [])).map(
-                (entry) => entry.name,
-              ),
-            ),
+          commandNames,
           FALLBACK_COMMAND_FIX[turn.nativeFallback],
         );
       // A Claude Code slash command must reach the CLI as typed.
       const command = native
-        ? nativeSlashCommand(
-            options.prompt,
-            resume,
-            new Set(
-              (await listClaudeCommands().catch(() => [])).map(
-                (entry) => entry.name,
-              ),
-            ),
-          )
+        ? await nativeSlashCommand(options.prompt, resume, commandNames)
         : undefined;
       const prompt = native
         ? await withNativeAttachmentPaths(

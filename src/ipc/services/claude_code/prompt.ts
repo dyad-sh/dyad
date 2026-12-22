@@ -132,13 +132,15 @@ const APPENDED_REMINDER = /\n*<system-reminder>[\s\S]*$/;
  * conversation (a resumed session) or there is none yet (a new chat);
  * otherwise the turn is refused with an explanation.
  */
-export function nativeSlashCommand(
+export async function nativeSlashCommand(
   prompt: LanguageModelV3Prompt,
   resume: boolean,
-  commandNames: ReadonlySet<string>,
-): string | undefined {
-  const command = latestSlashCommand(prompt, commandNames);
-  if (!command) return undefined;
+  /** Loaded only when the message starts with a slash, since listing
+   * commands starts the CLI. */
+  commandNames: () => Promise<ReadonlySet<string>>,
+): Promise<string | undefined> {
+  const command = typedSlashCommand(prompt);
+  if (!command || !(await commandNames()).has(command.name)) return undefined;
   // A fresh session on a chat that has history (after Undo, Restore, a
   // stopped or failed turn, or a settings change): the command would be folded
   // into the conversation text and never run, so say so instead of sending it.
@@ -165,14 +167,6 @@ export async function refuseFallbackSlashCommand(
       `Claude Code commands need native Claude Code tools, and this turn would use Dyad's tools: ${why}`,
       DyadErrorKind.Precondition,
     );
-}
-
-function latestSlashCommand(
-  prompt: LanguageModelV3Prompt,
-  commandNames: ReadonlySet<string>,
-): { text: string; hasHistory: boolean } | undefined {
-  const typed = typedSlashCommand(prompt);
-  return typed && commandNames.has(typed.name) ? typed : undefined;
 }
 
 /** The command the latest message starts with, if it starts with a slash. */

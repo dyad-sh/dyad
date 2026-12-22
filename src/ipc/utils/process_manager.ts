@@ -14,12 +14,15 @@ import { endRecordingForApp } from "../services/recording_registry";
 import type { AppRunInvocationRef, PreviewAuthStatus } from "@/app_run/state";
 import type { AppRuntimeOutput } from "@/ipc/types/app_runtime";
 import type { WebContents } from "electron";
+import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import { chatWorkspaceRegistry } from "../services/chat_workspace_registry";
 import {
   isWorkspaceRuntimeId,
   workspaceIdFromRuntimeId,
 } from "../../../shared/workspace_runtime_id";
+import { getAppPort } from "../../../shared/ports";
 import { killProcessTreeSync } from "./kill_process_tree_sync";
+import { probePort } from "./probe_port";
 import type { PreviewAuthTarget } from "../services/preview_auth_target";
 
 const logger = log.scope("process_manager");
@@ -290,6 +293,12 @@ export function removeDockerVolumesForApp(appId: number): Promise<void> {
   });
 }
 
+function hasExited(child: ChildProcess): boolean {
+  return (
+    typeof child.exitCode === "number" || typeof child.signalCode === "string"
+  );
+}
+
 /**
  * Whether a process had already closed before `killProcess` listened: it
  * exited and every pipe it shared reached EOF. A descendant that inherited
@@ -297,26 +306,83 @@ export function removeDockerVolumesForApp(appId: number): Promise<void> {
  */
 function hasClosed(child: ChildProcess): boolean {
   return (
-    (child.exitCode !== null || child.signalCode !== null) &&
+    hasExited(child) &&
     [child.stdout, child.stderr].every((stream) => !stream || stream.destroyed)
   );
 }
 
-// A host runtime's last loopback serving port, kept after it stops. A custom
-// start command may serve away from the deterministic port, and a
-// descendant that survived its stop keeps serving there.
-const servedPorts = new Map<number, number>();
+// Every loopback port a workspace runtime's processes announced, kept after
+// they stop. A custom start command may serve away from the deterministic
+// port, and a process that outlived its stop keeps serving where it
+// announced, including one a restart superseded. So a later announcement
+// adds a port rather than replacing one.
+const servedPorts = new Map<number, Set<number>>();
 
 export function recordServedUrl(appId: number, url: string): void {
+  // Only workspace cleanup reads these, and it forgets them with the
+  // workspace's checkout.
+  if (!isWorkspaceRuntimeId(appId)) return;
   const port = loopbackPort(url);
-  if (port !== null) servedPorts.set(appId, port);
+  if (port === null) return;
+  const ports = servedPorts.get(appId) ?? new Set<number>();
+  ports.add(port);
+  servedPorts.set(appId, ports);
+}
+
+export function forgetServedPorts(appId: number): void {
+  servedPorts.delete(appId);
 }
 
 export function getServedPorts(appId: number): number[] {
+  const ports = new Set(servedPorts.get(appId));
   const running = runningApps.get(appId)?.originalUrl;
-  return [servedPorts.get(appId), running ? loopbackPort(running) : null]
-    .filter((port): port is number => typeof port === "number")
-    .filter((port, index, ports) => ports.indexOf(port) === index);
+  const current = running ? loopbackPort(running) : null;
+  if (current !== null) ports.add(current);
+  return [...ports];
+}
+
+/**
+ * A workspace runtime's stop must not orphan its processes: idle cleanup may
+ * delete the checkout they run in. Confirms a stop `killProcess` could not,
+ * or throws and leaves the runtime registered.
+ */
+async function confirmWorkspaceRuntimeStopped(
+  appId: number,
+  child: ChildProcess,
+  requireConfirmedExit: boolean,
+): Promise<void> {
+  // Escalate only while the wrapper lives. Once it exited, its pid may
+  // belong to an unrelated process, and its descendants were reparented
+  // beyond anything a signal to that pid reaches.
+  if (!hasExited(child) && (await forceKillProcessTree(child))) return;
+  if (hasExited(child) && !requireConfirmedExit) {
+    // The wrapper exited while something it started still holds its pipes.
+    // A background stop keeps the runtime (and so its checkout) instead. A
+    // stop the user asked for accepts it once no port the runtime served on
+    // answers, so a Restart is never refused until Dyad restarts.
+    const ports = [...new Set([getAppPort(appId), ...getServedPorts(appId)])];
+    const answering = (
+      await Promise.all(
+        ports.map(async (port) =>
+          (await probePort(port, { failClosed: true })) === null ? port : null,
+        ),
+      )
+    ).find((port) => port !== null);
+    if (answering === undefined) {
+      logger.warn(
+        `Workspace preview ${appId} exited with its output still open, but no port it served on answers; treating it as stopped.`,
+      );
+      return;
+    }
+    throw new DyadError(
+      `Could not stop the preview: a process it started still serves on port ${answering}. Stop that process, then try again.`,
+      DyadErrorKind.Conflict,
+    );
+  }
+  throw new DyadError(
+    "Could not stop the preview: a process it started is still running.",
+    DyadErrorKind.Conflict,
+  );
 }
 
 function loopbackPort(url: string): number | null {
@@ -339,11 +405,19 @@ function loopbackPort(url: string): number | null {
  * The process's `close` listener sees the map entry as still current, so
  * otherwise the restart would be read as the app going away and end the session
  * it is preparing.
+ *
+ * Pass `requireConfirmedExit` from a stop nobody asked for (preview GC, idle
+ * workspace cleanup): a workspace runtime whose processes cannot be confirmed
+ * gone then stays registered, rather than being let go once its ports are
+ * free.
  */
 export async function stopAppByInfo(
   appId: number,
   appInfo: RunningAppInfo,
-  options: { recordingOwnedRestart?: boolean } = {},
+  options: {
+    recordingOwnedRestart?: boolean;
+    requireConfirmedExit?: boolean;
+  } = {},
 ): Promise<void> {
   appInfo.proxyAbortController?.abort();
   appInfo.previewAuthRegistration?.controller.abort();
@@ -364,19 +438,17 @@ export async function stopAppByInfo(
       await stopDockerContainer(containerName);
     } else if (appInfo.process) {
       const child = appInfo.process;
-      const closed = (await killProcess(child)) || hasClosed(child);
-      // A timed-out stop must not orphan a workspace process. The idle
-      // sweep may need to delete its checkout after the ordinary preview GC.
-      // That includes a wrapper shell that exited while the dev server it
-      // started still holds its pipes: the escalation cannot confirm that
-      // one, so the stop fails and the runtime stays registered.
-      if (
-        isWorkspaceRuntimeId(appId) &&
-        child.pid &&
-        !closed &&
-        !(await forceKillProcessTree(child))
-      ) {
-        throw new Error(`Could not stop workspace preview ${appId}`);
+      // Never signal a wrapper that already exited: its pid may have been
+      // reused, and nothing it started is reachable through it any more.
+      const closed = hasExited(child)
+        ? hasClosed(child)
+        : (await killProcess(child)) || hasClosed(child);
+      if (isWorkspaceRuntimeId(appId) && child.pid && !closed) {
+        await confirmWorkspaceRuntimeStopped(
+          appId,
+          child,
+          options.requireConfirmedExit ?? false,
+        );
       }
     }
 
@@ -593,7 +665,9 @@ export async function garbageCollectIdleApps(): Promise<void> {
             return;
           }
           logger.info(`Garbage collecting idle app ${appId}`);
-          await stopAppByInfo(appId, appInfo);
+          // Idle workspace cleanup may later delete a checkout. A runtime
+          // this cannot confirm stopped stays registered for it to see.
+          await stopAppByInfo(appId, appInfo, { requireConfirmedExit: true });
         },
       );
     } catch (error) {

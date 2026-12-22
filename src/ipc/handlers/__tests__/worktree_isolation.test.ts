@@ -3658,6 +3658,69 @@ describe("worktree isolation (integration)", () => {
     }
   }, 60_000);
 
+  it("idle cleanup keeps a checkout with an initialized submodule", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    try {
+      // A submodule checked out at the integrated commit, with an ignored
+      // file of its own. Superproject status lists nothing inside it.
+      const lib = path.join(workspace.path, "lib");
+      fs.mkdirSync(lib);
+      git(["init", "-q"], lib);
+      commitInWorkspace(lib, "index.js", "module.exports = 1;\n");
+      fs.appendFileSync(path.join(lib, ".git", "info", "exclude"), "\n.env*\n");
+      const env = path.join(lib, ".env.local");
+      fs.writeFileSync(env, "SECRET=only-here");
+      git(
+        [
+          "update-index",
+          "--add",
+          "--cacheinfo",
+          `160000,${git(["rev-parse", "HEAD"], lib)},lib`,
+        ],
+        workspace.path,
+      );
+      git(
+        [
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com",
+          "commit",
+          "-m",
+          "Add submodule",
+        ],
+        workspace.path,
+      );
+      harness.db
+        .update(chatWorkspaces)
+        .set({
+          lastIntegratedCommit: git(["rev-parse", "HEAD"], workspace.path),
+        })
+        .where(eq(chatWorkspaces.id, workspace.id))
+        .run();
+      expect(
+        git(
+          [
+            "status",
+            "--porcelain",
+            "--ignore-submodules=none",
+            "--ignored=matching",
+          ],
+          workspace.path,
+        ),
+      ).not.toContain("lib");
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("active");
+      expect(fs.readFileSync(env, "utf8")).toBe("SECRET=only-here");
+    } finally {
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
   it("idle cleanup recovers a partial removal and wakes a dormant workspace on a writable turn", async () => {
     await waitForQuietApp();
     const chatId = await createChat();

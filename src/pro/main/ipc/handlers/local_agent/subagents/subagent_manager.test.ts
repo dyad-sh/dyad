@@ -1,6 +1,6 @@
 import type { WebContents } from "electron";
 import { describe, expect, it, vi } from "vitest";
-import { DyadErrorKind } from "@/errors/dyad_error";
+import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import type { ChatWorkspaceRow } from "@/ipc/services/chat_workspace_store";
 import type { AgentContext } from "../tools/types";
 
@@ -11,12 +11,24 @@ const workspaceStore = vi.hoisted(() => ({
   getWorkspaceForChat: vi.fn(
     (_chatId: number): ChatWorkspaceRow | undefined => undefined,
   ),
+  recordWorkspaceActivity: vi.fn((_workspaceId: number) => undefined),
 }));
 vi.mock("@/ipc/services/chat_workspace_store", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/ipc/services/chat_workspace_store")
   >()),
   ...workspaceStore,
+}));
+const workspaceService = vi.hoisted(() => ({
+  restoreDormantWorkspace: vi.fn(
+    async (_workspaceId: number): Promise<void> => undefined,
+  ),
+}));
+vi.mock("@/ipc/services/chat_workspace_service", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/ipc/services/chat_workspace_service")
+  >()),
+  chatWorkspaceService: workspaceService,
 }));
 
 import {
@@ -37,6 +49,8 @@ import {
   prepareImplementerRunContext,
   raceWithAbort,
   resolveReviewWorkspace,
+  prepareReviewWorkspace,
+  assertReviewWorkspaceCurrent,
   ReviewWorkspaceUnavailableError,
   resolveSubagentSystemPrompt,
   reviewFollowupAvailability,
@@ -567,6 +581,69 @@ describe("sub-agent manager status policy", () => {
       integrationDetail: null,
     } as ChatWorkspaceRow);
     expect(() => resolveReviewWorkspace(1)).toThrow(
+      ReviewWorkspaceUnavailableError,
+    );
+  });
+});
+
+describe("review workspace preparation", () => {
+  const active = { id: 3, status: "active" } as ChatWorkspaceRow;
+  const dormant = { id: 3, status: "dormant" } as ChatWorkspaceRow;
+
+  it("restores a dormant worktree and counts the review as activity", async () => {
+    vi.clearAllMocks();
+    workspaceStore.getWorkspaceForChat.mockReturnValueOnce(dormant);
+    workspaceStore.getActiveWorkspaceForChat.mockReturnValueOnce(active);
+    await expect(prepareReviewWorkspace(1)).resolves.toBe(active);
+    expect(workspaceService.restoreDormantWorkspace).toHaveBeenCalledWith(3);
+    expect(workspaceStore.recordWorkspaceActivity).toHaveBeenCalledWith(3);
+  });
+
+  // Otherwise idle cleanup can free the checkout while the review waits
+  // for the repository.
+  it("counts a review of an active worktree as activity before it queues", async () => {
+    vi.clearAllMocks();
+    workspaceStore.getWorkspaceForChat.mockReturnValueOnce(active);
+    workspaceStore.getActiveWorkspaceForChat.mockReturnValueOnce(active);
+    await expect(prepareReviewWorkspace(1)).resolves.toBe(active);
+    expect(workspaceService.restoreDormantWorkspace).not.toHaveBeenCalled();
+    expect(workspaceStore.recordWorkspaceActivity).toHaveBeenCalledWith(3);
+  });
+
+  // Its own class, so a follow-up refused this way keeps the review instead
+  // of marking it outdated. The cause's kind decides telemetry.
+  it("reports a failed restore as an unavailable worktree with its kind", async () => {
+    vi.clearAllMocks();
+    workspaceStore.getWorkspaceForChat.mockReturnValueOnce(dormant);
+    workspaceService.restoreDormantWorkspace.mockRejectedValueOnce(
+      new DyadError(
+        "This worktree is busy. Try again shortly.",
+        DyadErrorKind.Conflict,
+      ),
+    );
+    const busy = prepareReviewWorkspace(1);
+    await expect(busy).rejects.toBeInstanceOf(ReviewWorkspaceUnavailableError);
+    await expect(busy).rejects.toMatchObject({
+      kind: DyadErrorKind.Conflict,
+      message: expect.stringContaining("This worktree is busy."),
+    });
+    workspaceStore.getWorkspaceForChat.mockReturnValueOnce(dormant);
+    workspaceService.restoreDormantWorkspace.mockRejectedValueOnce(
+      new Error("git worktree add failed"),
+    );
+    await expect(prepareReviewWorkspace(1)).rejects.toMatchObject({
+      name: "ReviewWorkspaceUnavailableError",
+      kind: DyadErrorKind.Internal,
+    });
+    expect(workspaceStore.recordWorkspaceActivity).not.toHaveBeenCalled();
+  });
+
+  it("refuses a checkout idle cleanup freed while the review was queued", () => {
+    workspaceStore.getActiveWorkspaceForChat.mockReturnValueOnce(active);
+    expect(() => assertReviewWorkspaceCurrent(1, active)).not.toThrow();
+    workspaceStore.getActiveWorkspaceForChat.mockReturnValueOnce(undefined);
+    workspaceStore.getWorkspaceForChat.mockReturnValueOnce(dormant);
+    expect(() => assertReviewWorkspaceCurrent(1, active)).toThrow(
       ReviewWorkspaceUnavailableError,
     );
   });

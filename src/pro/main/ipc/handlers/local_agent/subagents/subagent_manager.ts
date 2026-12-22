@@ -2298,9 +2298,56 @@ export function resolveReviewWorkspace(
  * refused for this reason must not mark it outdated.
  */
 export class ReviewWorkspaceUnavailableError extends DyadError {
-  constructor(message: string) {
-    super(message, DyadErrorKind.Precondition);
+  constructor(
+    message: string,
+    kind: DyadErrorKind = DyadErrorKind.Precondition,
+    options?: { cause?: unknown },
+  ) {
+    super(message, kind, options);
     this.name = "ReviewWorkspaceUnavailableError";
+  }
+}
+
+/**
+ * The chat's worktree for a review, Reviewer follow-up or Fix findings. It
+ * restores a checkout freed after inactivity, as a turn, Undo or manual
+ * preview does, and counts as activity so idle cleanup cannot free the
+ * checkout while the review waits for the repository. A failed restore is a
+ * worktree problem, never a sign the review itself is outdated.
+ */
+export async function prepareReviewWorkspace(
+  chatId: number,
+): Promise<ChatWorkspaceRow | undefined> {
+  const record = getWorkspaceForChat(chatId);
+  if (record?.status === "dormant") {
+    try {
+      await chatWorkspaceService.restoreDormantWorkspace(record.id);
+    } catch (error) {
+      throw new ReviewWorkspaceUnavailableError(
+        `Reviewer could not restore this chat's worktree. ${errorMessage(error)}`,
+        isDyadError(error) ? error.kind : DyadErrorKind.Internal,
+        { cause: error },
+      );
+    }
+  }
+  if (record) recordWorkspaceActivity(record.id);
+  return resolveReviewWorkspace(chatId);
+}
+
+/**
+ * Run under the review's repository claim: the checkout resolved before
+ * queuing is still the chat's active one. Idle cleanup admitted ahead of the
+ * review may have freed it, and reading a missing folder would report the
+ * changes as gone. Trying again restores it.
+ */
+export function assertReviewWorkspaceCurrent(
+  chatId: number,
+  workspace: ChatWorkspaceRow,
+): void {
+  if (resolveReviewWorkspace(chatId)?.id !== workspace.id) {
+    throw new ReviewWorkspaceUnavailableError(
+      "Reviewer cannot read this chat's worktree right now. Try again.",
+    );
   }
 }
 
@@ -2316,14 +2363,7 @@ async function buildCoordinatedReviewTarget(params: {
   if (!initial?.app) {
     throw new DyadError("Chat app not found.", DyadErrorKind.NotFound);
   }
-  // Review, Reviewer follow-ups and Fix findings restore a checkout freed
-  // after inactivity, as a turn, Undo or manual preview does.
-  const record = getWorkspaceForChat(params.chatId);
-  if (record?.status === "dormant") {
-    await chatWorkspaceService.restoreDormantWorkspace(record.id);
-    recordWorkspaceActivity(record.id);
-  }
-  const workspace = resolveReviewWorkspace(params.chatId);
+  const workspace = await prepareReviewWorkspace(params.chatId);
   return runWorkspaceScopedOperation(
     {
       appId: initial.app.id,
@@ -2341,6 +2381,8 @@ async function buildCoordinatedReviewTarget(params: {
       if (!current?.app || current.app.id !== initial.app.id) {
         throw new DyadError("Chat app not found.", DyadErrorKind.NotFound);
       }
+      // Idle cleanup admitted ahead of this may have freed the checkout.
+      if (workspace) assertReviewWorkspaceCurrent(params.chatId, workspace);
       const appPath = workspace
         ? getWorkspaceAppPath(workspace)
         : getDyadAppPath(current.app.path);

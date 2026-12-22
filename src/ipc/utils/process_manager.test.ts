@@ -7,6 +7,7 @@ const {
   killProcessTreeSyncMock,
   endRecordingForAppMock,
   treeKillMock,
+  probePortMock,
 } = vi.hoisted(() => ({
   destroyCloudSandboxMock: vi.fn(),
   stopCloudSandboxFileSyncMock: vi.fn(),
@@ -14,7 +15,10 @@ const {
   killProcessTreeSyncMock: vi.fn(),
   endRecordingForAppMock: vi.fn(),
   treeKillMock: vi.fn(),
+  probePortMock: vi.fn(),
 }));
+
+vi.mock("./probe_port", () => ({ probePort: probePortMock }));
 
 // The fake processes below carry made-up PIDs. Unmocked, `killProcess` would
 // signal whatever real process happens to hold that PID on the host.
@@ -43,9 +47,14 @@ import { EventEmitter } from "node:events";
 import type { WebContents } from "electron";
 import type { ChildProcess } from "node:child_process";
 
+import { DyadErrorKind } from "@/errors/dyad_error";
+import { getAppPort } from "../../../shared/ports";
 import {
   forceKillProcessTree,
+  forgetServedPorts,
   getRunningAppProcessPids,
+  getServedPorts,
+  recordServedUrl,
   setCurrentlySelectedAppId,
   isPreviewSelected,
   isPreviewVisible,
@@ -90,10 +99,35 @@ it("keeps a hidden preview selected for GC without deferring idle cleanup", () =
   expect(isPreviewSelected(1_000_000_003)).toBe(false);
 });
 
+it("records every port a workspace runtime announced, and only for workspaces", () => {
+  const id = 1_000_000_010;
+  recordServedUrl(id, "http://localhost:4100/");
+  // A superseded process announcing later adds its port, never replaces one.
+  recordServedUrl(id, "http://127.0.0.1:4101");
+  recordServedUrl(id, "http://example.com:4102");
+  runningApps.set(id, {
+    originalUrl: "http://localhost:4103",
+    process: null,
+    processId: 1,
+    mode: "host",
+    lastViewedAt: 0,
+  });
+  try {
+    expect(getServedPorts(id).sort()).toEqual([4100, 4101, 4103]);
+    forgetServedPorts(id);
+    expect(getServedPorts(id)).toEqual([4103]);
+  } finally {
+    runningApps.delete(id);
+  }
+  recordServedUrl(7, "http://localhost:4104");
+  expect(getServedPorts(7)).toEqual([]);
+});
+
 describe("stopAppByInfo", () => {
   beforeEach(() => {
     runningApps.clear();
     vi.clearAllMocks();
+    probePortMock.mockImplementation(async (port: number) => port);
   });
 
   afterEach(() => vi.useRealTimers());
@@ -108,38 +142,94 @@ describe("stopAppByInfo", () => {
     }) as unknown as ChildProcess;
   }
 
-  it("fails a workspace stop whose exited shell left a dev server holding its pipes", async () => {
-    vi.useFakeTimers();
+  function workspaceApp(process: ChildProcess): RunningAppInfo {
+    return { process, processId: 1, mode: "host", lastViewedAt: 0 };
+  }
+
+  it("keeps a background stop's runtime when an exited shell left a dev server holding its pipes", async () => {
     const id = 1_000_000_004;
-    const appInfo: RunningAppInfo = {
-      process: exitedRoot({ pipesOpen: true }),
-      processId: 1,
-      mode: "host",
-      lastViewedAt: 0,
-    };
+    const appInfo = workspaceApp(exitedRoot({ pipesOpen: true }));
     runningApps.set(id, appInfo);
-    const stop = expect(stopAppByInfo(id, appInfo)).rejects.toThrow(
-      "Could not stop workspace preview",
-    );
-    await vi.advanceTimersByTimeAsync(5_000);
-    await stop;
+    await expect(
+      stopAppByInfo(id, appInfo, { requireConfirmedExit: true }),
+    ).rejects.toMatchObject({
+      name: "DyadError",
+      kind: DyadErrorKind.Conflict,
+    });
     expect(runningApps.get(id)).toBe(appInfo);
+    // The exited shell's pid may belong to another process by now.
+    expect(treeKillMock).not.toHaveBeenCalled();
+    expect(probePortMock).not.toHaveBeenCalled();
   });
 
-  it("stops a workspace runtime that had already closed", async () => {
-    vi.useFakeTimers();
-    const id = 1_000_000_005;
-    const appInfo: RunningAppInfo = {
-      process: exitedRoot({ pipesOpen: false }),
-      processId: 1,
-      mode: "host",
-      lastViewedAt: 0,
-    };
+  it("lets a user's stop go once no port the exited shell's runtime served on answers", async () => {
+    const id = 1_000_000_006;
+    recordServedUrl(id, "http://localhost:4321");
+    const appInfo = workspaceApp(exitedRoot({ pipesOpen: true }));
     runningApps.set(id, appInfo);
-    const stop = stopAppByInfo(id, appInfo);
+    try {
+      await stopAppByInfo(id, appInfo);
+      expect(runningApps.has(id)).toBe(false);
+      expect(treeKillMock).not.toHaveBeenCalled();
+      expect(probePortMock).toHaveBeenCalledWith(getAppPort(id), {
+        failClosed: true,
+      });
+      expect(probePortMock).toHaveBeenCalledWith(4321, { failClosed: true });
+    } finally {
+      forgetServedPorts(id);
+    }
+  });
+
+  it("refuses a user's stop while a port the runtime served on still answers", async () => {
+    const id = 1_000_000_007;
+    recordServedUrl(id, "http://localhost:4322");
+    probePortMock.mockImplementation(async (port: number) =>
+      port === 4322 ? null : port,
+    );
+    const appInfo = workspaceApp(exitedRoot({ pipesOpen: true }));
+    runningApps.set(id, appInfo);
+    try {
+      await expect(stopAppByInfo(id, appInfo)).rejects.toMatchObject({
+        kind: DyadErrorKind.Conflict,
+        message: expect.stringContaining("port 4322"),
+      });
+      expect(runningApps.get(id)).toBe(appInfo);
+    } finally {
+      forgetServedPorts(id);
+    }
+  });
+
+  it("escalates to SIGKILL while the wrapper is still alive", async () => {
+    vi.useFakeTimers();
+    const id = 1_000_000_008;
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4243,
+      exitCode: null,
+      signalCode: null,
+      stdout: { destroyed: false },
+      stderr: { destroyed: false },
+    }) as unknown as ChildProcess;
+    // SIGTERM leaves it running; SIGKILL closes it.
+    treeKillMock
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => {
+        queueMicrotask(() => child.emit("close"));
+      });
+    const appInfo = workspaceApp(child);
+    runningApps.set(id, appInfo);
+    const stop = stopAppByInfo(id, appInfo, { requireConfirmedExit: true });
     await vi.advanceTimersByTimeAsync(5_000);
     await stop;
-    expect(treeKillMock).not.toHaveBeenCalledWith(4242, "SIGKILL");
+    expect(treeKillMock).toHaveBeenCalledWith(4243, "SIGKILL");
+    expect(runningApps.has(id)).toBe(false);
+  });
+
+  it("stops a workspace runtime that had already closed without signalling it", async () => {
+    const id = 1_000_000_005;
+    const appInfo = workspaceApp(exitedRoot({ pipesOpen: false }));
+    runningApps.set(id, appInfo);
+    await stopAppByInfo(id, appInfo, { requireConfirmedExit: true });
+    expect(treeKillMock).not.toHaveBeenCalled();
     expect(runningApps.has(id)).toBe(false);
   });
 

@@ -36,7 +36,11 @@ import {
   repairLinkedWorktrees,
   restoreMissingTrackedFiles,
 } from "@/ipc/utils/git_worktree_utils";
-import { runningApps, stopAppByInfo } from "@/ipc/utils/process_manager";
+import {
+  forgetServedPorts,
+  runningApps,
+  stopAppByInfo,
+} from "@/ipc/utils/process_manager";
 import {
   removeWorkspaceDirectory,
   withdrawWorktreeRegistration,
@@ -1805,6 +1809,7 @@ class ChatWorkspaceService {
       );
     appRuntimeService.clearRuntimeLogs(runtimeId);
     appRuntimeService.cleanup(runtimeId);
+    forgetServedPorts(runtimeId);
   }
 
   /** A crash may have interrupted removal or restoration. A remaining
@@ -2139,6 +2144,7 @@ class ChatWorkspaceService {
           logger.warn(`Failed to stop workspace runtime ${runtimeId}`, error),
         );
       }
+      forgetServedPorts(runtimeId);
     }
   }
 

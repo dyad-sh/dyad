@@ -10,6 +10,7 @@ import {
   removeLinkedWorktree,
 } from "@/ipc/utils/git_worktree_utils";
 import {
+  forgetServedPorts,
   getServedPorts,
   isPreviewVisible,
   runningApps,
@@ -101,16 +102,29 @@ async function keepReason(
   )
     return "uncommitted, unmerged or in-progress Git state";
   // Status cannot see edits to files marked assume-unchanged or
-  // skip-worktree, so any such flag keeps the checkout.
+  // skip-worktree, so any such flag keeps the checkout. Each entry reads
+  // `<tag> <mode> <object> <stage>\t<path>`.
   const index = await execGit(
-    ["--no-optional-locks", "ls-files", "-v", "-z"],
+    ["--no-optional-locks", "ls-files", "-v", "--stage", "-z"],
     workspace.path,
   );
   if (index.exitCode !== 0) return "unreadable index";
-  if (
-    index.stdout.split("\0").some((entry) => entry && !entry.startsWith("H "))
-  )
+  const entries = index.stdout.split("\0").filter(Boolean);
+  if (entries.some((entry) => !entry.startsWith("H ")))
     return "files hidden from git status";
+  // Nor does it list ignored files inside a submodule, so an initialized
+  // one may hold local data (its own `.env.local`) nothing here can see.
+  for (const entry of entries) {
+    if (!entry.startsWith("H 160000 ")) continue;
+    const submodule = entry.slice(entry.indexOf("\t") + 1);
+    const contents = await fs
+      .readdir(path.join(workspace.path, submodule))
+      .catch((error: NodeJS.ErrnoException) =>
+        error.code === "ENOENT" ? [] : null,
+      );
+    if (contents === null || contents.length > 0)
+      return `initialized submodule ${submodule}`;
+  }
   const status = await execGit(
     [
       "--no-optional-locks",
@@ -189,7 +203,10 @@ async function cleanWorkspace(
         // Read before stopping, which drops the running entry's URL.
         const ports = [getAppPort(runtimeId), ...getServedPorts(runtimeId)];
         const running = runningApps.get(runtimeId);
-        if (running) await stopAppByInfo(runtimeId, running);
+        if (running)
+          await stopAppByInfo(runtimeId, running, {
+            requireConfirmedExit: true,
+          });
         // Paused, failed and dirty workspaces still benefit from stopping
         // the preview. Keep their files and all pending integration state.
         if (
@@ -232,6 +249,9 @@ async function cleanWorkspace(
             repositoryPath: original,
             worktreePath: workspace.path,
           });
+          // Every port it served on was just probed free. A restored
+          // checkout's preview records its own.
+          forgetServedPorts(runtimeId);
           logger.info(`Freed idle checkout for workspace ${id}`);
         } catch (error) {
           await chatWorkspaceService.reconcileDormantCheckout(workspace);

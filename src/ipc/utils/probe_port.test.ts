@@ -35,6 +35,40 @@ describe("probePort", () => {
     }
   });
 
+  it("calls a port taken when only connecting sees its listener", async () => {
+    const server = net.createServer();
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const { port } = server.address() as net.AddressInfo;
+    // Node binds with SO_REUSEADDR, so on macOS and Windows a loopback bind
+    // succeeds next to a wildcard listener (Vite's `host: "::"`), while
+    // Linux refuses it. Every bind succeeds here, so the verdict on any
+    // platform rests on the connection probe alone.
+    vi.spyOn(net, "createServer").mockImplementation(() => {
+      const probe = Object.assign(new EventEmitter(), {
+        unref: () => probe,
+        listen: (_port: number, _host: string, onListening: () => void) => {
+          setImmediate(onListening);
+          return probe;
+        },
+        address: () => ({ address: "127.0.0.1", family: "IPv4", port }),
+        close: (onClosed?: (error?: Error) => void) => {
+          onClosed?.();
+          return probe;
+        },
+      });
+      return probe as unknown as net.Server;
+    });
+    try {
+      expect(await probePort(port)).toBeNull();
+      expect(await probePort(port, { failClosed: true })).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("calls an unanswered connection taken only when failing closed", async () => {
     const port = await freePort();
     // A listener whose accept queue is full never answers the connection.

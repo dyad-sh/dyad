@@ -2197,7 +2197,8 @@ export class AppRuntimeService {
         }
         throw new DyadError(
           `Failed to stop app ${appId}: ${errorMessage(error)}`,
-          DyadErrorKind.External,
+          error instanceof DyadError ? error.kind : DyadErrorKind.External,
+          { cause: error },
         );
       } finally {
         appInfo.stopRequested = false;

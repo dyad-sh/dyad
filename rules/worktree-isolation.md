@@ -193,14 +193,25 @@ worktree use the app's original folder.
   or merged phase can become `dormant`. Ignored entries may only be
   dependencies, known build output (`.next/`, `dist/`, `*.tsbuildinfo`, ...),
   `.dyad/` or exact `.env*` copies, and no index entry may be
-  assume-unchanged or skip-worktree (status cannot see their edits). Before
-  removal, probe the deterministic port and the runtime's last served port
-  with `probePort(port, { failClosed: true })`; a workspace stop that never
-  saw `close` fails rather than orphaning a dev server. Keep its row, marker
-  and Git branch.
+  assume-unchanged or skip-worktree (status cannot see their edits). An
+  initialized submodule keeps the checkout: superproject status lists no
+  ignored files inside it. Before removal, probe the deterministic port and
+  every loopback port the runtime's processes announced (`getServedPorts`,
+  forgotten once the checkout is freed or deleted) with
+  `probePort(port, { failClosed: true })`. Keep a freed checkout's row,
+  marker and Git branch.
   Restore it before a turn, Undo, review or manual preview. Polling Undo eligibility
   uses the shared commit graph without creating a checkout. An interrupted
-  cleanup must never be resumed as a manual deletion.
+  cleanup must never be resumed as a manual deletion. A review records
+  activity before it queues for the repository, and checks under that claim
+  that its checkout is still the chat's active one.
+- A workspace stop counts only when closure is confirmed: `close`, a child
+  that had already closed (`hasClosed`), or a SIGKILL escalation sent while
+  the wrapper still lives. Never signal an exited wrapper: its pid may be
+  reused. Background stops (preview GC, the sweep) pass
+  `requireConfirmedExit` and otherwise fail, keeping the runtime registered.
+  A user's stop or restart accepts an exited wrapper once none of those
+  ports answers, so the preview is never stuck until Dyad restarts.
 - A dormant chat's status is still `kind: "isolated"` (with `dormant: true`),
   so the renderer routes Undo and Retry to the isolated path, which restores
   it. App-branch guards such as the one in `version_handlers.ts` must keep

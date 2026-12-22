@@ -221,6 +221,13 @@ worktree use the app's original folder.
   integration test that edits a kept checkout must call `ageWorkspace` again
   before the next `cleanIdleWorkspaces()`; otherwise the sweep never rescans
   it and the assertion passes for the wrong reason.
+- To test a new keep reason, make it the only thing keeping the checkout.
+  A commit made in the worktree is otherwise kept as unmerged, so set the
+  row's `lastIntegratedCommit` to the new HEAD (see the submodule scenario).
+  Then disable the check once and watch the test fail. Worktrees in that
+  suite inherit `.dyad/` and an exact `.env.local` copy from earlier
+  scenarios. `git status --ignored` there is empty under `-t` but not in a
+  full-file run, so assert on your own paths and run the whole file.
 - A registered workspace is forgotten through `deleteChatWorkspace` (the
   chat's Delete worktree button), chat deletion or app deletion. Startup
   recovery also deletes interrupted `creating` rows.

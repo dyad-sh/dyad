@@ -1,1 +1,0 @@
-ALTER TABLE `chat_workspaces` ADD `preview_history` text;

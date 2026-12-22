@@ -1,1 +1,0 @@
-ALTER TABLE `chat_workspaces` ADD `setup_sync_pending` integer DEFAULT false NOT NULL;

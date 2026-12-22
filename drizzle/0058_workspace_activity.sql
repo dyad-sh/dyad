@@ -1,1 +1,0 @@
-ALTER TABLE `chat_workspaces` ADD `last_active_at` integer;

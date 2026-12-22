@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "0216d866-cce8-4274-bb88-e9a612474ba8",
+  "id": "1a65223d-0f4d-44ac-bd3a-a6f505112856",
   "prevId": "fd51bad7-42f3-433c-b81a-0a527666f93c",
   "tables": {
     "agent_activities": {
@@ -1148,9 +1148,24 @@
           "notNull": true,
           "autoincrement": false
         },
+        "setup_sync_pending": {
+          "name": "setup_sync_pending",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
         "last_active_at": {
           "name": "last_active_at",
           "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "preview_history": {
+          "name": "preview_history",
+          "type": "text",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

@@ -248,6 +248,10 @@ worktree use the app's original folder.
   suite inherit `.dyad/` and an exact `.env.local` copy from earlier
   scenarios. `git status --ignored` there is empty under `-t` but not in a
   full-file run, so assert on your own paths and run the whole file.
+  To reach only the post-scan mirror recheck, rewrite the copy from the
+  spied `createReadStream`'s `end` listener: a write while it is read
+  changes the hash, so the checkout is kept as `ignored local data`
+  instead, and a tracked edit is caught by the Git recheck.
 - A registered workspace is forgotten through `deleteChatWorkspace` (the
   chat's Delete worktree button), chat deletion or app deletion. Startup
   recovery also deletes interrupted `creating` rows.
@@ -730,7 +734,10 @@ worktree use the app's original folder.
   startup also repair a broken link (`isWorktreeLinkBroken`) for moves Dyad
   did not see.
 - Branch renames call `onBranchRenamed`: renaming the target is not
-  switching away from it, so its workspaces follow the new name.
+  switching away from it, so its workspaces follow the new name. There are
+  two rename paths: `appContracts.renameBranch` (`app_handlers.ts`) and the
+  branch manager's `handleRenameBranch` (`git_branch_handlers.ts`, through
+  `githubOpsService`, which calls `renameBranchReferences` directly).
 - Copying an app with history skips `.git/worktrees`; the copy must not
   inherit the original's worktree registrations.
 

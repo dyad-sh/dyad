@@ -20,6 +20,7 @@ import {
   setAppBlueprintForChat,
 } from "@/ipc/handlers/app_blueprint_handlers";
 import {
+  globBase,
   isInside,
   isPackageInstallCommand,
   isPlaywrightTestCommand,
@@ -571,6 +572,16 @@ describe("native workspace rules", () => {
       await refusal("Glob", { pattern: path.join(workspace.appPath, "*") }),
     ).toBeUndefined();
   });
+
+  it.runIf(process.platform === "win32")(
+    "refuses a Glob over a whole Windows drive",
+    async () => {
+      const drive = path.parse(root).root.slice(0, 2);
+      expect(globBase(`${drive}/**/*.json`)).toBe(`${drive}\\`);
+      for (const pattern of [`${drive}/**/*.json`, `${drive}\\**\\*.json`])
+        expect(await refusal("Glob", { pattern })).toMatch(OUTSIDE);
+    },
+  );
 
   it("reads the user's skills and this session's saved output", async () => {
     const config = path.join(root, "claude-config");

@@ -259,8 +259,11 @@ export function globBase(pattern: string): string | undefined {
   const wildcard = parts.findIndex((part) => /[*?[\]{}]/.test(part));
   if (wildcard >= 0 && wildcard < climbs)
     return path.parse(path.resolve()).root;
-  const fixed = wildcard < 0 ? parts : parts.slice(0, wildcard);
-  return fixed.join(path.sep) || path.sep;
+  const fixed = (wildcard < 0 ? parts : parts.slice(0, wildcard)).join(
+    path.sep,
+  );
+  // A bare drive such as `D:` means that drive's current folder, not its root.
+  return /^[A-Za-z]:$/.test(fixed) ? fixed + path.sep : fixed || path.sep;
 }
 
 /** `file` spelled under `appPath` when it is under the app folder's real

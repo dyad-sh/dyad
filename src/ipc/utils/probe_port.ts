@@ -71,8 +71,24 @@ function connectProbe(
     };
     socket.setTimeout(timeoutMs, () => settle("unanswered"));
     socket.once("connect", () => settle("accepted"));
-    socket.once("error", () => settle("refused"));
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      const refused =
+        error.code === "ECONNREFUSED" ||
+        (host === "::1" && STACK_UNAVAILABLE_CODES.has(error.code ?? ""));
+      settle(refused ? "refused" : "unanswered");
+    });
   });
+}
+
+/** Only a completed TCP connection provides positive evidence of a server.
+ * A bind failure can also indicate a reserved port or a permissions error. */
+export async function isLoopbackListening(port: number): Promise<boolean> {
+  const results = await Promise.all(
+    ["127.0.0.1", "::1"].map((host) =>
+      connectProbe(port, host, CONNECT_PROBE_TIMEOUT_MS),
+    ),
+  );
+  return results.includes("accepted");
 }
 
 /**

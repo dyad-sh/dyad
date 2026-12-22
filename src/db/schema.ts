@@ -641,12 +641,24 @@ export const chatWorkspaces = sqliteTable(
      * this commit.
      */
     lastIntegratedCommit: text("last_integrated_commit").notNull(),
+    /** Dyad committed app setup while this checkout was absent. */
+    setupSyncPending: integer("setup_sync_pending", { mode: "boolean" })
+      .notNull()
+      .default(false),
     /**
      * Last user activity, independent of integration and other maintenance.
      * Set when the workspace is created and backfilled at startup for rows
      * that predate this column. A NULL row is never treated as idle.
      */
     lastActiveAt: integer("last_active_at", { mode: "timestamp_ms" }),
+    /** Preview ports survive process replacement and application restarts.
+     * A pending custom launch or a wrapper with open pipes fences reclamation. */
+    previewHistory: text("preview_history", { mode: "json" }).$type<{
+      ports: number[];
+      pending: number;
+      /** Legacy custom commands or more ports than we can safely probe. */
+      incomplete?: boolean;
+    }>(),
     createdAt: integer("created_at", { mode: "timestamp" })
       .notNull()
       .default(sql`(unixepoch())`),

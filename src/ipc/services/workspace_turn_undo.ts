@@ -24,10 +24,8 @@ import { workspaceRuntimeId } from "../../../shared/workspace_runtime_id";
 import { readAppResource } from "./app_operation_coordinator";
 import { readCommitOrigin } from "./isolated_restore_target";
 import { publishChatInvalidations } from "./chat_actor_platform";
-import { chatWorkspaceRegistry } from "./chat_workspace_registry";
-import { chatWorkspaceService } from "./chat_workspace_service";
+import { acquireWorkspace } from "./workspace_acquisition";
 import {
-  getActiveWorkspaceForChat,
   getWorkspaceAppPath,
   getWorkspaceForChat,
   isWorkspaceIntegrated,
@@ -212,38 +210,17 @@ export async function undoIsolatedChatTurns({
    */
   requestIntegration?: boolean;
 }): Promise<{ undoCommit: string | null }> {
-  // Startup recovery may still be reconciling this worktree with Git.
-  await chatWorkspaceService.waitForRecovery();
   const row = getWorkspaceForChat(chatId);
-  if (row?.status === "dormant") {
-    await chatWorkspaceService.restoreDormantWorkspace(row.id);
-    // A refused Undo must not leave the restored checkout to the next sweep.
-    recordWorkspaceActivity(row.id);
-  }
-  const workspace = getActiveWorkspaceForChat(chatId);
-  if (!workspace) {
-    const unavailableReason = getUnavailableWorkspaceUndoReason(chatId);
-    if (unavailableReason) {
-      throw new DyadError(unavailableReason, DyadErrorKind.Precondition);
-    }
+  if (!row) {
     throw new DyadError(
       "This chat doesn't have an isolated workspace",
       DyadErrorKind.NotFound,
     );
   }
+  const lease = await acquireWorkspace(row, "undo");
+  const { workspace, release: releaseWorkspace } = lease;
   const releaseStreams = blockNewStreamsForChat(chatId);
   try {
-    const releaseWorkspace =
-      chatWorkspaceRegistry.tryClaimWorkspaceForIntegration(
-        workspace.appId,
-        workspace.id,
-      );
-    if (!releaseWorkspace) {
-      throw new DyadError(
-        "This chat's workspace is busy. Wait for the current response or merge step to finish, then try again.",
-        DyadErrorKind.Conflict,
-      );
-    }
     try {
       return await runWorkspaceScopedOperation(
         {
@@ -261,7 +238,7 @@ export async function undoIsolatedChatTurns({
           await assertCanUndoChatTurn(chatId, fromUserMessageId);
           // A branch rename can finish while Undo waits for the app's ref claim.
           const { turns, blockedReason } = await getWorkspaceTurnsToUndo(
-            getWorkspaceForChat(chatId) ?? workspace,
+            lease.current(),
             fromUserMessageId,
           );
           if (blockedReason) {
@@ -382,9 +359,7 @@ export async function undoIsolatedChatTurns({
               )
               .run();
           });
-          const integrated = await isWorkspaceIntegrated(
-            getActiveWorkspaceForChat(chatId) ?? workspace,
-          );
+          const integrated = await isWorkspaceIntegrated(lease.current());
           // The undone work may already be in the target; merging the
           // revert carries the undo there too.
           return {

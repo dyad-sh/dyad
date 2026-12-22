@@ -1,3 +1,5 @@
+import * as workspaceStore from "./chat_workspace_store";
+import { workspaceRuntimeId } from "../../../shared/workspace_runtime_id";
 import {
   neonPreviewDomainService,
   resolveNeonPreviewTarget,
@@ -199,7 +201,11 @@ import {
   streamCloudSandboxLogs,
   uploadCloudSandboxFiles,
 } from "@/ipc/utils/cloud_sandbox_provider";
-import { processCounter, runningApps } from "@/ipc/utils/process_manager";
+import {
+  processCounter,
+  runningApps,
+  stopAppByInfo,
+} from "@/ipc/utils/process_manager";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 
 class FakeChildProcess extends EventEmitter {
@@ -930,79 +936,210 @@ describe("executeApp", () => {
     });
   });
 
-  it("clears node_modules before retrying custom pnpm commands after ignored builds are denied", async () => {
+  it("keeps a Docker workspace preview registered until Docker confirms the stop", async () => {
+    const appId = 1_000_000_010;
+    const info = {
+      mode: "docker" as const,
+      processId: 1,
+      process: null,
+      containerName: "dyad-workspace-test",
+      lastViewedAt: 0,
+    };
+    runningApps.set(appId, info);
+    const failed = new FakeChildProcess(101);
+    const succeeded = new FakeChildProcess(102);
+    spawnMock.mockReturnValueOnce(failed).mockReturnValueOnce(succeeded);
+    const first = stopAppByInfo(appId, info, { requireConfirmedExit: true });
+    expect(spawnMock).toHaveBeenCalledWith(
+      "docker",
+      ["stop", info.containerName],
+      expect.any(Object),
+    );
+    failed.emit("close", 1);
+    await expect(first).rejects.toMatchObject({ kind: DyadErrorKind.External });
+    expect(runningApps.get(appId)).toBe(info);
+    const retry = stopAppByInfo(appId, info, { requireConfirmedExit: true });
+    succeeded.emit("close", 0);
+    await retry;
+    expect(runningApps.has(appId)).toBe(false);
+  });
+
+  it("drains an in-flight pnpm repair without respawning a stopped preview", async () => {
     const appPath = await createTempAppDir();
-    const nodeModulesPath = path.join(appPath, "node_modules");
-    await mkdir(nodeModulesPath, { recursive: true });
-    readPnpmIgnoredBuildsMock.mockResolvedValue([
-      {
-        packageSpec: "fake-build-dep@file:packages/fake-build-dep",
-        packageName: "fake-build-dep",
-      },
-    ]);
-    recordDeniedPnpmBuildsMock.mockResolvedValue({
-      deniedBuilds: [
-        {
-          packageSpec: "fake-build-dep@file:packages/fake-build-dep",
-          packageName: "fake-build-dep",
-        },
-      ],
-    });
-
+    const repair = deferred<{
+      deniedBuilds: { packageSpec: string; packageName: string }[];
+    }>();
+    const dependency = { packageSpec: "fake-dep@1", packageName: "fake-dep" };
+    readPnpmIgnoredBuildsMock.mockResolvedValueOnce([dependency]);
+    recordDeniedPnpmBuildsMock.mockReturnValueOnce(repair.promise);
+    const child = new FakeChildProcess(101);
+    spawnMock.mockReturnValueOnce(child);
     try {
-      const firstProcess = new FakeChildProcess(101);
-      const secondProcess = new FakeChildProcess(102);
-      spawnMock
-        .mockReturnValueOnce(firstProcess)
-        .mockReturnValueOnce(secondProcess);
-
       await executeApp({
         appPath,
         appId: 1,
         output: createOutput(),
         isNeon: false,
-        installCommand: "pnpm --config.strictDepBuilds=true install",
+        installCommand: "pnpm install",
         startCommand: "pnpm run dev",
       });
-
-      firstProcess.stderr.emit(
-        "data",
-        "ERR_PNPM_IGNORED_BUILDS Ignored build scripts: fake-build-dep@file:packages/fake-build-dep",
+      child.stderr.emit("data", "ERR_PNPM_IGNORED_BUILDS");
+      Object.assign(child, { exitCode: 1 });
+      child.emit("close", 1, null);
+      await waitForAssertion(() =>
+        expect(recordDeniedPnpmBuildsMock).toHaveBeenCalled(),
       );
-      firstProcess.emit("close", 1, null);
+      const info = runningApps.get(1)!;
+      const stop = stopAppByInfo(1, info);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(runningApps.get(1)).toBe(info);
+      repair.resolve({ deniedBuilds: [dependency] });
+      await stop;
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+      expect(runningApps.has(1)).toBe(false);
+    } finally {
+      repair.resolve({ deniedBuilds: [] });
+      await rm(appPath, { recursive: true, force: true });
+    }
+  });
 
-      await waitForAssertion(() => {
-        expect(spawnMock).toHaveBeenCalledTimes(2);
+  it("distinguishes a custom server failure from a failed install across split output", async () => {
+    const appId = workspaceRuntimeId(7);
+    const child = new FakeChildProcess(101);
+    const read = vi
+      .spyOn(workspaceStore, "readWorkspacePreviewHistory")
+      .mockReturnValue({ ports: [], pending: 0 });
+    const write = vi
+      .spyOn(workspaceStore, "writeWorkspacePreviewHistory")
+      .mockImplementation(() => {});
+    spawnMock.mockReturnValueOnce(child);
+    try {
+      await executeApp({
+        appPath: "/tmp/app",
+        appId,
+        output: createOutput(),
+        isNeon: false,
+        installCommand: "pnpm install",
+        startCommand: "pnpm run dev",
       });
-      await expect(stat(nodeModulesPath)).rejects.toThrow();
-      expect(recordDeniedPnpmBuildsMock).toHaveBeenCalledWith({
-        appPath,
-        ignoredBuilds: [
+      const marker = String(spawnMock.mock.calls[0][0]).match(
+        /dyad-install-complete-[\w-]+/,
+      )![0];
+      child.stdout.emit(
+        "data",
+        "See http://localhost:3000/help\n" + marker.slice(0, 9),
+      );
+      child.stdout.emit("data", marker.slice(9) + "\r\nstarting\n");
+      expect(runningApps.get(appId)?.customPreview?.ports.size).toBe(0);
+      expect(startProxyMock).not.toHaveBeenCalled();
+      expect(
+        safeSendMock.mock.calls.map((call) => call[2].message).join(""),
+      ).toBe("See http://localhost:3000/help\nstarting\n");
+      write.mockClear();
+      child.stderr.emit("data", "ERR_PNPM_IGNORED_BUILDS");
+      child.emit("close", 1, null);
+      expect(write).not.toHaveBeenCalled();
+      expect(readPnpmIgnoredBuildsMock).not.toHaveBeenCalled();
+      expect(runningApps.has(appId)).toBe(false);
+    } finally {
+      read.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  it.each([1, workspaceRuntimeId(1)])(
+    "clears node_modules and retries custom pnpm commands after ignored builds are denied (runtime %i)",
+    async (appId) => {
+      let history = { ports: [] as number[], pending: 0 };
+      const read = vi
+        .spyOn(workspaceStore, "readWorkspacePreviewHistory")
+        .mockImplementation(() => history);
+      const write = vi
+        .spyOn(workspaceStore, "writeWorkspacePreviewHistory")
+        .mockImplementation((_, next) => {
+          history = next;
+        });
+      const appPath = await createTempAppDir();
+      const nodeModulesPath = path.join(appPath, "node_modules");
+      await mkdir(nodeModulesPath, { recursive: true });
+      readPnpmIgnoredBuildsMock.mockResolvedValue([
+        {
+          packageSpec: "fake-build-dep@file:packages/fake-build-dep",
+          packageName: "fake-build-dep",
+        },
+      ]);
+      recordDeniedPnpmBuildsMock.mockResolvedValue({
+        deniedBuilds: [
           {
             packageSpec: "fake-build-dep@file:packages/fake-build-dep",
             packageName: "fake-build-dep",
           },
         ],
       });
-      expect(sendTelemetryEventMock).toHaveBeenCalledWith(
-        "pnpm:build-auto-denied",
-        {
-          packages: ["fake-build-dep@file:packages/fake-build-dep"],
-          source: "self-heal",
-        },
-      );
-      expect(runningApps.get(1)?.process).toBe(
-        secondProcess as unknown as ChildProcess,
-      );
-      expect(safeSendMock).not.toHaveBeenCalledWith(
-        expect.anything(),
-        "app:output",
-        expect.objectContaining({ type: "app-exit" }),
-      );
-    } finally {
-      await rm(appPath, { recursive: true, force: true });
-    }
-  });
+
+      try {
+        const firstProcess = new FakeChildProcess(101);
+        const secondProcess = new FakeChildProcess(102);
+        spawnMock
+          .mockReturnValueOnce(firstProcess)
+          .mockReturnValueOnce(secondProcess);
+
+        await executeApp({
+          appPath,
+          appId,
+          output: createOutput(),
+          isNeon: false,
+          installCommand: "pnpm --config.strictDepBuilds=true install",
+          startCommand: "pnpm run dev",
+        });
+
+        firstProcess.stderr.emit(
+          "data",
+          "ERR_PNPM_IGNORED_BUILDS Ignored build scripts: fake-build-dep@file:packages/fake-build-dep",
+        );
+        firstProcess.emit("close", 1, null);
+
+        await waitForAssertion(() => {
+          expect(spawnMock).toHaveBeenCalledTimes(2);
+        });
+        await expect(stat(nodeModulesPath)).rejects.toThrow();
+        expect(recordDeniedPnpmBuildsMock).toHaveBeenCalledWith({
+          appPath,
+          ignoredBuilds: [
+            {
+              packageSpec: "fake-build-dep@file:packages/fake-build-dep",
+              packageName: "fake-build-dep",
+            },
+          ],
+        });
+        expect(sendTelemetryEventMock).toHaveBeenCalledWith(
+          "pnpm:build-auto-denied",
+          {
+            packages: ["fake-build-dep@file:packages/fake-build-dep"],
+            source: "self-heal",
+          },
+        );
+        expect(history.pending).toBe(appId === 1 ? 0 : 1);
+        expect(runningApps.get(appId)?.process).toBe(
+          secondProcess as unknown as ChildProcess,
+        );
+        expect(safeSendMock).not.toHaveBeenCalledWith(
+          expect.anything(),
+          "app:output",
+          expect.objectContaining({ type: "app-exit" }),
+        );
+
+        secondProcess.stderr.emit("data", "ERR_PNPM_IGNORED_BUILDS");
+        secondProcess.emit("close", 1, null);
+        expect(history.pending).toBe(0);
+        expect(spawnMock).toHaveBeenCalledTimes(2);
+      } finally {
+        read.mockRestore();
+        write.mockRestore();
+        await rm(appPath, { recursive: true, force: true });
+      }
+    },
+  );
 
   describe.each(["neon", "supabase"] as const)(
     "%s preview auth registration",

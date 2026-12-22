@@ -2,14 +2,27 @@
 //
 // Node chat-flow integration test (plain `.test.ts` suffix because the harness
 // owns its Electron mock; see rules/hybrid-testing.md).
+import { handleSwitchBranch, handleDeleteBranch } from "../git_branch_handlers";
+import type { IpcMainInvokeEvent } from "electron";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { once } from "node:events";
+import { once, EventEmitter } from "node:events";
+import { createServer, type AddressInfo } from "node:net";
+import {
+  appRuntimeService,
+  executeApp,
+} from "@/ipc/services/app_runtime_service";
+import { probePort } from "@/ipc/utils/probe_port";
+import {
+  prepareReviewWorkspace,
+  ReviewWorkspaceUnavailableError,
+} from "@/pro/main/ipc/handlers/local_agent/subagents/subagent_manager";
 import { cleanIdleWorkspaces } from "@/ipc/services/workspace_cleanup_service";
 import {
   runningApps,
+  recordServedUrl,
   setCurrentlySelectedAppId,
 } from "@/ipc/utils/process_manager";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
@@ -3452,13 +3465,7 @@ describe("worktree isolation (integration)", () => {
     }
   }
 
-  it("idle cleanup stops a real preview, preserves history and restores on read, preview and Undo", async () => {
-    await waitForQuietApp();
-    const chatId = await createChat();
-    const [turn] = await landPromptedTurns(chatId, [
-      { prompt: "Add idle test file", files: { "idle-test.txt": "keep me" } },
-    ]);
-    const workspace = getWorkspaceForChat(chatId)!;
+  async function startWorkspacePreview(workspace: ChatWorkspaceRow) {
     const runtimeAppId = workspaceRuntimeId(workspace.id);
     const child = spawn(
       process.execPath,
@@ -3476,6 +3483,552 @@ describe("worktree isolation (integration)", () => {
       processId: 1,
       lastViewedAt: Date.now(),
     });
+    return child;
+  }
+
+  it("kills a custom preview launched through the host shell and records its stderr port", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    const appId = workspaceRuntimeId(workspace.id);
+    try {
+      await executeApp({
+        appId,
+        appPath: getWorkspaceAppPath(workspace),
+        output: { enqueue: vi.fn(), send: vi.fn(), flush: vi.fn() },
+        isNeon: false,
+        installCommand: "node --version",
+        startCommand: `node -e "const s=require('node:net').createServer(); s.listen(0,'127.0.0.1',()=>console.error('http://127.0.0.1:'+s.address().port))"`,
+      });
+      await vi.waitFor(
+        () => {
+          expect(getWorkspaceForChat(chatId)?.previewHistory).toEqual({
+            pending: 1,
+            ports: [expect.any(Number)],
+          });
+        },
+        { timeout: 10_000 },
+      );
+      const [port] = getWorkspaceForChat(chatId)!.previewHistory!.ports;
+      expect(await probePort(port)).toBeNull();
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(await probePort(port, { failClosed: true })).toBe(port);
+      expect(runningApps.has(appId)).toBe(false);
+      expect(getWorkspaceForChat(chatId)).toMatchObject({
+        status: "dormant",
+        previewHistory: { ports: [], pending: 0 },
+      });
+    } finally {
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("does not clear an unknown custom server when the install prints a help URL", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    const appId = workspaceRuntimeId(workspace.id);
+    // The shell has exited, but an unannounced server remains reachable.
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    const diagnostic = await probePort(0);
+    try {
+      expect(diagnostic).toBeTruthy();
+      await executeApp({
+        appId,
+        appPath: getWorkspaceAppPath(workspace),
+        output: { enqueue: vi.fn(), send: vi.fn(), flush: vi.fn() },
+        isNeon: false,
+        installCommand:
+          "node -e \"console.error('Help at http://127.0.0.1:" +
+          diagnostic +
+          "/docs')\"",
+        startCommand: "node --version",
+      });
+      await vi.waitFor(() => expect(runningApps.has(appId)).toBe(false), {
+        timeout: 10_000,
+      });
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(await probePort(port)).toBeNull();
+      expect(getWorkspaceForChat(chatId)).toMatchObject({
+        status: "active",
+        previewHistory: { ports: [diagnostic], pending: 1 },
+      });
+      expect(fs.existsSync(workspace.path)).toBe(true);
+    } finally {
+      server.close();
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("keeps a tracked edit saved while idle cleanup compares mirrored media", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    const manifest = path.join(workspace.path, "package.json");
+    const relative = path.join(".dyad", "media", "race.txt");
+    const original = path.join(harness.appDir, relative);
+    const createStream = fs.createReadStream;
+    const stream = vi
+      .spyOn(fs, "createReadStream")
+      .mockImplementation((file, options) => {
+        if (file === original) fs.writeFileSync(manifest, "external edit");
+        return createStream(file, options);
+      });
+    try {
+      for (const root of [harness.appDir, workspace.path]) {
+        const file = path.join(root, relative);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, "same contents");
+      }
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(fs.readFileSync(manifest, "utf8")).toBe("external edit");
+      expect(getWorkspaceForChat(chatId)?.status).toBe("active");
+    } finally {
+      stream.mockRestore();
+      fs.rmSync(original, { force: true });
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("keeps the only copy of a Dyad attachment until it is mirrored back to the app", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    const relative = path.join(".dyad", "media", "pending-copy.txt");
+    const local = path.join(workspace.path, relative);
+    const original = path.join(harness.appDir, relative);
+    try {
+      fs.mkdirSync(path.dirname(local), { recursive: true });
+      fs.mkdirSync(path.dirname(original), { recursive: true });
+      fs.writeFileSync(local, "latest");
+      fs.writeFileSync(original, "oldest");
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(fs.readFileSync(local, "utf8")).toBe("latest");
+      fs.copyFileSync(local, original);
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("dormant");
+      expect(fs.readFileSync(original, "utf8")).toBe("latest");
+    } finally {
+      fs.rmSync(original, { force: true });
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("idle cleanup shuts down the preview but preserves ignored local data", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    const runtimeId = workspaceRuntimeId(workspace.id);
+    const child = await startWorkspacePreview(workspace);
+    try {
+      await withExcluded([".cache/", "build/", "dist/", "out/"], async () => {
+        for (const directory of [".cache", "build", "dist", "out"]) {
+          const folder = path.join(workspace.path, directory);
+          const file = path.join(folder, "local.sqlite");
+          fs.mkdirSync(folder, { recursive: true });
+          fs.writeFileSync(file, "only copy");
+          ageWorkspace(chatId);
+          await cleanIdleWorkspaces();
+          expect(runningApps.has(runtimeId)).toBe(false);
+          expect(child.exitCode !== null || child.signalCode !== null).toBe(
+            true,
+          );
+          expect(getWorkspaceForChat(chatId)?.status).toBe("active");
+          expect(fs.readFileSync(file, "utf8")).toBe("only copy");
+          fs.unlinkSync(file);
+          fs.rmdirSync(folder);
+        }
+      });
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("dormant");
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      runningApps.delete(runtimeId);
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("stops the workspace server before explicit worktree deletion", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    const runtimeId = workspaceRuntimeId(workspace.id);
+    const child = await startWorkspacePreview(workspace);
+    try {
+      await chatWorkspaceService.deleteChatWorkspace(chatId);
+      expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+      expect(runningApps.has(runtimeId)).toBe(false);
+      expect(fs.existsSync(workspace.path)).toBe(false);
+      expect(getWorkspaceForChat(chatId)).toBeUndefined();
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      runningApps.delete(runtimeId);
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("keeps legacy custom-command checkouts with unknown ports across recovery but still stops their previews", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    const app = harness.db
+      .select({
+        installCommand: apps.installCommand,
+        startCommand: apps.startCommand,
+      })
+      .from(apps)
+      .where(eq(apps.id, workspace.appId))
+      .get()!;
+    try {
+      harness.db
+        .update(apps)
+        .set({ installCommand: "npm install", startCommand: "npm run dev" })
+        .where(eq(apps.id, workspace.appId))
+        .run();
+      harness.db
+        .update(chatWorkspaces)
+        .set({ previewHistory: null })
+        .where(eq(chatWorkspaces.id, workspace.id))
+        .run();
+      await chatWorkspaceService.recover();
+      const child = await startWorkspacePreview(workspace);
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+      await chatWorkspaceService.recover();
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)).toMatchObject({
+        status: "active",
+        previewHistory: { incomplete: true, ports: [expect.any(Number)] },
+      });
+      expect(fs.existsSync(workspace.path)).toBe(true);
+    } finally {
+      harness.db
+        .update(apps)
+        .set(app)
+        .where(eq(apps.id, workspace.appId))
+        .run();
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("idle cleanup checks ports announced during stop and after recovery", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    const runtimeId = workspaceRuntimeId(workspace.id);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    const controller = new AbortController();
+    // Announce the surviving listener only after the stop has started.
+    controller.signal.addEventListener("abort", () =>
+      recordServedUrl(runtimeId, "http://127.0.0.1:" + port),
+    );
+    const child = await startWorkspacePreview(workspace);
+    const running = runningApps.get(runtimeId)!;
+    running.proxyAbortController = controller;
+    const initialPort = Number(new URL(running.originalUrl!).port);
+    try {
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(controller.signal.aborted).toBe(true);
+      expect(runningApps.has(runtimeId)).toBe(false);
+      expect(getWorkspaceForChat(chatId)).toMatchObject({
+        status: "active",
+        previewHistory: { ports: [initialPort, port] },
+      });
+      await chatWorkspaceService.recover();
+      await cleanIdleWorkspaces();
+      expect(fs.existsSync(workspace.path)).toBe(true);
+      // No user activity is required to retry once the listener goes away.
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)).toMatchObject({
+        status: "dormant",
+        previewHistory: { ports: [] },
+      });
+      expect(fs.existsSync(workspace.path)).toBe(false);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      if (server.listening) server.close();
+      runningApps.delete(runtimeId);
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("keeps an exited wrapper registered when Stop cannot confirm shutdown", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    const runtimeId = workspaceRuntimeId(workspace.id);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    const exited = spawn(process.execPath, ["-e", "process.exit(0)"]);
+    await once(exited, "close");
+    // Model the interval between exit and close when a descendant still
+    // owns the pipes. Never signal a made-up pid.
+    const child = Object.assign(new EventEmitter(), {
+      pid: exited.pid,
+      exitCode: exited.exitCode,
+      signalCode: exited.signalCode,
+      stdout: { destroyed: false },
+      stderr: { destroyed: false },
+    }) as unknown as ChildProcess;
+    const running = {
+      mode: "host" as const,
+      process: child,
+      processId: 1,
+      lastViewedAt: 0,
+      originalUrl: "http://localhost:" + port,
+    };
+    runningApps.set(runtimeId, running);
+    try {
+      await expect(appRuntimeService.stop(runtimeId)).rejects.toThrow(
+        "port " + port,
+      );
+      expect(runningApps.get(runtimeId)).toBe(running);
+      expect(getWorkspaceForChat(chatId)?.previewHistory?.ports).toContain(
+        port,
+      );
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(runningApps.get(runtimeId)).toBe(running);
+      await expect(
+        chatWorkspaceService.deleteChatWorkspace(chatId),
+      ).rejects.toThrow(/still running/);
+      expect(getWorkspaceForChat(chatId)).toMatchObject({
+        status: "active",
+        previewHistory: { ports: [port] },
+      });
+      expect(fs.existsSync(workspace.path)).toBe(true);
+    } finally {
+      server.close();
+      runningApps.delete(runtimeId);
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("reserves a restored workspace through review and refuses deletion during acquisition", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    try {
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("dormant");
+      const review = await prepareReviewWorkspace(chatId);
+      try {
+        expect(review?.current().id).toBe(workspace.id);
+        expect(
+          getWorkspaceForChat(chatId)!.lastActiveAt!.getTime(),
+        ).toBeGreaterThan(Date.now() - 60_000);
+        ageWorkspace(chatId);
+        await cleanIdleWorkspaces();
+        expect(fs.existsSync(workspace.path)).toBe(true);
+        await expect(
+          chatWorkspaceService.deleteChatWorkspace(chatId),
+        ).rejects.toThrow(/in use/);
+      } finally {
+        review?.release();
+      }
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("dormant");
+      const restore =
+        chatWorkspaceService.restoreDormantWorkspace.bind(chatWorkspaceService);
+      const gate = vi
+        .spyOn(chatWorkspaceService, "restoreDormantWorkspace")
+        .mockImplementationOnce(async (id) => {
+          await chatWorkspaceService.deleteChatWorkspace(chatId);
+          return restore(id);
+        });
+      try {
+        await expect(prepareReviewWorkspace(chatId)).rejects.toBeInstanceOf(
+          ReviewWorkspaceUnavailableError,
+        );
+        expect(getWorkspaceForChat(chatId)).toBeUndefined();
+      } finally {
+        gate.mockRestore();
+      }
+    } finally {
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("refreshes activity even when Undo is refused after restoring a dormant checkout", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    const [turn] = await landPromptedTurns(chatId, [
+      { prompt: "Add undo fixture", files: { "undo-activity.txt": "keep me" } },
+    ]);
+    try {
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("dormant");
+      commitInApp({ "later-change.txt": "newer" }, "Newer change");
+      await expect(
+        undoIsolatedChatTurns({ chatId, fromUserMessageId: turn.userId }),
+      ).rejects.toThrow(/Newer changes/);
+      expect(
+        chatWorkspaceRegistry.isWorkspaceInUse(getWorkspaceForChat(chatId)!.id),
+      ).toBe(false);
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("active");
+    } finally {
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it.each([false, true])(
+    "keeps a newly advanced branch during explicit deletion (dormant=%s)",
+    async (dormant) => {
+      await waitForQuietApp();
+      const chatId = await createChat();
+      await landTurn(chatId, {});
+      const workspace = getWorkspaceForChat(chatId)!;
+      if (dormant) {
+        ageWorkspace(chatId);
+        await cleanIdleWorkspaces();
+        expect(getWorkspaceForChat(chatId)?.status).toBe("dormant");
+      }
+      const newTip = git([
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        workspace.lastIntegratedCommit,
+        "-m",
+        "New local work",
+      ]);
+      const remove = gitWorktreeUtils.removeLinkedWorktree;
+      const deletion = vi
+        .spyOn(gitWorktreeUtils, "removeLinkedWorktree")
+        .mockImplementationOnce(async (options) => {
+          await remove(options);
+          git(["branch", "-f", workspace.branch, newTip]);
+        });
+      try {
+        await chatWorkspaceService.deleteChatWorkspace(chatId);
+        expect(getWorkspaceForChat(chatId)).toBeUndefined();
+        expect(git(["rev-parse", workspace.branch])).toBe(newTip);
+      } finally {
+        deletion.mockRestore();
+        await discardWorkspace(chatId);
+      }
+    },
+    60_000,
+  );
+
+  it("brings setup committed during dormancy into the next manual preview", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    const paths = ["idle-setup.config.ts"];
+    const appId = harness.appId;
+    try {
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      const baseline = await readDyadSetupBaseline({
+        appId,
+        appPath: harness.appDir,
+        paths,
+      });
+      fs.writeFileSync(
+        path.join(harness.appDir, paths[0]),
+        "export default {};\n",
+      );
+      await commitDyadSetupWhenFree({
+        appId,
+        paths,
+        message: "Set up tests during dormancy",
+        baseline,
+      });
+      expect(getWorkspaceForChat(chatId)).toMatchObject({
+        status: "dormant",
+        setupSyncPending: true,
+      });
+      expect(fs.existsSync(workspace.path)).toBe(false);
+      await chatWorkspaceService.recover();
+      const prepared = await h.ipcHandlers.get("workspace:prepare-preview")(
+        createFakeIpcEvent([]),
+        { runtimeAppId: workspaceRuntimeId(workspace.id) },
+      );
+      expect(prepared.ok).toBe(true);
+      expect(
+        fs.readFileSync(
+          path.join(getWorkspaceAppPath(workspace), paths[0]),
+          "utf8",
+        ),
+      ).toBe("export default {};\n");
+      expect(getWorkspaceForChat(chatId)).toMatchObject({
+        status: "active",
+        setupSyncPending: false,
+      });
+    } finally {
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("protects a dormant chat branch from app switches and deletion", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    await landTurn(chatId, {});
+    const workspace = getWorkspaceForChat(chatId)!;
+    try {
+      ageWorkspace(chatId);
+      await cleanIdleWorkspaces();
+      expect(getWorkspaceForChat(chatId)?.status).toBe("dormant");
+      for (const action of [handleSwitchBranch, handleDeleteBranch]) {
+        await expect(
+          action(createFakeIpcEvent([]) as unknown as IpcMainInvokeEvent, {
+            appId: harness.appId,
+            branch: workspace.branch,
+          }),
+        ).rejects.toThrow(/belongs to a chat worktree/);
+      }
+      expect(git(["branch", "--show-current"])).toBe(targetBranch);
+      await chatWorkspaceService.restoreDormantWorkspace(workspace.id);
+      expect(getWorkspaceForChat(chatId)?.status).toBe("active");
+    } finally {
+      await discardWorkspace(chatId);
+    }
+  }, 60_000);
+
+  it("idle cleanup stops a real preview, preserves history and restores on read, preview and Undo", async () => {
+    await waitForQuietApp();
+    const chatId = await createChat();
+    const [turn] = await landPromptedTurns(chatId, [
+      { prompt: "Add idle test file", files: { "idle-test.txt": "keep me" } },
+    ]);
+    const workspace = getWorkspaceForChat(chatId)!;
+    const runtimeAppId = workspaceRuntimeId(workspace.id);
+    const child = await startWorkspacePreview(workspace);
     try {
       ageWorkspace(chatId, 59 * 60 * 1000);
       await cleanIdleWorkspaces();
@@ -3566,13 +4119,8 @@ describe("worktree isolation (integration)", () => {
         .run();
     };
     const abort = new AbortController();
-    runningApps.set(id, {
-      mode: "host",
-      process: null,
-      processId: 1,
-      lastViewedAt: Date.now(),
-      proxyAbortController: abort,
-    });
+    const child = await startWorkspacePreview(workspace);
+    runningApps.get(id)!.proxyAbortController = abort;
     ageWorkspace(chatId);
     try {
       setPhase("resolving-conflicts");
@@ -3589,6 +4137,7 @@ describe("worktree isolation (integration)", () => {
       });
     } finally {
       setPhase("paused");
+      if (child.exitCode === null && child.signalCode === null) child.kill();
       runningApps.delete(id);
       await discardWorkspace(chatId);
     }

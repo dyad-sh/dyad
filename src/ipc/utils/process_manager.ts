@@ -18,11 +18,16 @@ import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import { chatWorkspaceRegistry } from "../services/chat_workspace_registry";
 import {
   isWorkspaceRuntimeId,
+  workspaceRuntimeId,
   workspaceIdFromRuntimeId,
 } from "../../../shared/workspace_runtime_id";
+import {
+  readWorkspacePreviewHistory,
+  writeWorkspacePreviewHistory,
+} from "../services/chat_workspace_store";
 import { getAppPort } from "../../../shared/ports";
 import { killProcessTreeSync } from "./kill_process_tree_sync";
-import { probePort } from "./probe_port";
+import { isLoopbackListening, probePort } from "./probe_port";
 import type { PreviewAuthTarget } from "../services/preview_auth_target";
 
 const logger = log.scope("process_manager");
@@ -62,6 +67,10 @@ export interface RunningAppInfo {
     controller: AbortController;
     settled: Promise<void>;
   };
+  /** Install repair started by the close handler. Stop must drain it before removing the checkout. */
+  installRetry?: Promise<boolean>;
+  /** A custom command can print URLs for services it does not own. */
+  customPreview?: { ports: Set<number>; settle: () => void };
   proxyStartup?: Promise<void>;
   proxyStartupError?: Error;
   /** Releases a pending readiness wait for a queued, intentional Stop. */
@@ -142,30 +151,35 @@ function isWindows(): boolean {
  */
 export function killProcess(process: ChildProcess): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
+    const settle = (closed: boolean) => {
+      clearTimeout(timeout);
+      process.off("close", onClose);
+      process.off("error", onError);
+      resolve(closed);
+    };
     // Add timeout to prevent hanging
     const timeout = setTimeout(() => {
       logger.warn(
         `Timeout waiting for process (PID: ${process.pid}) to close. Force killing may be needed.`,
       );
-      resolve(false);
+      settle(false);
     }, 5000); // 5-second timeout
 
-    process.on("close", (code, signal) => {
-      clearTimeout(timeout);
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
       logger.info(
         `Received 'close' event for process (PID: ${process.pid}) with code ${code}, signal ${signal}.`,
       );
-      resolve(true);
-    });
+      settle(true);
+    };
 
-    // Handle potential errors during kill/close sequence
-    process.on("error", (err) => {
-      clearTimeout(timeout);
+    const onError = (err: Error) => {
       logger.error(
         `Error during stop sequence for process (PID: ${process.pid}): ${err.message}`,
       );
-      resolve(false);
-    });
+      settle(false);
+    };
+    process.once("close", onClose);
+    process.once("error", onError);
 
     // Ensure PID exists before attempting to kill
     if (process.pid) {
@@ -236,17 +250,21 @@ export function forceKillProcessTree(
       logger.warn(
         `Process tree (PID: ${pid}) survived SIGKILL within ${timeoutMs}ms.`,
       );
-      resolve(false);
+      settle(false);
     }, timeoutMs);
     const settle = (closed: boolean) => {
       clearTimeout(timeout);
+      process.off("close", onClose);
+      process.off("error", onError);
       resolve(closed);
     };
+    const onClose = () => settle(true);
+    const onError = () => settle(false);
     if (!rootAlreadyExited) {
       // `close` fires after the root's stdio has drained, which is the closest
       // signal Node gives that its descendants sharing those pipes are gone.
-      process.once("close", () => settle(true));
-      process.once("error", () => settle(false));
+      process.once("close", onClose);
+      process.once("error", onError);
     }
     logger.info(`Escalating to SIGKILL for process tree at PID ${pid}.`);
     treeKill(pid, "SIGKILL", (err: Error | undefined) => {
@@ -267,13 +285,17 @@ export function forceKillProcessTree(
 }
 
 /**
- * Gracefully stops a Docker container by name. Resolves even if the container doesn't exist.
+ * True only when Docker confirmed that the container stopped.
  */
-export function stopDockerContainer(containerName: string): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const stop = spawn("docker", ["stop", containerName], { stdio: "pipe" });
-    stop.on("close", () => resolve());
-    stop.on("error", () => resolve());
+export function stopDockerContainer(containerName: string): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const stop = spawn("docker", ["stop", containerName], {
+      stdio: "ignore",
+      timeout: 30_000,
+      killSignal: "SIGKILL",
+    });
+    stop.on("close", (code) => resolve(code === 0));
+    stop.on("error", () => resolve(false));
   });
 }
 
@@ -311,34 +333,191 @@ function hasClosed(child: ChildProcess): boolean {
   );
 }
 
-// Every loopback port a workspace runtime's processes announced, kept after
-// they stop. A custom start command may serve away from the deterministic
-// port, and a process that outlived its stop keeps serving where it
-// announced, including one a restart superseded. So a later announcement
-// adds a port rather than replacing one.
-const servedPorts = new Map<number, Set<number>>();
+// Only the process manager writes or retires preview history. Removing the
+// running entry (even on natural exit) never loses evidence a detached
+// descendant may still be serving from this checkout.
+const historyWriteFailures = new Set<number>();
+// Preview output can contain arbitrary links. Bound both SQLite writes on
+// the main thread and the number of sockets a sweep can open per checkout.
+const MAX_PREVIEW_PORTS = 16;
+
+function updatePreviewHistory(
+  id: number,
+  { port, pending = 0 }: { port?: number; pending?: number },
+): void {
+  const history = readWorkspacePreviewHistory(id);
+  if (!history) return;
+  const isNewPort = port !== undefined && !history.ports.includes(port);
+  if (!isNewPort && !pending) return;
+  if (isNewPort && history.ports.length >= MAX_PREVIEW_PORTS) {
+    if (!history.incomplete)
+      writeWorkspacePreviewHistory(id, { ...history, incomplete: true });
+    return;
+  }
+  writeWorkspacePreviewHistory(id, {
+    ...history,
+    ports: isNewPort ? [...history.ports, port] : history.ports,
+    pending: history.pending + pending,
+  });
+}
 
 export function recordServedUrl(appId: number, url: string): void {
-  // Only workspace cleanup reads these, and it forgets them with the
-  // workspace's checkout.
-  if (!isWorkspaceRuntimeId(appId)) return;
+  const id = workspaceIdFromRuntimeId(appId);
+  if (id === null) return;
   const port = loopbackPort(url);
   if (port === null) return;
-  const ports = servedPorts.get(appId) ?? new Set<number>();
-  ports.add(port);
-  servedPorts.set(appId, ports);
+  try {
+    updatePreviewHistory(id, { port });
+  } catch (error) {
+    historyWriteFailures.add(id);
+    logger.warn("Could not save workspace preview port", error);
+  }
 }
 
-export function forgetServedPorts(appId: number): void {
-  servedPorts.delete(appId);
+/** Keep an unresolved launch or a producer with open pipes across restarts. */
+export function markPreviewPending(appId: number): () => void {
+  const id = workspaceIdFromRuntimeId(appId);
+  if (id === null) return () => {};
+  updatePreviewHistory(id, { pending: 1 });
+  let pending = true;
+  return () => {
+    if (!pending) return;
+    pending = false;
+    try {
+      if (!historyWriteFailures.has(id))
+        updatePreviewHistory(id, { pending: -1 });
+    } catch (error) {
+      historyWriteFailures.add(id);
+      logger.warn("Could not settle workspace preview history", error);
+    }
+  };
 }
 
-export function getServedPorts(appId: number): number[] {
-  const ports = new Set(servedPorts.get(appId));
-  const running = runningApps.get(appId)?.originalUrl;
-  const current = running ? loopbackPort(running) : null;
-  if (current !== null) ports.add(current);
+/** Track stdout and stderr independently, including split URLs and output
+ * from an older producer after a restart. Proxy selection stays separate. */
+export function workspacePreviewOutput(
+  appId: number,
+  candidates?: Set<number>,
+) {
+  let tail = "";
+  const seen = new Set<number>();
+  return (message: string) => {
+    if (!isWorkspaceRuntimeId(appId) || seen.size > MAX_PREVIEW_PORTS) return;
+    const text = tail + message;
+    tail = text.slice(-48).split(/\r?\n/).at(-1) ?? "";
+    // A chunk ending in digits could contain only the first half of a
+    // port. The close handler supplies a final delimiter for either pipe.
+    for (const [url] of text.matchAll(
+      /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d{1,5}(?=\D)/gi,
+    )) {
+      const port = loopbackPort(url);
+      if (port === null || seen.has(port)) continue;
+      seen.add(port);
+      recordServedUrl(appId, url);
+      candidates?.add(port);
+      if (seen.size > MAX_PREVIEW_PORTS) return;
+    }
+  };
+}
+
+// A printed URL alone is not evidence. Require a listener that disappears
+// when we stop this live process tree. If its wrapper already exited, a
+// detached server may still be running on an entirely different port.
+async function listeningPreviewPorts(info: RunningAppInfo): Promise<number[]> {
+  if (!info.customPreview || !info.process || hasExited(info.process))
+    return [];
+  const ports = [...info.customPreview.ports];
+  const listening = await Promise.all(
+    ports.map((port) => isLoopbackListening(port).catch(() => false)),
+  );
+  return ports.filter((_, i) => listening[i]);
+}
+
+function workspacePorts(appId: number): number[] {
+  const id = workspaceIdFromRuntimeId(appId);
+  const ports = new Set([getAppPort(appId)]);
+  if (id !== null) {
+    for (const port of readWorkspacePreviewHistory(id)?.ports ?? [])
+      ports.add(port);
+  }
   return [...ports];
+}
+
+export interface ConfirmedWorkspaceShutdown {
+  kind: "confirmed-stopped";
+  stillStopped: () => boolean;
+  checkoutRemoved: () => void;
+}
+
+type WorkspaceShutdown =
+  | ConfirmedWorkspaceShutdown
+  | { kind: "possibly-running" }
+  | { kind: "failed"; error: unknown };
+
+/** Called with runtime admission or after draining the app for deletion.
+ * Don't let a failed stop turn into permission to delete the server's cwd. */
+export async function stopWorkspacePreview(workspaceId: number): Promise<void> {
+  const runtimeId = workspaceRuntimeId(workspaceId);
+  const running = runningApps.get(runtimeId);
+  if (running)
+    await stopAppByInfo(runtimeId, running, { requireConfirmedExit: true });
+  if (runningApps.has(runtimeId)) {
+    throw new DyadError(
+      "The workspace preview is still running.",
+      DyadErrorKind.Conflict,
+    );
+  }
+}
+
+/** Called under the workspace runtime claim. Only a confirmed result can
+ * authorize reclamation, and only while the same claim is still held. */
+export async function stopPreviewForReclamation(
+  workspaceId: number,
+): Promise<WorkspaceShutdown> {
+  const runtimeId = workspaceRuntimeId(workspaceId);
+  try {
+    await stopWorkspacePreview(workspaceId);
+
+    // Read after the wrapper and its output streams have closed. An earlier
+    // Stop, GC or application restart can leave only the persisted history.
+    const history = readWorkspacePreviewHistory(workspaceId);
+    if (
+      !history ||
+      history.incomplete ||
+      history.pending !== 0 ||
+      historyWriteFailures.has(workspaceId)
+    ) {
+      return { kind: "possibly-running" };
+    }
+    const ports = new Set([getAppPort(runtimeId), ...history.ports]);
+    const probes = await Promise.all(
+      [...ports].map((port) => probePort(port, { failClosed: true })),
+    );
+    if (probes.includes(null)) return { kind: "possibly-running" };
+    // A superseded process may still produce output while probing or
+    // scanning Git. Never approve a checkout with a newly announced port.
+    const stillStopped = () => {
+      const latest = readWorkspacePreviewHistory(workspaceId);
+      return (
+        !runningApps.has(runtimeId) &&
+        !historyWriteFailures.has(workspaceId) &&
+        latest?.pending === 0 &&
+        !latest.incomplete &&
+        latest.ports.every((port) => ports.has(port))
+      );
+    };
+    if (!stillStopped()) return { kind: "possibly-running" };
+    return {
+      kind: "confirmed-stopped",
+      stillStopped,
+      checkoutRemoved() {
+        if (stillStopped())
+          writeWorkspacePreviewHistory(workspaceId, { ports: [], pending: 0 });
+      },
+    };
+  } catch (error) {
+    return { kind: "failed", error };
+  }
 }
 
 /**
@@ -360,15 +539,18 @@ async function confirmWorkspaceRuntimeStopped(
     // A background stop keeps the runtime (and so its checkout) instead. A
     // stop the user asked for accepts it once no port the runtime served on
     // answers, so a Restart is never refused until Dyad restarts.
-    const ports = [...new Set([getAppPort(appId), ...getServedPorts(appId)])];
+    const ports = workspacePorts(appId);
     const answering = (
       await Promise.all(
         ports.map(async (port) =>
-          (await probePort(port, { failClosed: true })) === null ? port : null,
+          (await probePort(port)) === null ? port : null,
         ),
       )
     ).find((port) => port !== null);
     if (answering === undefined) {
+      // The user can restart, but automatic removal must wait for the
+      // output pipes to close even if the probe timed out.
+      if (!hasClosed(child)) child.once("close", markPreviewPending(appId));
       logger.warn(
         `Workspace preview ${appId} exited with its output still open, but no port it served on answers; treating it as stopped.`,
       );
@@ -387,11 +569,14 @@ async function confirmWorkspaceRuntimeStopped(
 
 function loopbackPort(url: string): number | null {
   try {
-    const { hostname, port } = new URL(url);
-    return port &&
-      ["localhost", "127.0.0.1", "[::1]"].includes(hostname.toLowerCase())
-      ? Number(port)
-      : null;
+    const { hostname, port, protocol } = new URL(url);
+    if (
+      !["localhost", "127.0.0.1", "[::1]", "0.0.0.0", "[::]"].includes(hostname)
+    )
+      return null;
+    // URL normalizes explicit :80 and :443 away.
+    if (protocol !== "http:" && protocol !== "https:") return null;
+    return port ? Number(port) || null : protocol === "https:" ? 443 : 80;
   } catch {
     return null;
   }
@@ -419,12 +604,19 @@ export async function stopAppByInfo(
     requireConfirmedExit?: boolean;
   } = {},
 ): Promise<void> {
+  if (appInfo.originalUrl) recordServedUrl(appId, appInfo.originalUrl);
   appInfo.proxyAbortController?.abort();
   appInfo.previewAuthRegistration?.controller.abort();
   if (options.recordingOwnedRestart) {
     appInfo.recordingOwnedRestart = true;
   }
   try {
+    if (appInfo.installRetry) {
+      // The close handler owns retry errors and deregistration. The abort
+      // above also prevents an in-flight repair from spawning a new server.
+      await appInfo.installRetry.catch(() => {});
+      if (runningApps.get(appId) !== appInfo) return;
+    }
     if (appInfo.previewAuthRegistration)
       await appInfo.previewAuthRegistration.settled;
     stopCloudSandboxFileSync(appId);
@@ -435,20 +627,45 @@ export async function stopAppByInfo(
       }
     } else if (appInfo.mode === "docker") {
       const containerName = appInfo.containerName || `dyad-app-${appId}`;
-      await stopDockerContainer(containerName);
+      if (
+        !(await stopDockerContainer(containerName)) &&
+        isWorkspaceRuntimeId(appId)
+      ) {
+        throw new DyadError(
+          "Docker could not confirm that the workspace preview stopped.",
+          DyadErrorKind.External,
+        );
+      }
+    } else if (isWorkspaceRuntimeId(appId) && !appInfo.process?.pid) {
+      throw new DyadError(
+        "Cannot confirm that the workspace preview stopped because its process is unknown.",
+        DyadErrorKind.Conflict,
+      );
     } else if (appInfo.process) {
       const child = appInfo.process;
+      const listening = appInfo.customPreview
+        ? await listeningPreviewPorts(appInfo)
+        : [];
+      const alreadyExited = hasExited(child);
       // Never signal a wrapper that already exited: its pid may have been
       // reused, and nothing it started is reachable through it any more.
-      const closed = hasExited(child)
+      const closed = alreadyExited
         ? hasClosed(child)
         : (await killProcess(child)) || hasClosed(child);
-      if (isWorkspaceRuntimeId(appId) && child.pid && !closed) {
+      if (isWorkspaceRuntimeId(appId) && !closed) {
         await confirmWorkspaceRuntimeStopped(
           appId,
           child,
           options.requireConfirmedExit ?? false,
         );
+      }
+      if (!alreadyExited && listening.length && (closed || hasClosed(child))) {
+        const freed = await Promise.all(
+          listening.map((port) =>
+            probePort(port, { failClosed: true }).catch(() => null),
+          ),
+        );
+        if (!freed.includes(null)) appInfo.customPreview?.settle();
       }
     }
 
@@ -460,7 +677,7 @@ export async function stopAppByInfo(
     appInfo.cloudLogAbortController?.abort();
     appInfo.cloudLogAbortController = undefined;
     unregisterRunningCloudSandbox({ appId });
-    runningApps.delete(appId);
+    if (runningApps.get(appId) === appInfo) runningApps.delete(appId);
   } catch (error) {
     // A failed cloud teardown retains the running app. Drain the cancelled
     // startup before allowing later URL output/restart to rebuild its proxy.
@@ -492,6 +709,8 @@ export function removeAppIfCurrentProcess(
 ): void {
   const currentAppInfo = runningApps.get(appId);
   if (currentAppInfo && currentAppInfo.process === process) {
+    if (currentAppInfo.originalUrl)
+      recordServedUrl(appId, currentAppInfo.originalUrl);
     currentAppInfo.proxyAbortController?.abort();
     currentAppInfo.previewAuthRegistration?.controller.abort();
     if (currentAppInfo.proxyWorker) {
@@ -774,6 +993,7 @@ export function stopAllAppsSync(): void {
       });
       logger.info(`Sent docker stop for app ${appId} (${containerName})`);
     } else if (appInfo.process?.pid) {
+      if (hasExited(appInfo.process)) continue;
       const pid = appInfo.process.pid;
       if (killProcessTreeSync(pid)) {
         logger.info(`Sent SIGTERM to app ${appId} (PID ${pid})`);

@@ -69,6 +69,19 @@ describe("probePort", () => {
     }
   });
 
+  it("does not treat a socket permission error as proof of a stopped server", async () => {
+    const port = await freePort();
+    vi.spyOn(net, "connect").mockImplementation(() => {
+      const socket = new net.Socket();
+      setImmediate(() =>
+        socket.emit("error", Object.assign(new Error(), { code: "EACCES" })),
+      );
+      return socket;
+    });
+    expect(await probePort(port, { failClosed: true })).toBeNull();
+    expect(await probePort(port)).toBe(port);
+  });
+
   it("calls an unanswered connection taken only when failing closed", async () => {
     const port = await freePort();
     // A listener whose accept queue is full never answers the connection.

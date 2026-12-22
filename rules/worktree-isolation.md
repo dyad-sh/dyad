@@ -188,34 +188,52 @@ worktree use the app's original folder.
   cleanup. `selectAppForPreview` carries `visible`: a selected runtime is
   protected from the ten-minute preview GC on every tab, but only a visible
   one (Preview tab, open panel, shown window) defers the idle-hour sweep.
-- After one idle hour the sweep stops the workspace runtime even when normal
-  preview GC is disabled. Only an owned, clean, integrated checkout in idle
-  or merged phase can become `dormant`. Ignored entries may only be
-  dependencies, known build output (`.next/`, `dist/`, `*.tsbuildinfo`, ...),
-  `.dyad/` or exact `.env*` copies, and no index entry may be
-  assume-unchanged or skip-worktree (status cannot see their edits). An
-  initialized submodule keeps the checkout: superproject status lists no
-  ignored files inside it. Before removal, probe the deterministic port and
-  every loopback port the runtime's processes announced (`getServedPorts`,
-  forgotten once the checkout is freed or deleted) with
-  `probePort(port, { failClosed: true })`. Keep a freed checkout's row,
-  marker and Git branch.
-  Restore it before a turn, Undo, review or manual preview. Polling Undo eligibility
-  uses the shared commit graph without creating a checkout. An interrupted
-  cleanup must never be resumed as a manual deletion. A review records
-  activity before it queues for the repository, and checks under that claim
-  that its checkout is still the chat's active one.
-- A workspace stop counts only when closure is confirmed: `close`, a child
-  that had already closed (`hasClosed`), or a SIGKILL escalation sent while
-  the wrapper still lives. Never signal an exited wrapper: its pid may be
-  reused. Background stops (preview GC, the sweep) pass
-  `requireConfirmedExit` and otherwise fail, keeping the runtime registered.
-  A user's stop or restart accepts an exited wrapper once none of those
-  ports answers, so the preview is never stuck until Dyad restarts.
+- After one idle hour, stop the workspace preview even if normal preview GC
+  is disabled or local edits require keeping the checkout. The process
+  manager owns shutdown and deregistration. Under the runtime claim, call
+  `stopPreviewForReclamation` before inspecting the checkout. Only a
+  `confirmed-stopped` result can permit removal. Recheck `stillStopped()`
+  immediately before persisting `dormant`, since an old producer can
+  announce another port while Git is running.
+- Probe the deterministic port and the loopback ports announced on stdout
+  and stderr, including during shutdown. The workspace's `previewHistory`
+  persists until reclamation or row deletion. More than 16 distinct ports
+  or a legacy checkout with custom commands marks the history incomplete.
+  Incomplete history, a pending custom launch, an unanswered strict probe
+  or an unconfirmed background stop blocks automatic reclamation. Never
+  signal an exited wrapper because its PID may be reused. Manual Stop or
+  Restart can release an exited wrapper if none of its ports answers.
+  Open pipes still block automatic reclamation. Cancel and drain any pnpm
+  install retry so it cannot launch a replacement preview during shutdown.
+- A printed URL can be a help link. For custom host previews, require a
+  listener before stopping the live process tree and a free port afterwards.
+  An exited wrapper cannot establish that a detached server stopped.
+  The shell prints a private marker between install and start. Only a
+  failed install before that marker can release its pending launch for
+  pnpm's automatic retry.
+- Only an owned, clean, integrated checkout in idle or merged phase can
+  become `dormant`. Keep its row, marker and branch. Allow dependencies,
+  framework output such as `.next/` and TypeScript build metadata. Check
+  that files in `.dyad/` and ignored `.env*` files have identical copies
+  in the app's folder. Generic ignored directories such as
+  `.cache/`, `build/`, `dist/` and `out/` may contain local data. An
+  initialized submodule and index entries marked assume-unchanged or
+  skip-worktree also keep the checkout because Git can hide their edits.
+  Recheck mirror metadata and Git state after comparing large files,
+  since external editors can write during the scan.
+  Never resume interrupted idle cleanup as manual deletion.
+- Use `acquireWorkspace` for Undo, reviews and manual preview preparation.
+  It restores the expected checkout, verifies its identity, records activity
+  and reserves it. Release the reservation when done. Recheck `current()`
+  under a queued repository claim. A workspace that disappeared during
+  restoration must never redirect a review to the app folder. Polling Undo
+  eligibility uses the shared commit graph without acquiring a checkout.
 - A dormant chat's status is still `kind: "isolated"` (with `dormant: true`),
   so the renderer routes Undo and Retry to the isolated path, which restores
   it. App-branch guards such as the one in `version_handlers.ts` must keep
   refusing for every workspace row, dormant included.
+  Git loses its checkout guard during dormancy. Block app branch switches
+  and branch deletion by workspace ownership even when no folder exists.
 - The sweep skips a stopped checkout it already kept (`keptCheckouts`) until
   its `lastActiveAt`, integration status or integrated commit changes. An
   integration test that edits a kept checkout must call `ageWorkspace` again
@@ -234,6 +252,8 @@ worktree use the app's original folder.
 - Deleting stops the workspace runtime, removes the worktree (uncommitted
   changes go with it), and deletes the branch only when the workspace is
   integrated (`isWorkspaceIntegrated`), so unmerged commits stay reachable.
+  Use `deleteIntegratedBranch` with the verified commit. This checks for
+  other checkouts and deletes the ref only if it still has that tip.
   That check, and the Supabase functions to resync, are read from the
   folder whenever it still links back to the repository on its branch,
   whatever the row's status: a removal resumed at startup (`removing`) or
@@ -677,6 +697,11 @@ worktree use the app's original folder.
 
 ## App and branch changes
 
+- Set `setupSyncPending` under the app repository claim when a template
+  or a provider/test setup commit needs to reach a chat. Leave a dormant
+  checkout asleep. On restoration, synchronize only a clean checkout on
+  its fully integrated branch. Writable turns handle this after reservation,
+  preserving proposal approval's `synchronize: false` behavior.
 - Applying a template (blueprint approval) commits in the app's folder, so
   `applyAppTemplate` then calls `synchronizeIdleWorkspace(chatId)`, after its
   app claims are released, to bring the chat's idle, fully merged worktree

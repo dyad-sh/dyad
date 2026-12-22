@@ -51,6 +51,7 @@ const mocks = vi.hoisted(() => ({
   useRunAppTarget: vi.fn(),
   selectAppForPreview: vi.fn(),
   preparePreview: vi.fn(),
+  previewOpen: true,
   isPreviewOpenAtom: Symbol("isPreviewOpenAtom"),
   selectedAppIdAtom: Symbol("selectedAppIdAtom"),
   selectedAppId: 1,
@@ -66,7 +67,7 @@ vi.mock("jotai", async (importOriginal) => ({
     if (atom === mocks.previewModeAtom) {
       return mocks.previewMode;
     }
-    if (atom === mocks.isPreviewOpenAtom) return true;
+    if (atom === mocks.isPreviewOpenAtom) return mocks.previewOpen;
     if (atom === mocks.selectedAppIdAtom) {
       return mocks.selectedAppId;
     }
@@ -345,6 +346,7 @@ describe("PreviewPanel", () => {
     mocks.runApp.mockResolvedValue(undefined);
     mocks.previewIframeMounted.mockReset();
     mocks.previewIframeUnmounted.mockReset();
+    mocks.previewOpen = true;
     mocks.previewRuntime = null;
     mocks.attachInterest.mockReset();
     mocks.attachInterest.mockResolvedValue(undefined);
@@ -647,6 +649,17 @@ describe("PreviewPanel", () => {
       );
     });
 
+    it("keeps recording controls when switching to a dormant chat in the same app", () => {
+      const view = render(<PreviewPanel />);
+      const recorder = screen.getByTestId("preview-iframe").dataset.recorder;
+      mocks.previewRuntime = { ...workspaceRuntime, dormant: true };
+      view.rerender(<PreviewPanel />);
+      expect(screen.queryByTestId("preview-iframe")).toBeNull();
+      expect(screen.getByTestId("recording-banner-host").dataset.recorder).toBe(
+        recorder,
+      );
+    });
+
     it("only restores an idle workspace after an explicit preview request", async () => {
       mocks.previewRuntime = { ...workspaceRuntime, dormant: true };
       render(<PreviewPanel />);
@@ -665,6 +678,20 @@ describe("PreviewPanel", () => {
       expect(mocks.preparePreview).toHaveBeenCalledWith({
         runtimeAppId: WORKSPACE_RUNTIME_ID,
       });
+    });
+
+    it("keeps a collapsed workspace selected without starting its server", async () => {
+      mocks.previewRuntime = workspaceRuntime;
+      mocks.previewOpen = false;
+      render(<PreviewPanel />);
+      await waitFor(() =>
+        expect(mocks.selectAppForPreview).toHaveBeenCalledWith({
+          appId: WORKSPACE_RUNTIME_ID,
+          visible: false,
+        }),
+      );
+      expect(mocks.runApp).not.toHaveBeenCalled();
+      expect(mocks.preparePreview).not.toHaveBeenCalled();
     });
 
     it("keeps a workspace preview selected on another tab without starting it", async () => {

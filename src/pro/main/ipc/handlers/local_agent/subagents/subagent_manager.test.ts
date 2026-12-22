@@ -48,9 +48,7 @@ import {
   prepareSubagentStepMessages,
   prepareImplementerRunContext,
   raceWithAbort,
-  resolveReviewWorkspace,
   prepareReviewWorkspace,
-  assertReviewWorkspaceCurrent,
   ReviewWorkspaceUnavailableError,
   resolveSubagentSystemPrompt,
   reviewFollowupAvailability,
@@ -543,72 +541,55 @@ describe("sub-agent manager status policy", () => {
       }),
     ).toBe("all_excluded");
   });
-
-  it("reviews an isolated chat only in its usable worktree", () => {
-    const active = { id: 3, status: "active" } as ChatWorkspaceRow;
-    workspaceStore.getActiveWorkspaceForChat.mockReturnValueOnce(active);
-    expect(resolveReviewWorkspace(1)).toBe(active);
-
-    // No worktree: the chat works in the app's folder.
-    expect(resolveReviewWorkspace(1)).toBeUndefined();
-
-    // A worktree that exists but cannot be read is refused, never swapped
-    // for the app's folder.
-    workspaceStore.getWorkspaceForChat.mockReturnValueOnce({
-      id: 3,
-      status: "unavailable",
-      integrationDetail: "Inspect its remaining files.",
-    } as ChatWorkspaceRow);
-    expect(() => resolveReviewWorkspace(1)).toThrow(
-      expect.objectContaining({
-        kind: DyadErrorKind.Precondition,
-        message: expect.stringContaining("Inspect its remaining files."),
-      }),
-    );
-    workspaceStore.getWorkspaceForChat.mockReturnValueOnce({
-      id: 3,
-      status: "removing",
-      integrationDetail: null,
-    } as ChatWorkspaceRow);
-    expect(() => resolveReviewWorkspace(1)).toThrow(
-      expect.objectContaining({ kind: DyadErrorKind.Precondition }),
-    );
-    // Its own class, so a follow-up refused while the worktree is busy keeps
-    // the review instead of marking it outdated.
-    workspaceStore.getWorkspaceForChat.mockReturnValueOnce({
-      id: 3,
-      status: "creating",
-      integrationDetail: null,
-    } as ChatWorkspaceRow);
-    expect(() => resolveReviewWorkspace(1)).toThrow(
-      ReviewWorkspaceUnavailableError,
-    );
-  });
 });
 
 describe("review workspace preparation", () => {
-  const active = { id: 3, status: "active" } as ChatWorkspaceRow;
-  const dormant = { id: 3, status: "dormant" } as ChatWorkspaceRow;
+  const active = {
+    id: 3,
+    appId: 4,
+    chatId: 1,
+    status: "active",
+  } as ChatWorkspaceRow;
+  const dormant = { ...active, status: "dormant" } as ChatWorkspaceRow;
 
-  it("restores a dormant worktree and counts the review as activity", async () => {
-    vi.clearAllMocks();
-    workspaceStore.getWorkspaceForChat.mockReturnValueOnce(dormant);
-    workspaceStore.getActiveWorkspaceForChat.mockReturnValueOnce(active);
-    await expect(prepareReviewWorkspace(1)).resolves.toBe(active);
-    expect(workspaceService.restoreDormantWorkspace).toHaveBeenCalledWith(3);
-    expect(workspaceStore.recordWorkspaceActivity).toHaveBeenCalledWith(3);
+  it("uses the app folder only when the chat starts without a workspace", async () => {
+    await expect(prepareReviewWorkspace(1)).resolves.toBeUndefined();
+    for (const status of ["unavailable", "creating", "removing"] as const) {
+      const record = {
+        ...active,
+        status,
+        integrationDetail: "Inspect its remaining files.",
+      };
+      workspaceStore.getWorkspaceForChat
+        .mockReturnValueOnce(record)
+        .mockReturnValueOnce(record);
+      const action = prepareReviewWorkspace(1);
+      await expect(action).rejects.toBeInstanceOf(
+        ReviewWorkspaceUnavailableError,
+      );
+      if (status === "unavailable")
+        await expect(action).rejects.toThrow(/Inspect its remaining files/);
+    }
   });
 
-  // Otherwise idle cleanup can free the checkout while the review waits
-  // for the repository.
-  it("counts a review of an active worktree as activity before it queues", async () => {
-    vi.clearAllMocks();
-    workspaceStore.getWorkspaceForChat.mockReturnValueOnce(active);
-    workspaceStore.getActiveWorkspaceForChat.mockReturnValueOnce(active);
-    await expect(prepareReviewWorkspace(1)).resolves.toBe(active);
-    expect(workspaceService.restoreDormantWorkspace).not.toHaveBeenCalled();
-    expect(workspaceStore.recordWorkspaceActivity).toHaveBeenCalledWith(3);
-  });
+  it.each([active, dormant])(
+    "reserves the $status worktree and counts activity before queuing",
+    async (record) => {
+      vi.clearAllMocks();
+      workspaceStore.getWorkspaceForChat.mockReturnValueOnce(record);
+      workspaceStore.getActiveWorkspaceForChat.mockReturnValueOnce(active);
+      const lease = await prepareReviewWorkspace(1);
+      try {
+        expect(lease?.workspace).toBe(active);
+        expect(workspaceService.restoreDormantWorkspace).toHaveBeenCalledWith(
+          3,
+        );
+        expect(workspaceStore.recordWorkspaceActivity).toHaveBeenCalledWith(3);
+      } finally {
+        lease?.release();
+      }
+    },
+  );
 
   // Its own class, so a follow-up refused this way keeps the review instead
   // of marking it outdated. The cause's kind decides telemetry.
@@ -633,20 +614,21 @@ describe("review workspace preparation", () => {
     );
     await expect(prepareReviewWorkspace(1)).rejects.toMatchObject({
       name: "ReviewWorkspaceUnavailableError",
-      kind: DyadErrorKind.Internal,
+      kind: DyadErrorKind.External,
     });
     expect(workspaceStore.recordWorkspaceActivity).not.toHaveBeenCalled();
   });
 
-  it("refuses a checkout idle cleanup freed while the review was queued", () => {
-    workspaceStore.getActiveWorkspaceForChat.mockReturnValueOnce(active);
-    expect(() => assertReviewWorkspaceCurrent(1, active)).not.toThrow();
-    workspaceStore.getActiveWorkspaceForChat.mockReturnValueOnce(undefined);
-    workspaceStore.getWorkspaceForChat.mockReturnValueOnce(dormant);
-    expect(() => assertReviewWorkspaceCurrent(1, active)).toThrow(
-      ReviewWorkspaceUnavailableError,
-    );
-  });
+  it.each([undefined, { ...active, id: 4 }])(
+    "refuses a deleted or replaced workspace during restore",
+    async (replacement) => {
+      workspaceStore.getWorkspaceForChat.mockReturnValueOnce(dormant);
+      workspaceStore.getActiveWorkspaceForChat.mockReturnValueOnce(replacement);
+      await expect(prepareReviewWorkspace(1)).rejects.toBeInstanceOf(
+        ReviewWorkspaceUnavailableError,
+      );
+    },
+  );
 });
 
 function fakeWebContents() {

@@ -21,6 +21,7 @@ import {
   getFileAtCommit,
   isMissingRemoteBranchError,
 } from "../utils/git_utils";
+import { listWorkspacesForApp } from "../services/chat_workspace_store";
 import { gitService } from "../services/git_service";
 import { getDyadAppPath } from "../../paths/paths";
 import { safeJoin } from "../utils/path_utils";
@@ -136,12 +137,28 @@ export async function handleCreateBranch(
   });
 }
 
+// Git protects a checked-out branch, but loses that protection as soon as
+// idle cleanup removes the checkout. The chat still owns the branch.
+function assertBranchAvailable(appId: number, branch: string): void {
+  if (
+    listWorkspacesForApp(appId).some(
+      (row) => row.branch === branch || "refs/heads/" + row.branch === branch,
+    )
+  ) {
+    throw new DyadError(
+      "This branch belongs to a chat worktree. Delete the worktree before switching to or deleting its branch.",
+      DyadErrorKind.Conflict,
+    );
+  }
+}
+
 export async function handleDeleteBranch(
   event: IpcMainInvokeEvent,
   { appId, branch }: GitBranchParams,
 ): Promise<void> {
   const app = await db.query.apps.findFirst({ where: eq(apps.id, appId) });
   if (!app) throw new DyadError("App not found", DyadErrorKind.NotFound);
+  assertBranchAvailable(appId, branch);
   const appPath = getDyadAppPath(app.path);
 
   // Check if branch exists locally
@@ -234,6 +251,7 @@ export async function handleSwitchBranch(
 ): Promise<void> {
   const app = await db.query.apps.findFirst({ where: eq(apps.id, appId) });
   if (!app) throw new DyadError("App not found", DyadErrorKind.NotFound);
+  assertBranchAvailable(appId, branch);
   const appPath = getDyadAppPath(app.path);
 
   // Check for merge or rebase in progress before attempting to switch

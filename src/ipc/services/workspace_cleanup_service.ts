@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
+import fsSync, { type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import log from "electron-log";
-import { getAppPort } from "../../../shared/ports";
 import { workspaceRuntimeId } from "../../../shared/workspace_runtime_id";
 import { isIntegrationPending } from "@/workspace_integration/state";
 import { execGit, inspectRepositoryHealth } from "@/ipc/utils/git_utils";
@@ -10,13 +11,11 @@ import {
   removeLinkedWorktree,
 } from "@/ipc/utils/git_worktree_utils";
 import {
-  forgetServedPorts,
-  getServedPorts,
   isPreviewVisible,
   runningApps,
-  stopAppByInfo,
+  stopPreviewForReclamation,
+  type ConfirmedWorkspaceShutdown,
 } from "@/ipc/utils/process_manager";
-import { probePort } from "@/ipc/utils/probe_port";
 import { readAppResource } from "./app_operation_coordinator";
 import { chatWorkspaceRegistry } from "./chat_workspace_registry";
 import { chatWorkspaceService, readMarker } from "./chat_workspace_service";
@@ -34,11 +33,11 @@ import { publishWorkspaceChanged } from "./workspace_events";
 const logger = log.scope("workspace_cleanup");
 const IDLE_MS = 60 * 60 * 1000;
 
-// Ignored output that installs, dev servers and builds regenerate. Git
-// reports a fully ignored directory once, with a trailing slash, so these
-// match at any depth without descending into it.
-const REGENERABLE_DIRECTORY =
-  /(^|\/)(node_modules|\.next|\.nuxt|\.output|\.svelte-kit|\.astro|\.turbo|\.vite|\.cache|\.parcel-cache|dist|build|out)\/$/;
+// Git collapses fully ignored directories. A generic name such as "build",
+// "out", "dist" or ".cache" does not establish that every file is disposable.
+// Limit framework artifacts to the app itself, including in a monorepo.
+const FRAMEWORK_OUTPUT =
+  /^\.(next|nuxt|svelte-kit|astro|turbo|vite|parcel-cache)\/?$/;
 const REGENERABLE_FILE = /(^|\/)(next-env\.d\.ts|[^/]+\.tsbuildinfo)$/;
 
 // A stopped checkout kept for its contents is not rescanned every minute,
@@ -67,15 +66,64 @@ function eligible(
   );
 }
 
-async function sameFile(source: string, copy: string): Promise<boolean> {
+async function fileDigest(file: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of fsSync.createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+// Mirroring media and plans is best-effort. A failed copy back to the
+// app must not cost the only copy of an attachment. Compare in bounded
+// memory, never following links, and allow newer files on the app side.
+async function isMirrored(
+  source: string,
+  copy: string,
+  allowDirectory: boolean,
+  mirrors: Map<string, Stats>,
+): Promise<boolean> {
   const [a, b] = await Promise.all(
     [source, copy].map((file) => fs.lstat(file).catch(() => null)),
   );
-  return (
-    !!a?.isFile() &&
-    !!b?.isFile() &&
-    (await fs.readFile(source)).equals(await fs.readFile(copy))
+  if (a) mirrors.set(source, a);
+  if (b) mirrors.set(copy, b);
+  if (allowDirectory && b?.isDirectory()) {
+    const names = await fs.readdir(copy);
+    if (!names.length) return true;
+    if (!a?.isDirectory()) return false;
+    for (const name of names) {
+      if (
+        !(await isMirrored(
+          path.join(source, name),
+          path.join(copy, name),
+          true,
+          mirrors,
+        ))
+      )
+        return false;
+    }
+    return true;
+  }
+  if (!a?.isFile() || !b?.isFile() || a.size !== b.size) return false;
+  return (await fileDigest(source)) === (await fileDigest(copy));
+}
+
+async function checkoutStatus(workspace: ChatWorkspaceRow) {
+  const status = await execGit(
+    [
+      "--no-optional-locks",
+      "-c",
+      "core.fsmonitor=false",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--ignore-submodules=none",
+      "--untracked-files=normal",
+      "--ignored=matching",
+    ],
+    workspace.path,
   );
+  if (status.exitCode !== 0 || status.stderr.trim()) return null;
+  return status.stdout;
 }
 
 // A clean Git status alone misses ignored local data, and the ordinary
@@ -93,6 +141,46 @@ async function keepReason(
     !isLinkedWorktreeOf(workspace.path, original)
   )
     return "not a checkout Dyad owns";
+  const initial = await checkoutStatus(workspace);
+  if (initial === null) return "unreadable status";
+  const mirrors = new Map<string, Stats>();
+  for (const entry of initial.split("\0")) {
+    if (!entry) continue;
+    if (!entry.startsWith("!! ")) return `changed ${entry.slice(3)}`;
+    const file = entry.slice(3);
+    const relative = toAppRelativePath(workspace, file);
+    if (
+      /(^|\/)node_modules\/$/.test(file) ||
+      (file.endsWith("/") && FRAMEWORK_OUTPUT.test(relative)) ||
+      REGENERABLE_FILE.test(file)
+    )
+      continue;
+    const metadata = file.endsWith("/") && /^\.dyad\/?$/.test(relative);
+    if (
+      (!metadata && !/^\.env[^/]*$/.test(relative)) ||
+      !(await isMirrored(
+        path.resolve(original, relative),
+        path.resolve(workspace.path, file),
+        metadata,
+        mirrors,
+      ))
+    )
+      return `ignored local data in ${file}`;
+  }
+  // External editors don't acquire Dyad's claims. A large attachment can
+  // take seconds to hash. Recheck both sides of each mirror and do the
+  // Git health, index and final status checks only after that slow work.
+  for (const [file, before] of mirrors) {
+    const after = await fs.lstat(file).catch(() => null);
+    if (
+      !after ||
+      before.ino !== after.ino ||
+      before.size !== after.size ||
+      before.ctimeMs !== after.ctimeMs ||
+      before.mtimeMs !== after.mtimeMs
+    )
+      return "mirrored files changed during inspection";
+  }
   const health = await inspectRepositoryHealth({ path: workspace.path });
   if (
     health.operationInProgress ||
@@ -125,41 +213,11 @@ async function keepReason(
     if (contents === null || contents.length > 0)
       return `initialized submodule ${submodule}`;
   }
-  const status = await execGit(
-    [
-      "--no-optional-locks",
-      "-c",
-      "core.fsmonitor=false",
-      "status",
-      "--porcelain=v1",
-      "-z",
-      "--ignore-submodules=none",
-      "--untracked-files=normal",
-      "--ignored=matching",
-    ],
-    workspace.path,
-  );
-  if (status.exitCode !== 0 || status.stderr.trim()) return "unreadable status";
-  for (const entry of status.stdout.split("\0")) {
-    if (!entry) continue;
-    if (!entry.startsWith("!! ")) return `changed ${entry.slice(3)}`;
-    const file = entry.slice(3);
-    const relative = toAppRelativePath(workspace, file);
-    if (
-      (file.endsWith("/") && (relative === ".dyad/" || relative === ".dyad")) ||
-      REGENERABLE_DIRECTORY.test(file) ||
-      REGENERABLE_FILE.test(file)
-    )
-      continue;
-    if (
-      !/^\.env[^/]*$/.test(relative) ||
-      !(await sameFile(
-        path.join(original, relative),
-        path.join(workspace.path, file),
-      ))
-    )
-      return `ignored local data in ${file}`;
-  }
+  if (
+    !isLinkedWorktreeOf(workspace.path, original) ||
+    (await checkoutStatus(workspace)) !== initial
+  )
+    return "checkout changed during inspection";
   return null;
 }
 
@@ -184,7 +242,10 @@ async function cleanWorkspace(
       appId,
       workspaceKey: runtimeId,
       operation: "clean up idle chat workspace",
-      appResources: [readAppResource("app-path"), "repository-ref"],
+      appResources: [
+        readAppResource("app-path"),
+        readAppResource("repository-ref"),
+      ],
       workspaceResources: ["repository", "runtime"],
       signal,
       refuseWhenRecording: "clean up an idle workspace",
@@ -200,70 +261,69 @@ async function cleanWorkspace(
       );
       if (!release) return;
       try {
-        // Read before stopping, which drops the running entry's URL.
-        const ports = [getAppPort(runtimeId), ...getServedPorts(runtimeId)];
-        const running = runningApps.get(runtimeId);
-        if (running)
-          await stopAppByInfo(runtimeId, running, {
-            requireConfirmedExit: true,
-          });
-        // Paused, failed and dirty workspaces still benefit from stopping
-        // the preview. Keep their files and all pending integration state.
+        // Stop first, even for dirty, paused, failed or previously kept
+        // checkouts. Only disk reclamation depends on recoverability.
+        const shutdown = await stopPreviewForReclamation(id);
+        if (shutdown.kind === "failed") throw shutdown.error;
+        if (shutdown.kind === "possibly-running") return;
         if (
           workspace.integrationStatus !== "idle" &&
           workspace.integrationStatus !== "merged"
         )
           return;
-        // A detached descendant may outlive the wrapper, including after
-        // an earlier ten-minute preview GC or a restart of Dyad. A custom
-        // start command may serve away from the deterministic port.
-        for (const port of new Set(ports)) {
-          if ((await probePort(port, { failClosed: true })) === null) {
-            logger.debug(
-              `Keeping idle checkout for workspace ${id}: port ${port} is in use`,
-            );
-            return;
-          }
-        }
-        const original = await getOriginalAppPath(appId);
-        if (!original) return;
-        const reason = await keepReason(workspace, original);
-        if (reason) {
-          keptCheckouts.set(id, keepKey(workspace));
-          logger.info(`Keeping idle checkout for workspace ${id}: ${reason}`);
-          return;
-        }
-        const current = getWorkspaceById(id);
-        if (
-          signal?.aborted ||
-          !eligible(current, cutoff) ||
-          current.integrationStatus !== workspace.integrationStatus
-        )
-          return;
-        // Persist before removal. Recovery repairs a surviving checkout
-        // instead of ever resuming this as destructive manual deletion.
-        updateWorkspace(id, { status: "dormant" });
-        keptCheckouts.delete(id);
-        try {
-          await removeLinkedWorktree({
-            repositoryPath: original,
-            worktreePath: workspace.path,
-          });
-          // Every port it served on was just probed free. A restored
-          // checkout's preview records its own.
-          forgetServedPorts(runtimeId);
-          logger.info(`Freed idle checkout for workspace ${id}`);
-        } catch (error) {
-          await chatWorkspaceService.reconcileDormantCheckout(workspace);
-          throw error;
-        } finally {
-          publishWorkspaceChanged(appId);
-        }
+        if (signal?.aborted) return;
+        await reclaimCheckout(workspace, shutdown, cutoff, signal);
       } finally {
         release();
       }
     },
   );
+}
+
+// The caller retains the runtime and repository claims and the removal
+// reservation through the final check and filesystem operation.
+async function reclaimCheckout(
+  workspace: ChatWorkspaceRow,
+  shutdown: ConfirmedWorkspaceShutdown,
+  cutoff: Date,
+  signal?: AbortSignal,
+) {
+  const { appId, id } = workspace;
+  const original = await getOriginalAppPath(appId);
+  if (!original) return;
+  const reason = await keepReason(workspace, original);
+  if (reason) {
+    keptCheckouts.set(id, keepKey(workspace));
+    logger.info(`Keeping idle checkout for workspace ${id}: ${reason}`);
+    return;
+  }
+  const current = getWorkspaceById(id);
+  if (
+    signal?.aborted ||
+    !eligible(current, cutoff) ||
+    !shutdown.stillStopped() ||
+    current.branch !== workspace.branch ||
+    current.lastIntegratedCommit !== workspace.lastIntegratedCommit ||
+    current.integrationStatus !== workspace.integrationStatus
+  )
+    return;
+  // Persist before removal. Recovery repairs a surviving checkout
+  // instead of ever resuming this as destructive manual deletion.
+  updateWorkspace(id, { status: "dormant" });
+  keptCheckouts.delete(id);
+  try {
+    await removeLinkedWorktree({
+      repositoryPath: original,
+      worktreePath: workspace.path,
+    });
+    shutdown.checkoutRemoved();
+    logger.info(`Freed idle checkout for workspace ${id}`);
+  } catch (error) {
+    await chatWorkspaceService.reconcileDormantCheckout(workspace);
+    throw error;
+  } finally {
+    publishWorkspaceChanged(appId);
+  }
 }
 
 export async function cleanIdleWorkspaces(signal?: AbortSignal): Promise<void> {

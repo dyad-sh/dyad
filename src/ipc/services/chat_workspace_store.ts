@@ -171,6 +171,46 @@ export function initializeWorkspaceActivity(): void {
     .set({ lastActiveAt: new Date() })
     .where(isNull(chatWorkspaces.lastActiveAt))
     .run();
+  // Older checkouts have no record of the ports custom commands used.
+  // Don't assume one is safe to delete just because Dyad restarted.
+  const legacy = db
+    .select({
+      id: chatWorkspaces.id,
+      install: apps.installCommand,
+      start: apps.startCommand,
+    })
+    .from(chatWorkspaces)
+    .innerJoin(apps, eq(chatWorkspaces.appId, apps.id))
+    .where(isNull(chatWorkspaces.previewHistory))
+    .all();
+  if (legacy.length === 0) return;
+  db.transaction(() => {
+    for (const { id, install, start } of legacy) {
+      writeWorkspacePreviewHistory(id, {
+        ports: [],
+        pending: 0,
+        incomplete: !!install?.trim() && !!start?.trim(),
+      });
+    }
+  });
+}
+
+export function readWorkspacePreviewHistory(workspaceId: number) {
+  return db
+    .select({ history: chatWorkspaces.previewHistory })
+    .from(chatWorkspaces)
+    .where(eq(chatWorkspaces.id, workspaceId))
+    .get()?.history;
+}
+
+export function writeWorkspacePreviewHistory(
+  workspaceId: number,
+  previewHistory: NonNullable<ChatWorkspaceRow["previewHistory"]>,
+): void {
+  db.update(chatWorkspaces)
+    .set({ previewHistory })
+    .where(eq(chatWorkspaces.id, workspaceId))
+    .run();
 }
 
 export function recordWorkspaceActivity(workspaceId: number): void {
@@ -213,7 +253,13 @@ export function insertWorkspace(input: {
   });
   return db
     .insert(chatWorkspaces)
-    .values({ ...input, id, status: "creating", lastActiveAt: new Date() })
+    .values({
+      ...input,
+      id,
+      status: "creating",
+      lastActiveAt: new Date(),
+      previewHistory: { ports: [], pending: 0 },
+    })
     .returning()
     .get();
 }
@@ -225,6 +271,7 @@ export function updateWorkspace(
       ChatWorkspaceRow,
       | "status"
       | "lastIntegratedCommit"
+      | "setupSyncPending"
       | "validationJson"
       | "integrationStatus"
       | "integrationDetail"

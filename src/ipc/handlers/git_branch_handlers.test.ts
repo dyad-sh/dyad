@@ -12,6 +12,10 @@ const gitServiceMocks = vi.hoisted(() => ({
   stageAllAndCommitWithPreCommit: vi.fn(),
 }));
 
+vi.mock("@/ipc/services/chat_workspace_store", () => ({
+  listWorkspacesForApp: () => [],
+}));
+
 vi.mock("@/ipc/services/git_service", () => ({
   gitService: gitServiceMocks,
 }));

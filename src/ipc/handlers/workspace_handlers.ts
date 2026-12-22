@@ -9,6 +9,7 @@ import { getFilesRecursively } from "@/ipc/utils/file_utils";
 import { readAppFileForEditor } from "@/ipc/utils/bounded_text_file";
 import { safeJoin } from "@/ipc/utils/path_utils";
 import { normalizePath } from "../../../shared/normalizePath";
+import { acquireWorkspace } from "@/ipc/services/workspace_acquisition";
 import { chatWorkspaceRegistry } from "@/ipc/services/chat_workspace_registry";
 import {
   chatWorkspaceService,
@@ -21,7 +22,6 @@ import {
   getWorkspaceAppPath,
   getWorkspaceById,
   getOriginalAppPath,
-  recordWorkspaceActivity,
   isWorkspaceIntegrated,
   listWorkspacesForApp,
   readIntegrationState,
@@ -75,14 +75,17 @@ export function registerWorkspaceHandlers() {
           "Invalid workspace preview",
           DyadErrorKind.Validation,
         );
-      await chatWorkspaceService.restoreDormantWorkspace(id);
-      if (getWorkspaceById(id)?.status !== "active") {
+      const workspace = getWorkspaceById(id);
+      if (!workspace) {
         throw new DyadError(
           "Workspace preview is unavailable",
           DyadErrorKind.Precondition,
         );
       }
-      recordWorkspaceActivity(id);
+      // Preparation ends at the IPC boundary. The subsequent start checks
+      // this same runtime id again under its runtime claim.
+      const lease = await acquireWorkspace(workspace, "read");
+      lease.release();
     },
   );
 

@@ -281,6 +281,8 @@ export function PreviewPanel() {
       document.removeEventListener("visibilitychange", onVisibilityChange);
   }, []);
   // The panel stays mounted even when collapsed or showing another tab.
+  const showDormantPreview =
+    previewRuntime.dormant && runtimeAppId !== null && selectedAppId !== null;
   const workspacePreviewHidden =
     previewRuntime.isWorkspace &&
     (previewRuntime.dormant ||
@@ -358,16 +360,12 @@ export function PreviewPanel() {
               <PackageManagerWarningBanner />
               <NeonMigrationBanner />
               <SupabaseFunctionUpdateBanner />
-              {/* A session holds the app's lock and its isolated database no
-                  matter which tab is showing, and this bar is the only thing
-                  that says so and the only place it can be stopped — so it is
-                  mounted here, outside the tab switch, rather than inside one
-                  tab. The preview is the exception: PreviewIframe renders this
-                  same host under its browser header, so the bar sits below the
-                  preview toolbar instead of shoving it down. That branch only
-                  renders once Node is present, hence the second condition —
-                  otherwise the bar would vanish on the tab it started on. */}
-              {(previewMode !== "preview" || isNodeMissing) && (
+              {/* PreviewIframe hosts the controls under its browser header.
+                  Keep them reachable when another view replaces the iframe,
+                  including a dormant chat in the same recording session. */}
+              {(previewMode !== "preview" ||
+                isNodeMissing ||
+                showDormantPreview) && (
                 <RecordingBannerHost recorder={recorder} />
               )}
               <div className="flex-1 overflow-y-auto">
@@ -419,9 +417,7 @@ export function PreviewPanel() {
                     }}
                   />
                 ) : previewMode === "preview" ? (
-                  previewRuntime.dormant &&
-                  runtimeAppId !== null &&
-                  selectedAppId !== null ? (
+                  showDormantPreview ? (
                     <DormantPreview
                       key={runtimeAppId}
                       runtimeAppId={runtimeAppId}

@@ -22,7 +22,10 @@ import { getGitUncommittedFiles } from "../utils/git_utils";
 import { gitService } from "../services/git_service";
 import { settleE2eTestCleanupsForApp } from "../services/e2e_test_cleanup_queue";
 import { chatWorkspaceService } from "../services/chat_workspace_service";
-import { getActiveWorkspaceForChat } from "../services/chat_workspace_store";
+import {
+  getWorkspaceForChat,
+  updateWorkspace,
+} from "../services/chat_workspace_store";
 import { workspaceRuntimeId } from "../../../shared/workspace_runtime_id";
 
 const logger = log.scope("template_handlers");
@@ -176,6 +179,19 @@ export function registerTemplateHandlers() {
 
   createTypedHandler(templateContracts.applyAppTemplate, async (_, params) => {
     const { appId, templateId, chatId } = params;
+
+    // Mark the chat while still holding the app repository claim. A cleanup
+    // queued ahead of the sync below can remove even an active checkout.
+    const templateApplied = () => {
+      const workspace = chatId ? getWorkspaceForChat(chatId) : undefined;
+      if (
+        workspace?.appId === appId &&
+        (workspace.status === "active" || workspace.status === "dormant")
+      ) {
+        updateWorkspace(workspace.id, { setupSyncPending: true });
+      }
+      return { applied: true, needsRestart: true };
+    };
 
     const result = await appOperationCoordinator.run(
       {
@@ -361,7 +377,7 @@ export function registerTemplateHandlers() {
             );
           }
 
-          return { applied: true, needsRestart: true };
+          return templateApplied();
         }
 
         // In-place branch (imported apps OR slug already matches existing path).
@@ -404,7 +420,7 @@ export function registerTemplateHandlers() {
           }
         }
 
-        return { applied: true, needsRestart: true };
+        return templateApplied();
       },
     );
 
@@ -420,8 +436,16 @@ export function registerTemplateHandlers() {
     // starts it on demand (with a fresh install) the next time anything
     // previews the app's folder.
     const workspace =
-      result.applied && chatId ? getActiveWorkspaceForChat(chatId) : undefined;
-    if (!workspace || !chatId) return { ...result, runtimeAppId: appId };
+      result.applied && chatId ? getWorkspaceForChat(chatId) : undefined;
+    if (workspace?.appId !== appId || !chatId)
+      return { ...result, runtimeAppId: appId };
+    if (workspace.status !== "active") {
+      return {
+        ...result,
+        needsRestart: false,
+        runtimeAppId: workspaceRuntimeId(workspace.id),
+      };
+    }
     const syncedRuntimeId =
       await chatWorkspaceService.synchronizeIdleWorkspace(chatId);
     if (syncedRuntimeId !== null) {

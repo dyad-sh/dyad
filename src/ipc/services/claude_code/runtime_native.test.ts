@@ -507,6 +507,32 @@ describe("native Claude Code turns", () => {
     expect(asked).toBe(0);
   }, 30_000);
 
+  it("does not wait forever for the CLI to confirm Dyad's hooks", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
+    directories.push(directory);
+    const events: CliEvent[] = [];
+    await expect(
+      runClaudeTurn({
+        cwd: directory,
+        prompt: "start a watcher",
+        model: "sonnet",
+        sessionId: "session-silent-cli",
+        resume: false,
+        signal: new AbortController().signal,
+        mcpConfigPath: path.join(directory, "mcp.json"),
+        native: { ...native, hookConfirmationTimeoutMs: 300 },
+        command: {
+          executable: process.execPath,
+          args: [fakeCli, "--fake-ignore-initialize"],
+        },
+        onEvent: async (event) => {
+          events.push(event);
+        },
+      }),
+    ).rejects.toThrow(/did not confirm Dyad's checks/);
+    expect(events).toEqual([]);
+  }, 30_000);
+
   it("returns an error response when a control handler fails", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
     directories.push(directory);

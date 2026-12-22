@@ -269,6 +269,8 @@ export async function nativeToolsDeniedByClaudeSettings(
 /** How long the CLI waits for a Dyad hook: a PostToolUse hook may deploy
  * Supabase functions, which can take minutes. */
 export const NATIVE_HOOK_TIMEOUT_SECONDS = 600;
+/** Generous, since a cold start can be slow on Windows or with antivirus. */
+const HOOK_CONFIRMATION_TIMEOUT_MS = 60_000;
 
 export const NATIVE_HARNESS_MIN_VERSION = "2.1.325";
 
@@ -618,6 +620,8 @@ export interface NativeTurnOptions {
   hooks: Record<string, string[]>;
   /** Seconds the CLI waits for each Dyad hook answer. */
   hookTimeoutSeconds?: number;
+  /** How long Dyad waits for the CLI to confirm its hooks. */
+  hookConfirmationTimeoutMs?: number;
   /** Extra readable folders (referenced apps). Dyad's PreToolUse guard still
    * blocks file-tool edits inside other Dyad apps. */
   addDirs?: string[];
@@ -796,6 +800,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
       return true;
     };
     const initializeId = turn.native ? randomUUID() : undefined;
+    let confirmationTimer: ReturnType<typeof setTimeout> | undefined;
     const sendPrompt = () =>
       writeLine({
         type: "user",
@@ -903,7 +908,8 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
                 DyadErrorKind.Precondition,
               );
             }
-            sendPrompt();
+            clearTimeout(confirmationTimer);
+            if (!turn.signal.aborted) sendPrompt();
             return;
           }
           recordClaudeUsageLimits(parsed, usageGeneration);
@@ -1023,6 +1029,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
       if (interruptTimer) clearTimeout(interruptTimer);
       if (outputTimer) clearTimeout(outputTimer);
       if (resultStopTimer) clearTimeout(resultStopTimer);
+      clearTimeout(confirmationTimer);
       cliExited = true;
       for (const controller of controlRequests.values())
         controller.abort(new Error("Claude Code exited"));
@@ -1069,7 +1076,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     });
     turn.signal.addEventListener("abort", abort, { once: true });
     if (turn.signal.aborted) abort();
-    if (turn.native && initializeId)
+    if (turn.native && initializeId) {
       // Register Dyad's hooks before the first message so they cover
       // every tool call. The user's own hooks still run alongside them.
       // The message is sent once the CLI confirms them.
@@ -1097,7 +1104,15 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
           ),
         },
       });
-    else sendPrompt();
+      confirmationTimer = setTimeout(() => {
+        if (turn.signal.aborted) return;
+        failure ??= new DyadError(
+          "Claude Code did not confirm Dyad's checks for file edits and commands, so the turn did not start. Try again, or update Claude Code if this keeps happening.",
+          DyadErrorKind.Precondition,
+        );
+        abort();
+      }, turn.native.hookConfirmationTimeoutMs ?? HOOK_CONFIRMATION_TIMEOUT_MS);
+    } else sendPrompt();
   });
 }
 

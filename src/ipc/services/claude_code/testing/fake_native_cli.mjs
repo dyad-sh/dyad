@@ -189,6 +189,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     event.type === "control_request" &&
     event.request?.subtype === "initialize"
   ) {
+    // --fake-ignore-initialize: never answer, like a stuck CLI.
+    if (args.includes("--fake-ignore-initialize")) return;
     // --fake-reject-hooks: answer as the CLI does for a hook format it does
     // not accept.
     if (args.includes("--fake-reject-hooks")) {

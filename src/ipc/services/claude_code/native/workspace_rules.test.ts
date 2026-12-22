@@ -446,6 +446,32 @@ describe("native workspace rules", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "redacts another app's .env upload stored in a folder of this app",
+    async () => {
+      // The other app's .dyad/media links into this app's uploads folder.
+      const uploads = path.join(workspace.appPath, "uploads");
+      const other = path.join(root, "apps", "other");
+      await mkdir(uploads, { recursive: true });
+      await mkdir(path.join(other, ".dyad"), { recursive: true });
+      await writeFile(path.join(uploads, "def456"), "API_KEY=sk_shared_1\n");
+      await symlink(uploads, getDyadMediaDir(other));
+      await appendAttachmentManifestEntries(other, [
+        {
+          logicalName: ".env",
+          originalName: ".env",
+          storedFileName: "def456",
+          mimeType: "text/plain",
+          sizeBytes: 20,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      const read = await refusal("Read", { file_path: "uploads/def456" });
+      expect(read).toMatch(/Dyad keeps .env values out/);
+      expect(read).not.toContain("sk_shared_1");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "redacts an uploaded .env file reached through a linked folder",
     async () => {
       const media = getDyadMediaDir(workspace.appPath);

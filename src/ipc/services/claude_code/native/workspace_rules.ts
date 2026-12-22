@@ -534,23 +534,53 @@ async function inUserSkills(
 // Case-insensitive, as Windows and macOS paths are.
 const MEDIA_FILE = /^(.*)[\\/]\.dyad[\\/]media[\\/]/i;
 
+/** Looked up once per tool call: each app's list of uploaded .env files,
+ * and the apps whose `.dyad/media` folder is a link. */
+interface UploadLookups {
+  lists: Map<string, Promise<Set<string>>>;
+  linked?: Promise<LinkedMediaFolder[]>;
+}
+
+interface LinkedMediaFolder {
+  app: string;
+  media: string;
+  /** Where the link leads. */
+  real: string;
+}
+
 /**
  * Uploaded files are stored under a hash, so an uploaded .env file is known
  * only from its app's attachment list. Any Dyad app's uploads count.
- * `lists` caches each app's list across calls.
  */
 async function isStoredDotenvUpload(
   workspace: NativeWorkspaceContext,
   file: string,
-  lists = new Map<string, Promise<Set<string>>>(),
+  lookups: UploadLookups = { lists: new Map() },
 ): Promise<boolean> {
   const media = MEDIA_FILE.exec(file);
-  const found = media
-    ? { app: media[1], stored: file }
-    : await viaLinkedMediaFolder(workspace, file);
-  if (!found) return false;
-  const { app, stored } = found;
-  if (!dotenvRoots(workspace).some((root) => isInside(app, root))) return false;
+  // Several apps' media folders may link to the same folder.
+  const candidates = media
+    ? [{ app: media[1], stored: file }]
+    : (await linkedMediaFolders(workspace, lookups))
+        .filter(({ real }) => isInside(file, real))
+        .map(({ app, media, real }) => ({
+          app,
+          stored: path.join(media, path.relative(real, file)),
+        }));
+  for (const { app, stored } of candidates)
+    if (
+      dotenvRoots(workspace).some((root) => isInside(app, root)) &&
+      (await storedDotenvUploads(app, lookups.lists)).has(comparable(stored))
+    )
+      return true;
+  return false;
+}
+
+/** The stored paths of an app's uploaded .env files. */
+function storedDotenvUploads(
+  app: string,
+  lists: Map<string, Promise<Set<string>>>,
+): Promise<Set<string>> {
   const key = comparable(app);
   let list = lists.get(key);
   if (!list) {
@@ -566,41 +596,31 @@ async function isStoredDotenvUpload(
       );
     lists.set(key, list);
   }
-  return (await list).has(comparable(stored));
+  return list;
 }
 
-/** For an app whose `.dyad/media` folder is a link to another folder in
- * the app, `file` spelled under `.dyad/media` when it is in that folder. */
-async function viaLinkedMediaFolder(
+/** The apps whose `.dyad/media` folder is a link, with where it leads. */
+function linkedMediaFolders(
   workspace: NativeWorkspaceContext,
-  file: string,
-): Promise<{ app: string; stored: string } | undefined> {
-  for (const { app, media, real } of await linkedMediaFolders(workspace, file))
-    if (isInside(file, real))
-      return { app, stored: path.join(media, path.relative(real, file)) };
-  return undefined;
-}
-
-/** The `.dyad/media` folders that are links, with where they lead, of the
- * apps that contain `near` or are inside it. */
-async function linkedMediaFolders(
-  workspace: NativeWorkspaceContext,
-  near: string,
-): Promise<{ app: string; media: string; real: string }[]> {
-  const found = [];
-  for (const app of new Set([
-    workspace.appPath,
-    workspace.repairRepositoryPath,
-    workspace.originalAppPath,
-    ...workspace.otherAppPaths,
-    ...workspace.referencedApps.values(),
-  ])) {
-    if (!app || !(isInside(near, app) || isInside(app, near))) continue;
-    const media = getDyadMediaDir(app);
-    const real = await realpath(media).catch(() => undefined);
-    if (real && !isInside(real, media)) found.push({ app, media, real });
-  }
-  return found;
+  lookups: UploadLookups,
+): Promise<LinkedMediaFolder[]> {
+  const apps = new Set(
+    [
+      workspace.appPath,
+      workspace.repairRepositoryPath,
+      workspace.originalAppPath,
+      ...workspace.otherAppPaths,
+      ...workspace.referencedApps.values(),
+    ].filter((app): app is string => app !== undefined),
+  );
+  lookups.linked ??= Promise.all(
+    [...apps].map(async (app) => {
+      const media = getDyadMediaDir(app);
+      const real = await realpath(media).catch(() => undefined);
+      return real && !isInside(real, media) ? [{ app, media, real }] : [];
+    }),
+  ).then((found) => found.flat());
+  return lookups.linked;
 }
 
 async function readDotenvRefusal(
@@ -660,7 +680,8 @@ async function grepRefusal(
       : listed;
   };
   // Uploads are stored under .dyad, unless that folder is a link.
-  const linkedMedia = (await linkedMediaFolders(workspace, target)).map(
+  const lookups: UploadLookups = { lists: new Map() };
+  const linkedMedia = (await linkedMediaFolders(workspace, lookups)).map(
     (folder) => folder.real,
   );
   const result = await matchedFiles(
@@ -683,7 +704,6 @@ async function grepRefusal(
   const root = (await stat(target).catch(() => undefined))?.isDirectory()
     ? target
     : path.dirname(target);
-  const lists = new Map<string, Promise<Set<string>>>();
   const dotenv: string[] = [];
   for (const name of result.files) {
     const file = realFile(name);
@@ -704,7 +724,7 @@ async function grepRefusal(
       continue;
     if (
       names(file).some(isDotenvFilePath) ||
-      (await isStoredDotenvUpload(workspace, file, lists))
+      (await isStoredDotenvUpload(workspace, file, lookups))
     )
       dotenv.push(file);
   }

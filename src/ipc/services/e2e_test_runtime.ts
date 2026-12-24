@@ -629,6 +629,8 @@ async function waitForReady({
           }
         }
       }
+      // The last request can outlast the window, so check once more.
+      assertStillStarting();
       return answered;
     }
     await delay(SERVER_READY_POLL_MS, signal);

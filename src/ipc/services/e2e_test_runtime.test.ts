@@ -529,6 +529,46 @@ describe("startE2eTestRuntime port recovery", () => {
   }, 60_000);
 });
 
+describe("startE2eTestRuntime readiness confirmation", () => {
+  it("notices a port clash announced while the last request is waiting", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dyad-e2e-confirm-"));
+    // Answers at first, then holds a request past the confirmation window and
+    // announces the clash in the meantime.
+    fs.writeFileSync(
+      path.join(root, "server.mjs"),
+      `import http from "node:http";
+const port = Number(process.argv[2]);
+let homeRequests = 0;
+http
+  .createServer((request, response) => {
+    if (request.url === "/" && ++homeRequests === 2) {
+      console.log(\`Port \${port} is in use, trying another one...\`);
+      setTimeout(() => response.end("late"), 1_500);
+      return;
+    }
+    response.end("not the sandbox");
+  })
+  .listen(port, "127.0.0.1");
+`,
+    );
+    let runtime: Awaited<ReturnType<typeof startE2eTestRuntime>> | undefined;
+    try {
+      await expect(
+        startE2eTestRuntime({
+          workspacePath: root,
+          installCommand: NO_OP_INSTALL_COMMAND,
+          startCommand: `"${process.execPath}" server.mjs {port}`,
+        }).then((started) => {
+          runtime = started;
+        }),
+      ).rejects.toThrow("couldn't get a free port");
+    } finally {
+      await runtime?.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
 describe("startE2eTestRuntime port accounting", () => {
   it("hands the port back when start-command construction throws", async () => {
     // The pnpm version probe runs between the allocation and the try/catch that

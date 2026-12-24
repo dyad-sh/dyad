@@ -26,7 +26,7 @@ import {
 } from "@/ipc/utils/socket_firewall";
 
 const logger = log.scope("e2e_test_runtime");
-const SERVER_READY_TIMEOUT_MS = 120_000;
+const SERVER_READY_TIMEOUT_MS = 300_000;
 /**
  * Budget when the spawned command installs before it serves. A custom app's
  * install step runs inside the same shell command, so it spends the readiness

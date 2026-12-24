@@ -1884,6 +1884,27 @@ describe("executeApp", () => {
     await expect(appRuntimeService.waitForReady(42)).resolves.toBeUndefined();
   });
 
+  it("keeps waiting for a preview that takes over two minutes to start", async () => {
+    vi.useFakeTimers();
+    try {
+      runningApps.set(42, {
+        process: null,
+        processId: 1,
+        mode: "host",
+        lastViewedAt: 0,
+      });
+      const readiness = appRuntimeService.waitForReady(42);
+      // Handled up front, so an early timeout fails the assertion below.
+      readiness.catch(() => {});
+      await vi.advanceTimersByTimeAsync(4 * 60 * 1_000);
+      runningApps.get(42)!.proxyUrl = "http://app-42.localhost:42142";
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(readiness).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("discards a late proxy callback from a replaced process", async () => {
     const terminate = vi.fn();
     let onStarted: ((proxyUrl: string) => void) | undefined;

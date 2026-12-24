@@ -11,7 +11,7 @@
  * `src/worker/proxy_server.js` — a file that does not exist. `startProxy`
  * only logs the resulting Worker `error` event, so `onStarted` never fires,
  * `runningApps.get(appId).proxyUrl` stays undefined, and every
- * `waitForAppReady` burns its full timeout (120s for restart, 600s for
+ * `waitForAppReady` burns its full timeout (300s for restart, 600s for
  * rebuild) before failing.
  *
  * This module returns a drop-in module shape with the identical contract but
@@ -43,7 +43,7 @@ import {
 
 /**
  * Marker property set on the replacement `startProxy`, so the harness can
- * detect a missing `vi.mock` immediately instead of stalling for two minutes
+ * detect a missing `vi.mock` immediately instead of stalling for five minutes
  * inside `waitForAppReady`.
  */
 export const HEADLESS_PROXY_MARKER = "__dyadHeadlessProxy" as const;

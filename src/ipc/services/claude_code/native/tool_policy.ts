@@ -71,6 +71,7 @@ export const NATIVE_TOOLS_KEPT_OFF: Readonly<Record<string, string>> = {
   ReportFindings: "reports to Claude Code's own review screen",
   DesignSync: "syncs with a design tool outside the app",
   SendFeedback: "drafts a report for Claude Code's /feedback screen",
+  SavePlugin: "uploads a Claude Code plugin to the user's claude.ai account",
   WebFetch: "Dyad's web_fetch covers it",
   MultiEdit: "Edit covers it",
   LS: "Glob covers it",

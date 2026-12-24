@@ -49,8 +49,9 @@ test("real Claude subscription with native tools: Bash, Edit, cards, preview, co
     po.page.getByRole("button", { name: /Search & Replace .*App\.tsx/ }),
   ).toBeVisible();
   // Dyad committed both changes as one version (with its own .dyad/ ignore
-  // line on an app's first Agent turn).
-  await expect(po.page.getByText(/\(\d+ files changed\)/)).toBeVisible();
+  // line on an app's first Agent turn). The version's own title varies: it is
+  // the chat summary when Claude sets one.
+  await expect(po.page.getByText(/^Modified files/)).toBeVisible();
   await expect(
     po.page.getByRole("button", { name: /^A native-e2e\.txt/ }),
   ).toBeVisible();

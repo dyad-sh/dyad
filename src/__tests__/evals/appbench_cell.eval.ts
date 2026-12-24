@@ -50,7 +50,7 @@ vi.mock("electron", async () => {
 
 // Production resolves the preview proxy worker relative to the packaged
 // bundle; under vitest that path does not exist, so every readiness wait would
-// stall to its 120s/600s timeout. Point it at the real worker file.
+// stall to its 300s/600s timeout. Point it at the real worker file.
 vi.mock("@/ipc/utils/start_proxy_server", async () => {
   const { createHeadlessProxyModule } =
     await import("@/testing/headless_proxy_server");

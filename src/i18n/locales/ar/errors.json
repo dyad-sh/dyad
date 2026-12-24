@@ -1,0 +1,10 @@
+{
+  "unknown": "حدث خطأ غير معروف",
+  "failedToCreate": "فشل الإنشاء: {{error}}",
+  "failedToUpdate": "فشل التحديث: {{error}}",
+  "failedToDelete": "فشل الحذف: {{error}}",
+  "failedToLoad": "فشل التحميل: {{error}}",
+  "networkError": "حدث خطأ في الشبكة. يرجى التحقق من اتصالك.",
+  "copyError": "نسخ رسالة الخطأ",
+  "errorOccurred": "حدث خطأ"
+}

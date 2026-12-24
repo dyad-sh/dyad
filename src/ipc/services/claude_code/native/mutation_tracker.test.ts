@@ -18,6 +18,24 @@ import {
 } from "./mutation_tracker";
 
 describe("functionFingerprint", () => {
+  it("changes when text moves between a file's name and its contents", async () => {
+    const appPath = await mkdtemp(path.join(tmpdir(), "dyad-fingerprint-"));
+    try {
+      const dir = path.join(appPath, "supabase", "functions", "hello");
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, "a"), "bc");
+      const before = await functionFingerprint(appPath, "hello");
+      await unlink(path.join(dir, "a"));
+      await writeFile(path.join(dir, "ab"), "c");
+      const after = await functionFingerprint(appPath, "hello");
+      expect(before).toBeDefined();
+      expect(after).toBeDefined();
+      expect(after).not.toBe(before);
+    } finally {
+      await rm(appPath, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.platform === "win32")(
     "changes when a symlinked file points at other contents",
     async () => {
@@ -165,6 +183,32 @@ describe("native change tracking", () => {
       "Claude Code",
       { sinceCommit: "c0" },
     );
+  });
+
+  it("does not count pre-commit's staging as an edit, but checks its files", async () => {
+    const { git, ctx, deps, tracker } = setup();
+    await tracker.start();
+    git.tree = "edited";
+    await tracker.afterTool("Edit", { file_path: "src/App.tsx" });
+    expect(deps.trackMutation).toHaveBeenCalledTimes(1);
+    git.tree = "staged";
+    Object.assign(ctx, { preCommitGitStateFingerprintAtLastRun: "staged" });
+    await tracker.afterPreCommit();
+    tracker.markDirty();
+    await tracker.flush();
+    expect(deps.trackMutation).toHaveBeenCalledTimes(1);
+    expect(deps.scheduleSideEffects).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts an edit made after pre-commit took its snapshot", async () => {
+    const { git, ctx, deps, tracker } = setup();
+    await tracker.start();
+    Object.assign(ctx, { preCommitGitStateFingerprintAtLastRun: "staged" });
+    git.tree = "staged, then edited";
+    await tracker.afterPreCommit();
+    tracker.markDirty();
+    await tracker.flush();
+    expect(deps.trackMutation).toHaveBeenCalledTimes(1);
   });
 
   it("ignores edits outside the app", async () => {

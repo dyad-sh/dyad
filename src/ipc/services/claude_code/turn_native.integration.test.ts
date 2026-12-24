@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { readFile, writeFile } from "node:fs/promises";
+import { fetch as undiciFetch } from "undici";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { getUserDataPath } from "@/paths/paths";
 import {
@@ -9,6 +12,7 @@ import {
 } from "@/testing/hybrid_chat_harness";
 import { h } from "@/testing/hybrid.setup";
 import { chatWorkspaces, chats, messages } from "@/db/schema";
+import { execGit } from "@/ipc/utils/git_utils";
 import { runningApps } from "@/ipc/utils/process_manager";
 import { workspaceRuntimeId } from "../../../../shared/workspace_runtime_id";
 import { writeSettings } from "@/main/settings";
@@ -588,6 +592,48 @@ it("moves a native chat into its own worktree without losing the session or its 
   });
   // Held while the command ran, released with its result.
   expect(busy).toEqual([true, false]);
+});
+
+it("records that pre-commit checked the final edits, although it stages them", async () => {
+  writeSettings({ enableWorktreeIsolation: true });
+  const hooks = path.join(harness.appDir, ".git", "hooks");
+  const hook = path.join(hooks, "pre-commit");
+  await mkdir(hooks, { recursive: true });
+  await writeFile(hook, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  let output = "";
+  let cwd = "";
+  calls.during.mockImplementationOnce(async (turn: BackendTurn) => {
+    cwd = turn.cwd;
+    const { url, headers } = JSON.parse(
+      await readFile(turn.mcpConfigPath, "utf8"),
+    ).mcpServers.dyad;
+    const client = new Client({ name: "test", version: "1" });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(url), {
+        fetch: undiciFetch as unknown as typeof fetch,
+        requestInit: { headers },
+      }),
+    );
+    try {
+      output = JSON.stringify(
+        await client.callTool({ name: "run_pre_commit", arguments: {} }),
+      );
+    } finally {
+      await client.close();
+    }
+  });
+  try {
+    const chatId = await ipc.chat.createChat({
+      appId: harness.appId,
+      initialChatMode: "local-agent",
+    });
+    await harness.streamChat("Write a file and check it", { chatId });
+    expect(output).toContain("Pre-commit passed");
+    const { stdout } = await execGit(["log", "-1", "--format=%B"], cwd);
+    expect(stdout).toContain("Checks: pre-commit checks passed");
+  } finally {
+    await rm(hook, { force: true });
+  }
 });
 
 it("keeps the card of a command that was running when the user stopped the turn", async () => {

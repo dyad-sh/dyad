@@ -57,7 +57,13 @@ export async function functionFingerprint(
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) await visit(full);
       else if (entry.isFile() || entry.isSymbolicLink())
-        hash.update(path.relative(root, full)).update(await readFile(full));
+        // Each part goes with its length, so text cannot move between a
+        // file's name and its contents without changing the fingerprint.
+        for (const part of [
+          Buffer.from(path.relative(root, full)),
+          await readFile(full),
+        ])
+          hash.update(`${part.length}:`).update(part);
     }
   };
   try {
@@ -121,6 +127,9 @@ export function createNativeMutationTracker(
   let startFunctionEntries: Set<string> | undefined;
   /** HEAD plus working-tree fingerprint at the last check. */
   let lastState: string | undefined;
+  let lastHead: string | undefined;
+  /** The state Dyad's pre-commit tool left, until the next check. */
+  let preCommitState: string | undefined;
   /** Set when a tool may have changed files since the last check. */
   let dirty = false;
   /** An edit hook already counted the change the next check will see. */
@@ -152,6 +161,8 @@ export function createNativeMutationTracker(
       return !relative.startsWith("..") && !path.isAbsolute(relative);
     });
 
+  const stateOf = (head: string | undefined, fingerprint: string) =>
+    `${head ?? ""}:${fingerprint}`;
   const readState = async (phase: "before" | "after") => {
     const [head, fingerprint] = await Promise.all([
       deps.readHead(ctx.appPath),
@@ -159,8 +170,7 @@ export function createNativeMutationTracker(
     ]);
     return {
       head,
-      state:
-        fingerprint === undefined ? undefined : `${head ?? ""}:${fingerprint}`,
+      state: fingerprint === undefined ? undefined : stateOf(head, fingerprint),
     };
   };
 
@@ -173,9 +183,14 @@ export function createNativeMutationTracker(
     // When Git cannot tell, assume a change: a missed checkpoint or deploy is
     // worse than a redundant one.
     const changed = counted || state === undefined || state !== lastState;
+    // Pre-commit stages the files, which changes the state but is no edit,
+    // and counts what its hook changed itself.
+    const fromPreCommit = state !== undefined && state === preCommitState;
+    preCommitState = undefined;
     lastState = state;
+    lastHead = head;
     if (!changed) return undefined;
-    if (!counted) track(true);
+    if (!counted && !fromPreCommit) track(true);
     try {
       const note = await deps.scheduleSideEffects(
         ctx,
@@ -375,6 +390,7 @@ export function createNativeMutationTracker(
       );
       startHead = start.head;
       lastState = start.state;
+      lastHead = start.head;
       startFunctionEntries = ctx.supabaseProjectId
         ? await deps.functionEntries(ctx.appPath, "before")
         : undefined;
@@ -437,9 +453,14 @@ export function createNativeMutationTracker(
       });
       return [note, deployed].filter(Boolean).join("\n") || undefined;
     },
-    /** After Dyad's pre-commit tool, which deletes the deployments of the
+    /** After Dyad's pre-commit tool. It stages the files, which the next
+     * check must not count as an edit, and deletes the deployments of the
      * functions its hooks removed: putting one back must deploy it again. */
     async afterPreCommit(): Promise<void> {
+      // The tool's own snapshot, not a new one: an edit made since must count.
+      const fingerprint = ctx.preCommitGitStateFingerprintAtLastRun;
+      preCommitState =
+        fingerprint === undefined ? undefined : stateOf(lastHead, fingerprint);
       const known = new Set([
         ...deployedFingerprints.keys(),
         ...(startFunctionEntries ?? []),

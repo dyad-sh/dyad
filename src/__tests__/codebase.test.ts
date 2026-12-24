@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -188,6 +188,60 @@ describe("extractCodebase", () => {
     expect(result.totalFileCount).toBe(2);
     expect(result.sizeStats).toEqual({ fileCount: 2, totalBytes: 26 });
     expect(readFileSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("extractCodebase file reads", () => {
+  let appDir: string;
+
+  beforeEach(async () => {
+    appDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "codebase-"));
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await fs.promises.rm(appDir, { recursive: true, force: true });
+  });
+
+  it("limits how many files are open at once, even after failed reads", async () => {
+    const names = Array.from({ length: 250 }, (_, i) => `file-${i}.ts`);
+    await Promise.all(
+      names.map((name) => fs.promises.writeFile(path.join(appDir, name), name)),
+    );
+    vi.mocked(gitListFilesNative).mockResolvedValue(names);
+    const realReadFile = fs.promises.readFile;
+    let open = 0;
+    let maxOpen = 0;
+    let failReads = true;
+    vi.spyOn(fs.promises, "readFile").mockImplementation((async (
+      ...args: Parameters<typeof realReadFile>
+    ) => {
+      open++;
+      maxOpen = Math.max(maxOpen, open);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        if (failReads) throw new Error("unreadable");
+        return await realReadFile(...args);
+      } finally {
+        open--;
+      }
+    }) as typeof realReadFile);
+    const extract = () =>
+      extractCodebase({
+        appPath: appDir,
+        chatContext: { contextPaths: [], smartContextAutoIncludes: [] },
+      });
+
+    await extract();
+    failReads = false;
+    // Two at once share the limit, and a failed read must have freed its slot.
+    const results = await Promise.all([extract(), extract()]);
+
+    expect(maxOpen).toBe(100);
+    for (const { files } of results) {
+      expect(files).toHaveLength(names.length);
+      expect(files.every((file) => file.content === file.path)).toBe(true);
+    }
   });
 });
 

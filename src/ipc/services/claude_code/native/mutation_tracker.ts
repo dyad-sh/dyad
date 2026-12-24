@@ -229,7 +229,13 @@ export function createNativeMutationTracker(
   };
 
   const flush = (): Promise<string | undefined> => {
-    flushing ??= flushOnce().finally(() => {
+    if (flushing) {
+      if (!dirty) return flushing;
+      // The running check may have read Git before the latest change, so
+      // that change gets a check of its own.
+      return flushing.then(flush, flush);
+    }
+    flushing = flushOnce().finally(() => {
       flushing = undefined;
     });
     return flushing;
@@ -484,8 +490,8 @@ export function createNativeMutationTracker(
     markDirty() {
       dirty = true;
     },
-    /** Schedule side effects for everything changed so far. Callers share one
-     * in-flight check. */
+    /** Schedule side effects for everything changed so far. Callers share an
+     * in-flight check unless something may have changed since it began. */
     flush,
     notes(): readonly string[] {
       return notes;

@@ -265,6 +265,34 @@ describe("native change tracking", () => {
     expect(ctx.pendingFunctionDeploys).toEqual([]);
   });
 
+  it("deploys an edit made while a parallel command's check is running", async () => {
+    const { git, ctx, deps, tracker } = setup({ supabase: true });
+    deps.scheduleSideEffects.mockImplementation(async () => {
+      if (git.tree === "edited") ctx.pendingFunctionDeploys.push("hello");
+      return undefined;
+    });
+    await tracker.start();
+    let finishCheck = () => {};
+    const held = new Promise<void>((resolve) => {
+      finishCheck = resolve;
+    });
+    // The command's check reads Git before the edit, and is slow to return.
+    deps.fingerprint.mockImplementationOnce(async () => {
+      const tree = git.tree;
+      await held;
+      return tree;
+    });
+    const command = tracker.afterTool("Bash", { command: "ls" });
+    git.tree = "edited";
+    const upload = tracker.afterTool("Edit", {
+      file_path: "supabase/functions/hello/index.ts",
+    });
+    finishCheck();
+    await command;
+    expect(await upload).toContain("deployed the Supabase function(s) hello");
+    expect(deps.deployFunctions).toHaveBeenCalledTimes(1);
+  });
+
   it("stops waiting to deploy when the hook's call ends", async () => {
     const { git, ctx, deps, tracker } = setup({ supabase: true });
     deps.scheduleSideEffects.mockImplementation(async () => {

@@ -97,14 +97,15 @@ export const NATIVE_FILE_READ_TOOLS = new Set(["Read", "Grep", "Glob", "LS"]);
 export const NATIVE_SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
 
 /**
- * A shell command, or a tool from an MCP server the user set up (not Dyad's
- * own): either may change files without saying which, so Git decides.
+ * A shell command, or a tool from an MCP server or Dyad plugin the user set up
+ * (not Dyad's own tools): any may change files without saying which, so Git
+ * decides. Plugins share Dyad's MCP server, as `mcp__dyad__<plugin>__<tool>`.
  */
 export function mayChangeFilesUntracked(toolName: string): boolean {
-  return (
-    NATIVE_SHELL_TOOLS.has(toolName) ||
-    (toolName.startsWith("mcp__") && !toolName.startsWith("mcp__dyad__"))
-  );
+  if (NATIVE_SHELL_TOOLS.has(toolName)) return true;
+  if (!toolName.startsWith("mcp__")) return false;
+  const dyadTool = /^mcp__dyad__(.+)$/.exec(toolName)?.[1];
+  return !dyadTool || !Object.hasOwn(DYAD_TOOL_NATIVE_POLICY, dyadTool);
 }
 
 /**

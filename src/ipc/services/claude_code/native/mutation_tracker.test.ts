@@ -169,6 +169,14 @@ describe("native change tracking", () => {
     expect(deps.trackMutation).toHaveBeenCalledTimes(1);
   });
 
+  it("checks for changes after a Dyad plugin's tool", async () => {
+    const { git, deps, tracker } = setup();
+    await tracker.start();
+    git.tree = "plugin edit";
+    await tracker.afterTool("mcp__dyad__filesystem__write_file", {});
+    expect(deps.trackMutation).toHaveBeenCalledTimes(1);
+  });
+
   it("sees a change Claude committed itself and scans files since the start", async () => {
     const { git, deps, tracker } = setup({ supabase: true });
     await tracker.start();

@@ -214,6 +214,33 @@ http.createServer((_request, response) => response.end("sandbox"))
     }
   });
 
+  it("accepts a server that takes over a second to answer", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dyad-e2e-slow-"));
+    fs.writeFileSync(
+      path.join(root, "server.mjs"),
+      `import http from "node:http";
+const port = Number(process.argv[2]);
+http
+  .createServer((_request, response) =>
+    setTimeout(() => response.end("sandbox"), 1_500))
+  .listen(port, "127.0.0.1");
+`,
+    );
+    let runtime: Awaited<ReturnType<typeof startE2eTestRuntime>> | undefined;
+    try {
+      runtime = await startE2eTestRuntime({
+        workspacePath: root,
+        installCommand: NO_OP_INSTALL_COMMAND,
+        startCommand: `"${process.execPath}" server.mjs {port}`,
+        signal: AbortSignal.timeout(20_000),
+      });
+      expect(runtime.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    } finally {
+      await runtime?.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("confirms the stop from the port, not from the wrapper shell's exit", async () => {
     // `killProcess` usually leaves the wrapper shell already exited, so the
     // root's fate says nothing — and a server that outlived it is what makes

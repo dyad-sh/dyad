@@ -418,7 +418,7 @@ describe("startE2eTestRuntime port recovery", () => {
     // Mimics Vite's default `strictPort: false`: it prints the clash, moves to
     // another port and keeps running, so nothing throws and nothing ever
     // answers on the port Dyad picked. Without matching that output the poll
-    // would sit here for the full two-minute readiness timeout.
+    // would sit here for the full readiness timeout.
     fs.writeFileSync(
       path.join(root, "server.mjs"),
       [
@@ -429,7 +429,7 @@ describe("startE2eTestRuntime port recovery", () => {
     );
     try {
       // The 60s case timeout is the assertion: three attempts that each waited
-      // out SERVER_READY_TIMEOUT_MS (120s) instead of bailing on the
+      // out SERVER_READY_TIMEOUT_MS (300s) instead of bailing on the
       // announcement cannot finish inside it. A second, tighter wall-clock
       // bound would only add a way for a loaded CI runner to fail this.
       await expect(
@@ -706,14 +706,14 @@ describe("e2eServerReadyTimeoutMs", () => {
       installCommand: "pip install -r requirements.txt",
       startCommand: "python server.py",
     });
-    expect(dyadManaged).toBe(120_000);
+    expect(dyadManaged).toBe(300_000);
     expect(custom).toBeGreaterThan(dyadManaged);
   });
 
   it("does not extend the budget for a start command with no install command", () => {
     // Same rule `getCommand` uses: an app is custom only when both are set.
     expect(e2eServerReadyTimeoutMs({ startCommand: "python server.py" })).toBe(
-      120_000,
+      300_000,
     );
   });
 });

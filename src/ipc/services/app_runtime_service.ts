@@ -1999,7 +1999,7 @@ export interface ExternalAppRuntimeClaim {
   output: AppRuntimeOutput;
 }
 
-const DEFAULT_APP_READY_TIMEOUT_MS = 2 * 60 * 1_000;
+const DEFAULT_APP_READY_TIMEOUT_MS = 5 * 60 * 1_000;
 const APP_READY_POLL_MS = 100;
 const MAX_RUNTIME_CANCELLATION_TOMBSTONES = 1_000;
 

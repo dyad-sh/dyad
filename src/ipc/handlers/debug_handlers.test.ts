@@ -101,6 +101,8 @@ vi.mock("../../db", () => {
   };
 });
 
+import log from "electron-log";
+import { extractCodebase } from "../../utils/codebase";
 import { registerDebugHandlers } from "./debug_handlers";
 
 describe("getSessionDebugBundle", () => {
@@ -128,6 +130,32 @@ describe("getSessionDebugBundle", () => {
     const bundle = await handler({}, { chatId: 1 });
 
     expect(bundle.settings.blockUnsafeNpmPackages).toBe(false);
+  });
+
+  it("reads the logs before extracting the codebase, which can flood them", async () => {
+    const settings = {
+      selectedModel: { provider: "auto", name: "auto" },
+      providerSettings: {},
+      selectedTemplateId: "react",
+      enableAutoUpdate: true,
+      releaseChannel: "stable",
+    };
+    mocks.readSettings.mockReturnValue(settings);
+    mocks.readEffectiveSettings.mockResolvedValue(settings);
+    const getLogFile = vi
+      .spyOn(log.transports.file, "getFile")
+      .mockReturnValue({ path: "/tmp/dyad-test/missing.log" } as any);
+    vi.mocked(extractCodebase).mockClear();
+
+    const handler = mocks.handlers.get(miscContracts.getSessionDebugBundle)!;
+    await handler({}, { chatId: 1 });
+
+    expect(getLogFile).toHaveBeenCalledOnce();
+    expect(extractCodebase).toHaveBeenCalledOnce();
+    expect(getLogFile.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(extractCodebase).mock.invocationCallOrder[0],
+    );
+    getLogFile.mockRestore();
   });
 
   it("includes the latest performance snapshot", async () => {

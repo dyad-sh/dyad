@@ -113,7 +113,7 @@ export function ProModeSelector() {
                   className="text-xs aria-pressed:bg-primary aria-pressed:text-primary-foreground aria-pressed:hover:bg-primary aria-pressed:hover:text-primary-foreground"
                 >
                   {settings?.enableClaudeCodeSubscription
-                    ? "Subscriptions"
+                    ? "Connected accounts"
                     : "ChatGPT Subscription"}
                 </ToggleGroupItem>
                 <ToggleGroupItem

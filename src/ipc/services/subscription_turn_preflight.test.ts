@@ -577,7 +577,7 @@ it("asks existing Claude Code chats to change model or source instead of ignorin
       },
       signal,
     ),
-  ).rejects.toThrow("Select Subscriptions");
+  ).rejects.toThrow("Select Connected accounts");
 });
 
 it.each(["value", "free-pro"])(

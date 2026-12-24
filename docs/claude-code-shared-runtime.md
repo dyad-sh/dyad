@@ -12,7 +12,7 @@ Dyad chat admission → handleLocalAgentStream → ClaudeCodeModel → Claude Co
 
 `ClaudeCodeModel` implements the AI SDK model interface. It exposes the regular Dyad registry and dynamic third-party MCP integration through `createDyadToolBridge`, preserving normal mode/provider/feature availability. Both backends invoke the same guarded callbacks for validation, consent, execution, mutation tracking, and cards. Provider-executed SDK events prevent duplicate execution.
 
-The CLI starts with an empty native tool set (`--tools ""`) and restricted settings, hooks, and plugins. Startup validates the exact Dyad MCP inventory and server; optional `EndConversation` is only a protocol control. Typed media results retain Dyad’s safety bounds; remote media remains links rather than being fetched implicitly.
+The CLI starts with an empty native tool set (`--tools ""`) and restricted settings, hooks, and plugins. Only the sign-in (an API key, key helper or cloud provider) is taken from the user's Claude Code settings, through a private file (`restrictedClaudeSettings`), since `--restricted` ignores theirs. Startup validates the exact Dyad MCP inventory and server; optional `EndConversation` is only a protocol control. Typed media results retain Dyad’s safety bounds; remote media remains links rather than being fetched implicitly.
 
 The CLI truncates long MCP tool descriptions, which would hide the third-party MCP inventory at the end of `execute_sandbox_script`'s description. `moveOversizedToolDescriptions` keeps descriptions under the limit by moving oversized text to delimited system prompt sections and leaving a pointer on the tool.
 

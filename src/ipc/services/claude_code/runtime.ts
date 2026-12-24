@@ -172,16 +172,10 @@ export async function findClaudeExecutable(): Promise<string> {
   );
 }
 
-/** Oldest CLI verified with native tools and session continuity
- * (`--permission-prompt-tool stdio` with SDK hooks, `--system-prompt-snapshot`).
- * Agent turns on an older CLI fall back to Dyad's tools with a warning. */
 /** Built-in tools a native turn cannot work without. A rule on Edit covers
  * every file-editing tool and a rule on Read every file-reading one. */
 const NATIVE_REQUIRED_RULE_TOOLS = new Set(["Read", "Write", "Edit", "Bash"]);
 
-/** Claude Code settings files that apply to every project: the user's own
- * and the machine's managed settings. A native turn never loads an app's
- * project settings. */
 /** An environment variable, matched case-insensitively on Windows. */
 function envValue(
   env: NodeJS.ProcessEnv,
@@ -205,6 +199,9 @@ export function claudeConfigDir(
   );
 }
 
+/** Claude Code settings files that apply to every project: the user's own
+ * and the machine's managed settings. A native turn never loads an app's
+ * project settings. */
 function claudeUserSettingsFiles(
   env: NodeJS.ProcessEnv,
   platform = process.platform,
@@ -228,6 +225,64 @@ function claudeUserSettingsFiles(
           ]
         : ["/etc/claude-code/managed-settings.json"];
   return [path.join(configDir, "settings.json"), ...managed];
+}
+
+/** Settings of a turn that uses only Dyad's tools (`--restricted`). */
+const RESTRICTED_SETTINGS = {
+  disableAllHooks: true,
+  enabledPlugins: {},
+  autoMemoryEnabled: false,
+};
+
+/** Top-level Claude Code settings that say how to sign in. */
+const SIGN_IN_SETTINGS = [
+  "apiKeyHelper",
+  "awsAuthRefresh",
+  "awsCredentialExport",
+  "gcpAuthRefresh",
+];
+
+/** Variables in the `env` setting that choose the account: API keys and
+ * gateways, or a cloud provider and its credentials. */
+const SIGN_IN_ENV =
+  /^(?:ANTHROPIC_|AWS_|AZURE_|GOOGLE_|VERTEX_REGION_|CLAUDE_CODE_(?:USE|SKIP)_\w*(?:BEDROCK|VERTEX|FOUNDRY|MANTLE|ANTHROPIC_AWS)|(?:CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_API_KEY_HELPER_TTL_MS|CLOUD_ML_REGION|GCLOUD_PROJECT)$)/;
+
+/**
+ * Settings for a turn that uses only Dyad's tools. `--restricted` ignores the
+ * user's settings file, and with it an API key or cloud provider set there,
+ * although `claude auth status` reports that sign-in as connected. Pass the
+ * sign-in on, and nothing else from the file.
+ *
+ * The result can hold a key: give it to the CLI as a private file, never as
+ * an argument, which other processes can read.
+ */
+export async function restrictedClaudeSettings(
+  configDir = claudeConfigDir(claudeEnvironment()),
+): Promise<Record<string, unknown>> {
+  let user: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(
+      await readFile(path.join(configDir, "settings.json"), "utf8"),
+    );
+    if (!parsed || typeof parsed !== "object") return RESTRICTED_SETTINGS;
+    user = parsed as Record<string, unknown>;
+  } catch {
+    return RESTRICTED_SETTINGS;
+  }
+  const env =
+    user.env && typeof user.env === "object"
+      ? Object.entries(user.env).filter(([name]) => SIGN_IN_ENV.test(name))
+      : [];
+  return {
+    ...Object.fromEntries(
+      SIGN_IN_SETTINGS.filter((key) => user[key] !== undefined).map((key) => [
+        key,
+        user[key],
+      ]),
+    ),
+    ...(env.length ? { env: Object.fromEntries(env) } : {}),
+    ...RESTRICTED_SETTINGS,
+  };
 }
 
 /** The tool a whole-tool permission rule names (`Bash`, `Edit(*)`), or
@@ -272,6 +327,9 @@ export const NATIVE_HOOK_TIMEOUT_SECONDS = 600;
 /** Generous, since a cold start can be slow on Windows or with antivirus. */
 const HOOK_CONFIRMATION_TIMEOUT_MS = 60_000;
 
+/** Oldest CLI verified with native tools and session continuity
+ * (`--permission-prompt-tool stdio` with SDK hooks, `--system-prompt-snapshot`).
+ * Agent turns on an older CLI fall back to Dyad's tools with a warning. */
 export const NATIVE_HARNESS_MIN_VERSION = "2.1.325";
 
 function compareVersions(a: string, b: string): number | undefined {
@@ -413,11 +471,7 @@ async function probeClaudeModels(): Promise<ClaudeCodeModel[]> {
       "--mcp-config",
       JSON.stringify({ mcpServers: {} }),
       "--settings",
-      JSON.stringify({
-        disableAllHooks: true,
-        enabledPlugins: {},
-        autoMemoryEnabled: false,
-      }),
+      JSON.stringify(RESTRICTED_SETTINGS),
       "--tools",
       "",
       "--no-session-persistence",
@@ -646,6 +700,9 @@ export interface BackendTurn {
   /** Exact host-owned tool inventory. No native operational tools. */
   dyadTools?: string[];
   systemPromptPath?: string;
+  /** Private file with `restrictedClaudeSettings`, for turns that use only
+   * Dyad's tools. */
+  restrictedSettingsPath?: string;
   maxTurns?: number;
   native?: NativeTurnOptions;
   onEvent(event: CliEvent): Promise<void | "interrupt">;
@@ -723,11 +780,7 @@ export function claudeArguments(
     "--mcp-config",
     turn.mcpConfigPath,
     "--settings",
-    JSON.stringify({
-      disableAllHooks: true,
-      enabledPlugins: {},
-      autoMemoryEnabled: false,
-    }),
+    turn.restrictedSettingsPath ?? JSON.stringify(RESTRICTED_SETTINGS),
     "--tools",
     "",
     "--permission-mode",

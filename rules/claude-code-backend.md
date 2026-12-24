@@ -53,6 +53,8 @@ from the globally selected model or the chat's stored backend alone.
 - For a failed turn, `userData/claude-sessions/<chatId>.json` identifies the CLI session; its `~/.claude/projects/<app-path>/<sessionId>.jsonl` record can contain a synthetic assistant entry with the actual API error. Inspect only its error fields, since the file also contains private conversation content.
 - When projecting CLI errors through the Git output redactor, assert the exact displayed OAuth refresh guidance and `/login` command: `token:` prose can be mistaken for a secret, and a slash command for an absolute path. Keep credential and real-path redaction tests alongside those assertions.
 
+- `--restricted` (Dyad-tools turns) ignores the user's `settings.json`, but `claude auth status` does not: a sign-in set there reads as connected while the turn fails with "Not logged in". `restrictedClaudeSettings` passes the sign-in on; a new sign-in setting or variable must be added there.
+
 ## Native tools harness
 
 - Probe CLI behavior with an `env -i HOME=$HOME PATH=$PATH USER=$USER claude …` environment. An agent session inherits `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_BASE_URL`, so a bare `claude` works there even when the machine is signed out, but Dyad strips those variables. Fake CLIs in tests must take their parameters as arguments for the same reason.

@@ -7,6 +7,7 @@ import {
   claudeEnvironment,
   nativeClaudeEnvironment,
   nativeToolsDeniedByClaudeSettings,
+  restrictedClaudeSettings,
   wholeToolRule,
 } from "./runtime";
 import {
@@ -32,6 +33,61 @@ describe("Claude Code execution policy", () => {
     expect(args).not.toContain("--fallback-model");
     expect(args).not.toContain("untrusted prompt");
     expect(args).not.toContain("--bare");
+  });
+  it("gives a Dyad-tools turn its settings as a file, which can hold a key", () => {
+    const args = claudeArguments({
+      cwd: "/app",
+      prompt: "p",
+      model: "sonnet",
+      sessionId: "s",
+      resume: false,
+      mcpConfigPath: "/mcp.json",
+      restrictedSettingsPath: "/private/settings.json",
+    });
+    expect(args).toContain("--restricted");
+    expect(args[args.indexOf("--settings") + 1]).toBe("/private/settings.json");
+  });
+  it("passes on only the sign-in from the user's Claude Code settings", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "dyad-claude-config-"));
+    const restricted = {
+      disableAllHooks: true,
+      enabledPlugins: {},
+      autoMemoryEnabled: false,
+    };
+    try {
+      expect(await restrictedClaudeSettings(directory)).toEqual(restricted);
+      const file = path.join(directory, "settings.json");
+      await writeFile(file, "not json");
+      expect(await restrictedClaudeSettings(directory)).toEqual(restricted);
+      await writeFile(
+        file,
+        JSON.stringify({
+          apiKeyHelper: "get-key",
+          env: {
+            ANTHROPIC_API_KEY: "key",
+            CLAUDE_CODE_USE_BEDROCK: "1",
+            AWS_PROFILE: "work",
+            NODE_OPTIONS: "--require evil.js",
+            CLAUDE_CODE_USE_POWERSHELL_TOOL: "1",
+          },
+          disableAllHooks: false,
+          hooks: { PreToolUse: [] },
+          enabledPlugins: { "a@b": true },
+          permissions: { allow: ["Bash"] },
+        }),
+      );
+      expect(await restrictedClaudeSettings(directory)).toEqual({
+        ...restricted,
+        apiKeyHelper: "get-key",
+        env: {
+          ANTHROPIC_API_KEY: "key",
+          CLAUDE_CODE_USE_BEDROCK: "1",
+          AWS_PROFILE: "work",
+        },
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
   it("does not inherit API authentication, CLI hooks or arbitrary environment", () => {
     expect(

@@ -168,12 +168,25 @@ describe("native workspace rules", () => {
       "cd web && yarn add react-query",
       "bun i lodash",
       "npm i --save left-pad",
+      "npm install zod 2>&1 | tail -20",
+      "npm install 2>&1 zod",
+      "npm install > install.log zod",
+      "npm install \\\n  zod",
     ])
       expect(isPackageInstallCommand(command)).toBe(true);
     for (const command of [
       "npm install",
       "pnpm install --frozen-lockfile",
       "npm run add-user",
+      "npm install 2>&1 | tail -20",
+      "npm install 2>&1",
+      "npm install > install.log",
+      "npm install >install.log 2>&1",
+      "npm install --legacy-peer-deps 2>/dev/null",
+      "npm install &> install.log",
+      "npm install # restore node_modules",
+      "npm install\nnpm run build",
+      "(cd web && npm install )",
     ])
       expect(isPackageInstallCommand(command)).toBe(false);
   });

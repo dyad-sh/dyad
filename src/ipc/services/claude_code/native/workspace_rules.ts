@@ -123,9 +123,20 @@ export function nativeToolPath(
   return NATIVE_FILE_READ_TOOLS.has(toolName) ? "." : undefined;
 }
 
-/** A Bash command that adds a package, which must go through Dyad. */
-const PACKAGE_INSTALL =
-  /(?:^|[;&|(]\s*|\s)(?:npm|pnpm|yarn|bun)\s+(?:install|i|add)\b(?:\s+-{1,2}[\w-]+(?:=\S+)?)*\s+(?!-)[^\s;&|]+/;
+/**
+ * A Bash command that adds a package, which must go through Dyad. The package
+ * is on the same line (or after a `\` line break), past any flags and
+ * redirects: `npm install 2>&1 | tail` only installs what is already listed.
+ */
+const PACKAGE_INSTALL = (() => {
+  const gap = String.raw`(?:[^\S\r\n]|\\\r?\n)+`;
+  const flag = String.raw`-{1,2}[\w-]+(?:=\S+)?`;
+  const redirect = String.raw`\d*[<>]+(?:&\d|[^\S\r\n]*[^\s;&|<>]+)`;
+  const name = String.raw`(?!-|#|\d*[<>])[^\s;&|)]+`;
+  return new RegExp(
+    String.raw`(?:^|[;&|(]\s*|\s)(?:npm|pnpm|yarn|bun)\s+(?:install|i|add)\b(?:${gap}(?:${flag}|${redirect}))*${gap}${name}`,
+  );
+})();
 
 export function isPackageInstallCommand(command: string): boolean {
   return PACKAGE_INSTALL.test(command);

@@ -239,19 +239,22 @@ export async function nativeToolRefusal(
     // The user's skills folder is often a link to their dotfiles: a path
     // there stays readable wherever it leads.
     const linked = !edits && (await inUserSkills(current, file));
+    // A redacted .env file shows part of its contents, so both paths must be
+    // allowed first: a .env link could lead to a file Claude may not read.
     const refused =
-      (await pathRefusal(current, toolName, file, edits)) ??
-      (await pathRefusal(
-        resolved,
-        toolName,
-        real,
-        edits,
-        linked || undefined,
-      )) ??
+      (await pathRefusal(current, file, edits)) ??
+      (await pathRefusal(resolved, real, edits, linked || undefined)) ??
+      (toolName === "Read"
+        ? ((await readDotenvRefusal(current, file)) ??
+          (await readDotenvRefusal(resolved, real)))
+        : undefined) ??
       (toolName === "Grep"
-        ? // Ripgrep matches globs against the path as Claude wrote it.
+        ? // Ripgrep matches globs against the path it searches: the one Claude
+          // wrote, with a relative path starting where the CLI works.
           await grepRefusal(resolved, real, input, {
-            file: written,
+            file: path.isAbsolute(searched)
+              ? written
+              : path.resolve(resolved.appPath, searched),
             roots: dotenvRoots(current),
           })
         : undefined);
@@ -433,7 +436,6 @@ async function owningReferencedApp(
 
 async function pathRefusal(
   workspace: NativeWorkspaceContext,
-  toolName: string,
   file: string,
   edits: boolean,
   /** Known to be readable outside the app, wherever its links lead. */
@@ -444,17 +446,12 @@ async function pathRefusal(
     const [name, appPath] = referenced;
     if (edits)
       return `"${name}" is a referenced app, which is read-only. Only edit files in the current app.`;
-    return (
-      refusal(() =>
-        assertDyadInternalAccessAllowed({
-          targetAppPath: appPath,
-          fullFilePath: file,
-          appName: name,
-        }),
-      ) ??
-      (toolName === "Read"
-        ? await readDotenvRefusal(workspace, file)
-        : undefined)
+    return refusal(() =>
+      assertDyadInternalAccessAllowed({
+        targetAppPath: appPath,
+        fullFilePath: file,
+        appName: name,
+      }),
     );
   }
 
@@ -487,10 +484,6 @@ async function pathRefusal(
   // worktree's lives in the app's own repository, outside the worktree.
   if (isGitMetadataPath(file))
     return "Cannot access Git metadata through file tools.";
-
-  // .env files in any Dyad app, or in a chat's copy of one, are redacted.
-  if (toolName === "Read" && dotenvRoots(workspace).some(inside))
-    return readDotenvRefusal(workspace, file);
   return undefined;
 }
 
@@ -634,10 +627,13 @@ function linkedMediaFolders(
   return lookups.linked;
 }
 
+/** .env files in any Dyad app, or in a chat's copy of one, are redacted. */
 async function readDotenvRefusal(
   workspace: NativeWorkspaceContext,
   file: string,
 ): Promise<string | undefined> {
+  if (!dotenvRoots(workspace).some((folder) => isInside(file, folder)))
+    return undefined;
   if (!isDotenvFilePath(file) && !(await isStoredDotenvUpload(workspace, file)))
     return undefined;
   const redacted = await redactedDotenv(file);

@@ -251,6 +251,35 @@ describe("native workspace rules", () => {
       });
       expect(search).toMatch(/did not run this search/);
       expect(search).not.toContain("sk_real_path_1");
+      // A relative or missing path starts in the real folder too.
+      for (const relative of [{}, { path: "." }]) {
+        const from = await refusal("Grep", {
+          pattern: "API_KEY",
+          glob: "!**/my-app/**",
+          output_mode: "content",
+          ...relative,
+        });
+        expect(from).toMatch(/did not run this search/);
+        expect(from).not.toContain("sk_real_path_1");
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "shows nothing of a file Claude may not read through a .env link",
+    async () => {
+      const plan = path.join(root, "apps", "ref", ".dyad", "plan.md");
+      const outside = path.join(root, "notes.md");
+      await writeFile(plan, "# Private heading\n");
+      await writeFile(outside, "# Private heading\n");
+      await symlink(plan, path.join(workspace.appPath, ".env"));
+      await symlink(outside, path.join(workspace.appPath, ".env.local"));
+      const internal = await refusal("Read", { file_path: ".env" });
+      expect(internal).toMatch(/\.dyad\/ paths from referenced apps/);
+      expect(internal).not.toContain("Private heading");
+      const other = await refusal("Read", { file_path: ".env.local" });
+      expect(other).toMatch(OUTSIDE);
+      expect(other).not.toContain("Private heading");
     },
   );
 

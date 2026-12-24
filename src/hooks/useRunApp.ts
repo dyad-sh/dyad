@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { selectedAppIdAtom } from "@/atoms/appAtoms";
 import { useAtomValue } from "jotai";
 import { isWorkspaceRuntimeId } from "../../shared/workspace_runtime_id";
@@ -20,6 +20,43 @@ import type {
 import type { AppRunOperationOutcome } from "@/app_run/operations";
 
 const CLOUD_SYNC_ERROR_TOAST_WINDOW_MS = 30_000;
+
+// Workspace runtimes whose explicit start or restart is still restoring or
+// refreshing the worktree, before anything reaches the app-run machine.
+// Module-level because the preview's loading state comes from PreviewPanel
+// while its toolbar restarts through PreviewIframe's own hook.
+const preparingRuntimes = new Set<number>();
+const preparingListeners = new Set<() => void>();
+
+function subscribePreparing(listener: () => void) {
+  preparingListeners.add(listener);
+  return () => preparingListeners.delete(listener);
+}
+
+function setPreparing(runtimeId: number, preparing: boolean) {
+  if (preparing) preparingRuntimes.add(runtimeId);
+  else preparingRuntimes.delete(runtimeId);
+  for (const listener of preparingListeners) listener();
+}
+
+/** Resolves to whether the start or restart should be dispatched. */
+async function prepareWorkspacePreview(runtimeId: number): Promise<boolean> {
+  if (!isWorkspaceRuntimeId(runtimeId)) return true;
+  // A second click while the first is preparing would dispatch twice.
+  if (preparingRuntimes.has(runtimeId)) return false;
+  setPreparing(runtimeId, true);
+  try {
+    await ipc.workspace.preparePreview({ runtimeAppId: runtimeId });
+    return true;
+  } catch (error) {
+    // Most callers run this in the background, where a rejection only
+    // reaches the console.
+    showError(error);
+    return false;
+  } finally {
+    setPreparing(runtimeId, false);
+  }
+}
 
 function classifyAppRunOutcome(outcome: AppRunOperationOutcome) {
   if (outcome.kind === "succeeded") return { kind: "succeeded" } as const;
@@ -258,7 +295,12 @@ export function useRunApp(targetRuntimeId?: number | null) {
   });
   const mutateAppRunRef = useRef(mutation.mutate);
   mutateAppRunRef.current = mutation.mutate;
+  const preparing = useSyncExternalStore(
+    subscribePreparing,
+    () => appId !== null && preparingRuntimes.has(appId),
+  );
   const loading =
+    preparing ||
     runState.phase === "starting" ||
     runState.phase === "stopping" ||
     mutation.admission.kind === "preparing" ||
@@ -276,7 +318,8 @@ export function useRunApp(targetRuntimeId?: number | null) {
   );
 
   const runApp = useCallback(
-    (appId: number) => {
+    async (appId: number, { automatic = false } = {}) => {
+      if (!automatic && !(await prepareWorkspacePreview(appId))) return;
       packageWarnings.clear(appId);
       return dispatchMutation(appId, {
         type: "START",
@@ -313,6 +356,7 @@ export function useRunApp(targetRuntimeId?: number | null) {
       if (targetAppId === null) {
         return;
       }
+      if (!(await prepareWorkspacePreview(targetAppId))) return;
       const warningBeforeRestart = packageWarnings.getSnapshot(targetAppId);
       await dispatchMutation(targetAppId, {
         type: "RESTART",

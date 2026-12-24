@@ -34,6 +34,7 @@ import {
   commitInProgressMerge,
   createSquashCommit,
   deleteMergedBranch,
+  deleteIntegratedBranch,
   forceDeleteBranch,
   getCommitSubject,
   haveSameTree,
@@ -132,6 +133,20 @@ describe("git worktree helpers", () => {
     });
     return base;
   }
+
+  it("only deletes an integrated tip once no checkout uses its branch", async () => {
+    const expectedCommit = await createWorkspace();
+    const branch = "dyad/chat-1";
+    const input = { repositoryPath: repo, branch, expectedCommit };
+    await deleteIntegratedBranch(input);
+    expect(await git(repo, ["rev-parse", branch])).toBe(expectedCommit);
+    await removeLinkedWorktree({
+      repositoryPath: repo,
+      worktreePath: worktree,
+    });
+    await deleteIntegratedBranch(input);
+    expect(await gitBranchExists({ path: repo, branch })).toBe(false);
+  });
 
   it("creates a branch worktree from committed state only", async () => {
     await fs.promises.writeFile(path.join(repo, "uncommitted.txt"), "draft");

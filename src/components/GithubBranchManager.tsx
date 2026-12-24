@@ -1,3 +1,4 @@
+import { useAppWorkspaceOverview } from "@/hooks/useChatWorkspace";
 import { useEffect, useState } from "react";
 import type { GitRemoteProviderName } from "@/github_ops/state";
 import {
@@ -81,6 +82,10 @@ export function GithubBranchManager({
   provider: opProvider,
 }: BranchManagerProps) {
   const { data, isFetching } = useGithubBranchInventory(appId);
+  const { data: overview } = useAppWorkspaceOverview(appId);
+  const workspaceBranches = new Set(
+    overview?.workspaces.map((workspace) => workspace.branch),
+  );
   const { projection, send } = useGithubOps(appId);
   const {
     capabilities: {
@@ -173,7 +178,7 @@ export function GithubBranchManager({
   };
 
   const handleDeleteBranch = () => {
-    if (!branchToDelete) return;
+    if (!branchToDelete || workspaceBranches.has(branchToDelete)) return;
     send({
       type: "OP_REQUESTED",
       op: { type: "delete-branch", branch: branchToDelete },
@@ -186,7 +191,11 @@ export function GithubBranchManager({
         <Select
           value={currentBranch || ""}
           onValueChange={(branch) => {
-            if (branch && branch !== currentBranch) {
+            if (
+              branch &&
+              branch !== currentBranch &&
+              !workspaceBranches.has(branch)
+            ) {
               send({
                 type: "OP_REQUESTED",
                 op: { type: "switch", branch },
@@ -206,7 +215,12 @@ export function GithubBranchManager({
           </SelectTrigger>
           <SelectContent>
             {branches.map((branch) => (
-              <SelectItem key={branch} value={branch} aria-label={branch}>
+              <SelectItem
+                key={branch}
+                value={branch}
+                aria-label={branch}
+                disabled={workspaceBranches.has(branch)}
+              >
                 <Network className="h-4 w-4 text-gray-500" />
                 <span className="font-medium text-sm">Branch:</span>
                 <span
@@ -577,7 +591,10 @@ export function GithubBranchManager({
                                 setBranchToRename(branch);
                                 setRenameBranchName(branch);
                               }}
-                              disabled={!canMutateBranches}
+                              disabled={
+                                !canMutateBranches ||
+                                workspaceBranches.has(branch)
+                              }
                               data-testid="rename-branch-menu-item"
                             >
                               <Edit2 className="mr-2 h-4 w-4" />
@@ -586,7 +603,10 @@ export function GithubBranchManager({
                             <DropdownMenuItem
                               className="text-red-600"
                               onClick={() => setBranchToDelete(branch)}
-                              disabled={!canMutateBranches}
+                              disabled={
+                                !canMutateBranches ||
+                                workspaceBranches.has(branch)
+                              }
                               data-testid="delete-branch-menu-item"
                             >
                               <Trash2 className="mr-2 h-4 w-4" />

@@ -142,6 +142,54 @@ describe("usePreviewRuntime", () => {
     );
   });
 
+  it("reports a checkout freed after inactivity from the status or the app's list", async () => {
+    getChatWorkspaceStatus.mockResolvedValue({
+      ...ISOLATED_STATUS,
+      dormant: true,
+    });
+    getAppWorkspaceOverview.mockImplementation(never);
+    const fromStatus = setup();
+    await waitFor(() =>
+      expect(fromStatus.result.current).toMatchObject({
+        runtimeAppId: 1_000_000_003,
+        isWorkspace: true,
+        dormant: true,
+      }),
+    );
+    fromStatus.unmount();
+
+    getChatWorkspaceStatus.mockReset();
+    getChatWorkspaceStatus.mockImplementation(never);
+    getAppWorkspaceOverview.mockReset();
+    getAppWorkspaceOverview.mockResolvedValue(
+      overviewWith([
+        {
+          chatId: 7,
+          workspaceId: 3,
+          branch: "dyad/chat-7",
+          phase: "idle",
+          dormant: true,
+        },
+      ]),
+    );
+    const fromOverview = setup();
+    await waitFor(() =>
+      expect(fromOverview.result.current).toMatchObject({
+        runtimeAppId: 1_000_000_003,
+        isWorkspace: true,
+        dormant: true,
+      }),
+    );
+  });
+
+  it("omits the dormant flag for a live workspace", async () => {
+    getChatWorkspaceStatus.mockResolvedValue(ISOLATED_STATUS);
+    getAppWorkspaceOverview.mockImplementation(never);
+    const { result } = setup();
+    await waitFor(() => expect(result.current.isWorkspace).toBe(true));
+    expect(result.current).not.toHaveProperty("dormant");
+  });
+
   it("uses the app's workspace list while the chat's own lookup is in flight", async () => {
     getChatWorkspaceStatus.mockImplementation(never);
     getAppWorkspaceOverview.mockResolvedValue(

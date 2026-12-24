@@ -1,6 +1,9 @@
 import { db } from "../../db";
 import { supportsSupabaseFunctionDeploys } from "@/supabase_admin/supabase_function_sync_skip";
-import { getActiveWorkspaceForChat } from "@/ipc/services/chat_workspace_store";
+import {
+  getActiveWorkspaceForChat,
+  getWorkspaceForChat,
+} from "@/ipc/services/chat_workspace_store";
 import { chatWorkspaceService } from "@/ipc/services/chat_workspace_service";
 import { workspaceIntegrationQueue } from "@/ipc/services/workspace_integration_queue";
 import { assertCanUndoChatTurn } from "@/ipc/utils/workspace_repair_history";
@@ -1770,7 +1773,7 @@ export function registerVersionHandlers() {
             );
             // Worktree turns are undone inside the workspace. A renderer that
             // hasn't loaded it yet must not roll back the app's branch.
-            if (getActiveWorkspaceForChat(currentChatMessageId.chatId)) {
+            if (getWorkspaceForChat(currentChatMessageId.chatId)) {
               throw new DyadError(
                 "This chat just started working in its own worktree, so its changes are undone there. Try Undo again once the chat shows its worktree.",
                 DyadErrorKind.Conflict,

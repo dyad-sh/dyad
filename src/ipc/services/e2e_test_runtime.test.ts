@@ -214,6 +214,33 @@ http.createServer((_request, response) => response.end("sandbox"))
     }
   });
 
+  it("accepts a server that takes over a second to answer", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dyad-e2e-slow-"));
+    fs.writeFileSync(
+      path.join(root, "server.mjs"),
+      `import http from "node:http";
+const port = Number(process.argv[2]);
+http
+  .createServer((_request, response) =>
+    setTimeout(() => response.end("sandbox"), 1_500))
+  .listen(port, "127.0.0.1");
+`,
+    );
+    let runtime: Awaited<ReturnType<typeof startE2eTestRuntime>> | undefined;
+    try {
+      runtime = await startE2eTestRuntime({
+        workspacePath: root,
+        installCommand: NO_OP_INSTALL_COMMAND,
+        startCommand: `"${process.execPath}" server.mjs {port}`,
+        signal: AbortSignal.timeout(20_000),
+      });
+      expect(runtime.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    } finally {
+      await runtime?.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("confirms the stop from the port, not from the wrapper shell's exit", async () => {
     // `killProcess` usually leaves the wrapper shell already exited, so the
     // root's fate says nothing — and a server that outlived it is what makes
@@ -497,6 +524,46 @@ describe("startE2eTestRuntime port recovery", () => {
     } finally {
       restoreCreateServer?.();
       delete process.env.DYAD_ATTEMPTS;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+describe("startE2eTestRuntime readiness confirmation", () => {
+  it("notices a port clash announced while the last request is waiting", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dyad-e2e-confirm-"));
+    // Answers at first, then holds a request past the confirmation window and
+    // announces the clash in the meantime.
+    fs.writeFileSync(
+      path.join(root, "server.mjs"),
+      `import http from "node:http";
+const port = Number(process.argv[2]);
+let homeRequests = 0;
+http
+  .createServer((request, response) => {
+    if (request.url === "/" && ++homeRequests === 2) {
+      console.log(\`Port \${port} is in use, trying another one...\`);
+      setTimeout(() => response.end("late"), 1_500);
+      return;
+    }
+    response.end("not the sandbox");
+  })
+  .listen(port, "127.0.0.1");
+`,
+    );
+    let runtime: Awaited<ReturnType<typeof startE2eTestRuntime>> | undefined;
+    try {
+      await expect(
+        startE2eTestRuntime({
+          workspacePath: root,
+          installCommand: NO_OP_INSTALL_COMMAND,
+          startCommand: `"${process.execPath}" server.mjs {port}`,
+        }).then((started) => {
+          runtime = started;
+        }),
+      ).rejects.toThrow("couldn't get a free port");
+    } finally {
+      await runtime?.stop();
       fs.rmSync(root, { recursive: true, force: true });
     }
   }, 60_000);

@@ -39,6 +39,12 @@ const SERVER_READY_TIMEOUT_MS = 120_000;
 const INSTALL_AND_SERVER_READY_TIMEOUT_MS = 900_000;
 const SERVER_READY_POLL_MS = 250;
 /**
+ * How long one readiness request waits for a response. A large app can take
+ * seconds to answer while its dev server is still warming up, and a request
+ * abandoned too early makes a working server look like it never came up.
+ */
+const SERVER_RESPONSE_TIMEOUT_MS = 10_000;
+/**
  * How long a first answer has to keep standing before the run trusts it. The
  * probe proved the port was free on both loopbacks moments before the spawn, so
  * whatever answers is almost always the child — but a process that grabs the
@@ -554,6 +560,11 @@ async function waitForReady({
   const probeAddress = async (
     candidateUrl: string,
   ): Promise<"owned" | "unknown" | "down"> => {
+    // Stopping the run also ends a request that is still waiting.
+    const requestSignal = () => {
+      const timeout = AbortSignal.timeout(SERVER_RESPONSE_TIMEOUT_MS);
+      return signal ? AbortSignal.any([signal, timeout]) : timeout;
+    };
     try {
       // ANY HTTP response means something is bound and speaking HTTP, 5xx
       // included. Treating 5xx as "not ready" fails a server whose root route
@@ -562,14 +573,14 @@ async function waitForReady({
       // readiness budget, even though the specs target routes that work. Only a
       // transport failure means nothing is listening yet, and identifying the
       // responder is the nonce's job below, not the status code's.
-      await fetch(candidateUrl, { signal: AbortSignal.timeout(1_000) });
+      await fetch(candidateUrl, { signal: requestSignal() });
     } catch {
-      return "down"; // The server has not bound this address yet.
+      return "down"; // Not bound yet, or no response in time.
     }
     if (!ownershipNonce) return "unknown";
     try {
       const proof = await fetch(`${candidateUrl}/${ownershipNonceFile}`, {
-        signal: AbortSignal.timeout(1_000),
+        signal: requestSignal(),
       });
       if (proof.ok && (await proof.text()).trim() === ownershipNonce) {
         return "owned";
@@ -618,6 +629,8 @@ async function waitForReady({
           }
         }
       }
+      // The last request can outlast the window, so check once more.
+      assertStillStarting();
       return answered;
     }
     await delay(SERVER_READY_POLL_MS, signal);

@@ -35,7 +35,11 @@ import {
   prepareSchemaOnlyBranchForNeonAuth,
   type NeonAuthLeftovers,
 } from "./neon_branch_data";
-import { autoInjectNeonEnvVars, ensureNeonAuth } from "./neon_utils";
+import {
+  autoInjectNeonEnvVars,
+  ensureNeonAuth,
+  mayBeDuplicateTrustedDomain,
+} from "./neon_utils";
 import { getEnvFilePath, readEnvFileIfExists } from "./app_env_var_utils";
 import { sendTelemetryEvent } from "./telemetry";
 import {
@@ -831,8 +835,14 @@ async function copyNeonAuthSettings(
             auth_provider: NeonAuthSupportedAuthProvider.BetterAuth,
           }),
         `Add Neon Auth trusted domain to ${toBranchId}`,
-      ).catch((error) => {
-        if (error?.response?.status !== 409) throw error;
+      ).catch(async (error) => {
+        if (!mayBeDuplicateTrustedDomain(error)) throw error;
+        const { data } = await retryOnLocked(
+          () =>
+            neonClient.listBranchNeonAuthTrustedDomains(projectId, toBranchId),
+          `List Neon Auth trusted domains for ${toBranchId}`,
+        );
+        if (!(data.domains ?? []).some((d) => d.domain === domain)) throw error;
       }),
     );
   }

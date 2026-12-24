@@ -11,10 +11,16 @@ vi.mock("./app_operation_coordinator", () => ({
   appOperationCoordinator: {},
   readAppResource: (resource: string) => resource,
 }));
-vi.mock("./chat_workspace_store", () => ({ listWorkspacesForApp: () => [] }));
+const workspaceMocks = vi.hoisted(() => ({
+  listWorkspacesForApp: vi.fn<() => { status: string }[]>(() => []),
+  isWorktreeIsolationEnabled: vi.fn(() => true),
+}));
+vi.mock("./chat_workspace_store", () => ({
+  listWorkspacesForApp: workspaceMocks.listWorkspacesForApp,
+}));
 vi.mock("./chat_workspace_service", () => ({
   chatWorkspaceService: {},
-  isWorktreeIsolationEnabled: () => true,
+  isWorktreeIsolationEnabled: workspaceMocks.isWorktreeIsolationEnabled,
 }));
 
 import {
@@ -61,6 +67,20 @@ describe("commitDyadSetupFiles", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it("captures setup for a dormant chat after isolation is disabled", async () => {
+    workspaceMocks.isWorktreeIsolationEnabled.mockReturnValueOnce(false);
+    workspaceMocks.listWorkspacesForApp.mockReturnValueOnce([
+      { status: "dormant" },
+    ]);
+    expect(
+      await readDyadSetupBaseline({
+        appId: 1,
+        appPath,
+        paths: ["package.json"],
+      }),
+    ).not.toBeNull();
+  });
+
   it("commits only the setup's files and lockfiles, leaving the user's own changes as they were", async () => {
     write("package.json", '{"name":"app","devDependencies":{"x":"1"}}\n');
     write("package-lock.json", '{"lockfileVersion":3}\n');
@@ -85,6 +105,7 @@ describe("commitDyadSetupFiles", () => {
 
     expect(result).toEqual({
       status: "committed",
+      branch: git(["branch", "--show-current"]),
       commit: git(["rev-parse", "HEAD"]),
     });
     expect(

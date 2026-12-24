@@ -195,6 +195,14 @@ export default function ChatPage() {
         collapsible
         ref={ref}
         id="preview-panel"
+        // Ignore the panel library's initial layout notification. On mount,
+        // the visibility atom determines whether the panel starts collapsed.
+        onCollapse={() => {
+          if (!isInitialMountRef.current) setIsPreviewOpen(false);
+        }}
+        onExpand={() => {
+          if (!isInitialMountRef.current) setIsPreviewOpen(true);
+        }}
         minSize={20}
         className={cn(!isResizing && "transition-all duration-100 ease-in-out")}
       >

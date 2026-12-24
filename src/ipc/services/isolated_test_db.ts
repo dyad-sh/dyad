@@ -68,7 +68,7 @@ const logger = log.scope("isolated_test_db");
 type AppRow = typeof apps.$inferSelect;
 
 /** How long to wait for the dev server to come back after a branch swap. */
-const SERVER_READY_TIMEOUT_MS = 120_000;
+const SERVER_READY_TIMEOUT_MS = 300_000;
 const SERVER_READY_POLL_MS = 500;
 
 /**

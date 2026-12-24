@@ -1,12 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  emptySchema,
   generateSchemaDiff,
+  getSchema,
   NotImplementedMigrationError,
   PgSchemaDiffError,
   UnsupportedPostgresVersionError,
+  withDatabaseClient,
+  type Schema,
 } from "ts-pg-schema-diff";
 import {
   detectDestructiveStatements,
+  fingerprintNeonSchema,
   generateNeonMigrationStatements,
   MIGRATION_SCHEMA_DIFF_CONNECTION_OPTIONS,
   MIGRATION_SCHEMA_DIFF_INCLUDE_SCHEMAS,
@@ -23,10 +28,14 @@ vi.mock("ts-pg-schema-diff", async () => {
   return {
     ...actual,
     generateSchemaDiff: vi.fn(),
+    getSchema: vi.fn(),
+    withDatabaseClient: vi.fn(),
   };
 });
 
 const generateSchemaDiffMock = vi.mocked(generateSchemaDiff);
+const getSchemaMock = vi.mocked(getSchema);
+const withDatabaseClientMock = vi.mocked(withDatabaseClient);
 
 describe("generateNeonMigrationStatements", () => {
   beforeEach(() => {
@@ -126,6 +135,62 @@ describe("generateNeonMigrationStatements", () => {
     expect(loggerErrorSpy.mock.calls[0]?.[1]).toContain(
       "caused by: Error: connect ECONNRESET",
     );
+    loggerErrorSpy.mockRestore();
+  });
+});
+
+describe("fingerprintNeonSchema", () => {
+  const client = { query: vi.fn() };
+  const withSchemas = (...names: string[]): Schema => ({
+    ...emptySchema(),
+    namedSchemas: names.map((name) => ({ kind: "namedSchema", name })),
+  });
+
+  beforeEach(() => {
+    getSchemaMock.mockReset();
+    withDatabaseClientMock
+      .mockReset()
+      .mockImplementation(async (_url, _options, run) => run(client as never));
+  });
+
+  it("reads the schemas the migration diff compares, with its connection settings", async () => {
+    getSchemaMock.mockResolvedValue(withSchemas("public"));
+
+    await fingerprintNeonSchema("postgresql://prod");
+
+    expect(withDatabaseClientMock).toHaveBeenCalledWith(
+      "postgresql://prod",
+      MIGRATION_SCHEMA_DIFF_CONNECTION_OPTIONS,
+      expect.any(Function),
+    );
+    expect(getSchemaMock).toHaveBeenCalledWith(client, {
+      includeSchemas: MIGRATION_SCHEMA_DIFF_INCLUDE_SCHEMAS,
+    });
+  });
+
+  it("is the same for an unchanged schema in any order, and differs once it changes", async () => {
+    getSchemaMock
+      .mockResolvedValueOnce(withSchemas("a", "b"))
+      .mockResolvedValueOnce(withSchemas("b", "a"))
+      .mockResolvedValueOnce(withSchemas("a", "b", "c"));
+
+    const first = await fingerprintNeonSchema("postgresql://prod");
+    expect(await fingerprintNeonSchema("postgresql://prod")).toBe(first);
+    expect(await fingerprintNeonSchema("postgresql://prod")).not.toBe(first);
+  });
+
+  it("maps a failed read to an external error", async () => {
+    const loggerErrorSpy = vi
+      .spyOn(logger, "error")
+      .mockImplementation(() => {});
+    withDatabaseClientMock.mockRejectedValue(new Error("connect ECONNRESET"));
+
+    await expect(
+      fingerprintNeonSchema("postgresql://prod"),
+    ).rejects.toMatchObject({
+      kind: DyadErrorKind.External,
+      message: "Failed to compute migration plan: connect ECONNRESET",
+    });
     loggerErrorSpy.mockRestore();
   });
 });

@@ -1,6 +1,9 @@
 // @vitest-environment node
 
 import { createRequire } from "module";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
@@ -9,12 +12,46 @@ const {
   findReleaseByTag,
   getRepoParts,
   getRemoteTagShaFromOutput,
+  prepareReleaseTag,
   writeGithubOutputs,
 } = require("../../scripts/prepare-release-tag.js");
 
 describe("prepare release tag script", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("checks published tags even when the release uses Electron 45", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "dyad-release-tag-"));
+    try {
+      const packageJsonPath = path.join(directory, "package.json");
+      writeFileSync(
+        packageJsonPath,
+        JSON.stringify({
+          version: "1.3.0",
+          devDependencies: { electron: "45.3.2" },
+        }),
+      );
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ draft: false }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        prepareReleaseTag({
+          currentSha: "commit-sha",
+          owner: "dyad-sh",
+          packageJsonPath,
+          repo: "dyad",
+          token: "token",
+        }),
+      ).rejects.toThrow(/already published/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("allows missing or draft releases to move a tag", () => {

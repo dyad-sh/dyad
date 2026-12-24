@@ -6,8 +6,12 @@ test("concurrent chat", async ({ po }) => {
   await po.sendPrompt("tc=chat1 [sleep=long]", {
     skipWaitForCompletion: true,
   });
+  // A prompt from Home creates the app (template copy, git init and commit)
+  // before it opens the chat, which can outlast the default 5s on Windows CI.
   await expect
-    .poll(() => new URL(po.page.url()).searchParams.get("id"))
+    .poll(() => new URL(po.page.url()).searchParams.get("id"), {
+      timeout: Timeout.MEDIUM,
+    })
     .not.toBeNull();
   const chat1Id = new URL(po.page.url()).searchParams.get("id");
   expect(chat1Id).not.toBeNull();

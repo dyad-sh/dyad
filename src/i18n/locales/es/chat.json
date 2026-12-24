@@ -501,7 +501,7 @@
     "statusResolvingConflicts": "Resolviendo conflictos",
     "statusResolvingConflictsTooltip": "Este chat y otro trabajo cambiaron las mismas líneas. El agente está combinando ambos en el espacio de trabajo de este chat.",
     "statusValidating": "Comprobando los cambios combinados",
-    "statusValidatingTooltip": "Dyad está ejecutando la comprobación de tipos, la compilación y las pruebas del código combinado antes de fusionarlo en {{target}}.",
+    "statusValidatingTooltip": "Dyad está comprobando el código combinado antes de fusionarlo en {{target}}. Algunos cambios que solo afectan al código TypeScript pueden omitir la compilación.",
     "statusIntegrating": "Fusionando en {{target}}",
     "statusIntegratingTooltip": "El código combinado pasó sus comprobaciones y se está fusionando en {{target}}.",
     "statusMerged": "Fusionado en {{target}}",

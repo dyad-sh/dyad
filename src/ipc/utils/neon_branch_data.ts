@@ -154,7 +154,7 @@ export async function listForeignKeys(
  * Prepares a schema-only branch for Neon Auth provisioning.
  *
  * Schema-only branches copy the parent's `neon_auth` schema and role but not
- * Neon Auth's provisioning or any role memberships. Verified against the live
+ * Neon Auth's provisioning. Verified against the live
  * Neon API (dyad-sh/dyad#4943), provisioning then fails until:
  * - the copied `neon_auth` schema is gone (409 "schema already exists"),
  * - the copied `neon_auth` role is gone (412 "must be able to SET ROLE"), and
@@ -170,13 +170,25 @@ export async function prepareSchemaOnlyBranchForNeonAuth(
   // Test builds use a fake Neon client whose connection strings go nowhere.
   if (IS_TEST_BUILD) return;
   const db = httpQueryable(connectionUri);
-  await db.query("drop schema if exists neon_auth cascade");
+  // On newer schema-only branches the app role can administer neon_auth
+  // without inheriting its ownership rights. Keep the grant and both drops
+  // in one statement so a failed reset also rolls back the temporary grant.
   await db.query(`
     do $$
     begin
-      if exists (select 1 from pg_roles where rolname = 'neon_auth') then
-        execute 'drop role neon_auth';
+      if exists (
+        select 1 from pg_namespace
+        where nspname = 'neon_auth' and nspowner = to_regrole('neon_auth')
+          and not pg_has_role(current_user, nspowner, 'USAGE')
+      ) then
+        if current_setting('server_version_num')::int >= 160000 then
+          execute 'grant neon_auth to current_user with inherit true';
+        else
+          execute 'grant neon_auth to current_user';
+        end if;
       end if;
+      drop schema if exists neon_auth cascade;
+      drop role if exists neon_auth;
     end $$`);
   await grantNeonAuthCreatePermission(connectionUri);
 }

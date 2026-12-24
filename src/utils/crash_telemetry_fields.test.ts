@@ -143,6 +143,33 @@ describe("crashPerformanceEventFields", () => {
     }
   });
 
+  it("flattens the process census totals", () => {
+    const fields = crashPerformanceEventFields({
+      timestamp: 1751500000000,
+      memoryUsageMB: 400,
+      processCensus: {
+        sampledAt: 1751499900000,
+        intervalSeconds: 300,
+        devServerCpuPercent: 45,
+        helperCpuPercent: 2,
+        leftoverCount: 1,
+        leftoverCpuPercent: 30,
+        otherProgramsCpuPercent: 80,
+      },
+    });
+
+    expect(fields).toMatchObject({
+      census_sampled_at: 1751499900000,
+      census_interval_s: 300,
+      last_known_dev_server_cpu_pct: 45,
+      last_known_dyad_helper_cpu_pct: 2,
+      leftover_process_count: 1,
+      leftover_cpu_pct: 30,
+      last_known_other_programs_cpu_pct: 80,
+    });
+    expect(fields.last_known_mcp_server_cpu_pct).toBeUndefined();
+  });
+
   it("omits working set and activity fields when absent", () => {
     const fields = crashPerformanceEventFields({
       timestamp: 1751500000000,

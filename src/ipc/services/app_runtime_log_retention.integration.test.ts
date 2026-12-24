@@ -66,7 +66,6 @@ function createService(): AppRuntimeService {
     stopProcess: vi.fn(async () => {
       running = false;
     }),
-    removeCurrentProcess: vi.fn(),
     cleanPort: vi.fn(),
     restartSandbox: vi.fn(),
     ensureProxy: vi.fn(),

@@ -5,6 +5,7 @@ import type { GithubOpsState } from "@/github_ops/state";
 import { GithubBranchManager } from "./GithubBranchManager";
 
 const mocks = vi.hoisted(() => ({
+  workspaces: [] as { branch: string }[],
   inventory: {
     data: {
       branches: ["feature", "main"],
@@ -15,6 +16,10 @@ const mocks = vi.hoisted(() => ({
   },
   send: vi.fn(),
   state: null as GithubOpsState | null,
+}));
+
+vi.mock("@/hooks/useChatWorkspace", () => ({
+  useAppWorkspaceOverview: () => ({ data: { workspaces: mocks.workspaces } }),
 }));
 
 vi.mock("@/github_ops/useGithubBranchInventory", () => ({
@@ -30,10 +35,21 @@ vi.mock("@/github_ops/useGithubOps", () => ({
 
 describe("GithubBranchManager machine projection", () => {
   beforeEach(() => {
+    mocks.workspaces = [];
     mocks.send.mockReset();
     mocks.inventory.refetch.mockReset();
     mocks.inventory.isFetching = false;
     mocks.state = { type: "idle", banner: null };
+  });
+
+  it("disables renaming and deletion of a chat branch even without a checkout", () => {
+    mocks.workspaces = [{ branch: "feature" }];
+    render(<GithubBranchManager appId={1} provider="github" />);
+    fireEvent.click(screen.getByTestId("branches-header"));
+    fireEvent.click(screen.getByTestId("branch-actions-feature"));
+    for (const item of ["rename-branch-menu-item", "delete-branch-menu-item"]) {
+      expect(screen.getByTestId(item).hasAttribute("data-disabled")).toBe(true);
+    }
   });
 
   it("disables branch controls while switch is running", () => {

@@ -44,6 +44,9 @@ import { getPreviousSessionCrashDump } from "../../main/previous_session_crash";
 import { RETAINED_DUMPS_DIR } from "../../utils/crash_dumps";
 import { collectCrashDumps } from "../../utils/crash_dump_report";
 import { collectProcessMemoryDiagnostics } from "../../utils/process_memory_diagnostics";
+import { collectProcessCensusNow } from "../../utils/process_sampler";
+import { getRunningAppProcessPids } from "../utils/process_manager";
+import { getMcpServerProcessPids } from "../utils/mcp_server_processes";
 import { resolveDefaultModelSelection } from "@/ipc/utils/model_effort";
 import { LAST_UPDATER_ERROR_HEADER } from "@/lib/debugLogFormatting";
 
@@ -204,6 +207,15 @@ function stripImagesFromAiMessagesJson(json: AiMessagesJsonV6 | null): unknown {
   return raw;
 }
 
+/** Every Electron process, so the process census can leave them out. */
+function electronProcessPids(): number[] {
+  try {
+    return electronApp.getAppMetrics().map((metric) => metric.pid);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * The stored performance snapshot, or null when it was written by an
  * earlier session: settings keep it across restarts, and this session's
@@ -272,6 +284,7 @@ export function registerDebugHandlers() {
         nodePathResult,
         memoryDiagnostics,
         crashDumps,
+        processes,
       ] = await Promise.all([
         runShellCommand("node --version").catch(() => null),
         runShellCommand(`pnpm ${PNPM_PM_ON_FAIL_IGNORE_ARG} --version`, {
@@ -292,6 +305,17 @@ export function registerDebugHandlers() {
           electronApp.getPath("crashDumps"),
         ).catch((err) => {
           console.error("Failed to collect crash dumps:", err);
+          return null;
+        }),
+        collectProcessCensusNow({
+          roots: {
+            devServers: getRunningAppProcessPids(),
+            mcpServers: getMcpServerProcessPids(),
+          },
+          electronPids: electronProcessPids(),
+          mainPid: process.pid,
+        }).catch((err) => {
+          console.error("Failed to collect process census:", err);
           return null;
         }),
       ]);
@@ -328,6 +352,10 @@ export function registerDebugHandlers() {
         );
       }
 
+      // Read before the codebase: extracting it can log an error per file, and
+      // those would push the lines from before the report out of the limit.
+      const logs = readAppLogs(5_000, "info");
+
       // Query custom providers, custom models, and MCP servers in parallel
       const [customProviders, customModels, mcpServerRecords, codebase] =
         await Promise.all([
@@ -339,9 +367,6 @@ export function registerDebugHandlers() {
             chatContext: validateChatContext(app.chatContext),
           }).then((result) => result.formattedOutput),
         ]);
-
-      // Read logs
-      const logs = readAppLogs(5_000, "info");
 
       // Build the bundle
       const bundle: SessionDebugBundle = {
@@ -447,6 +472,8 @@ export function registerDebugHandlers() {
         updaterLogs: readUpdaterLogs(),
         memoryDiagnostics,
         performance: currentSessionPerformance(settings.lastKnownPerformance),
+        processCensus: processes?.census ?? null,
+        ...(processes && { otherPrograms: processes.otherPrograms }),
         // Left out when the dumps could not be read, so nothing reports
         // there being none.
         ...(crashDumps && {

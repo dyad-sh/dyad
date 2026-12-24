@@ -49,7 +49,7 @@ import { getAppPort } from "../../shared/ports";
 import { HEADLESS_PROXY_MARKER } from "./headless_proxy_server";
 
 /** Mirrors DEFAULT_APP_READY_TIMEOUT_MS in app_runtime_service. */
-const DEFAULT_READY_TIMEOUT_MS = 2 * 60 * 1_000;
+const DEFAULT_READY_TIMEOUT_MS = 5 * 60 * 1_000;
 
 export interface HeadlessAppPreview {
   /** True only when the dev server is up AND the preview proxy answered. */

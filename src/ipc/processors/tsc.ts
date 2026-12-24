@@ -145,6 +145,8 @@ export function toProblemReportError(
   return error instanceof Error ? error : new Error(message);
 }
 
+export class TypeCheckTimeoutError extends Error {}
+
 const TSC_TIMEOUT_MS = 5 * 60 * 1000;
 const TSC_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const CONFIG_NAMES = ["tsconfig.app.json", "tsconfig.json"] as const;
@@ -543,7 +545,9 @@ export async function runTypeScriptCheck({
       const result = await runCli(cli, appPath, args);
 
       if (result.timedOut) {
-        throw new Error(`Type check timed out after ${TSC_TIMEOUT_MS / 1000}s`);
+        throw new TypeCheckTimeoutError(
+          `Type check timed out after ${TSC_TIMEOUT_MS / 1000}s`,
+        );
       }
       if (result.aborted || result.signal) {
         throw new Error(
@@ -590,6 +594,57 @@ export async function runTypeScriptCheck({
     } catch (error) {
       throw toProblemReportError(error);
     }
+  });
+}
+
+/**
+ * Which of `files` (relative to `appPath`) the program `runTypeScriptCheck`
+ * checks leaves out. A passing check says nothing about those: a
+ * solution-style tsconfig (`files: []` plus `references`) checks no files at
+ * all. Throws if TypeScript cannot list the program (`--listFilesOnly` needs
+ * TypeScript 3.7).
+ */
+export async function findFilesOutsideTypeScriptProgram({
+  appPath,
+  files,
+}: {
+  appPath: string;
+  files: string[];
+}): Promise<string[]> {
+  return typescriptUtilityProcessScheduler.runExclusive("tsc", async () => {
+    const cli = await resolveTypeScriptCli(appPath);
+    const configPath = await findTypeScriptConfig(appPath);
+    const result = await runCli(cli, appPath, [
+      "--listFilesOnly",
+      "--project",
+      configPath,
+    ]);
+    if (
+      result.code !== 0 ||
+      result.signal ||
+      result.timedOut ||
+      result.aborted ||
+      result.stdoutTruncated
+    ) {
+      throw new Error(
+        `TypeScript could not list the project's files: ${result.stderr || result.stdout || `exit code ${result.code}`}`,
+      );
+    }
+    // A program's file names keep the case they were found with, which a
+    // case-insensitive file system need not match.
+    const key = (file: string) => {
+      const resolved = path.resolve(appPath, file);
+      return process.platform === "win32" || process.platform === "darwin"
+        ? resolved.toLowerCase()
+        : resolved;
+    };
+    const program = new Set(
+      result.stdout
+        .split(/\r?\n/)
+        .filter((line) => line.trim())
+        .map((line) => key(line.trim())),
+    );
+    return files.filter((file) => !program.has(key(file)));
   });
 }
 

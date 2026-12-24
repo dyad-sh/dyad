@@ -34,6 +34,7 @@ import {
   commitInProgressMerge,
   createSquashCommit,
   deleteMergedBranch,
+  deleteIntegratedBranch,
   forceDeleteBranch,
   getCommitSubject,
   haveSameTree,
@@ -132,6 +133,20 @@ describe("git worktree helpers", () => {
     });
     return base;
   }
+
+  it("only deletes an integrated tip once no checkout uses its branch", async () => {
+    const expectedCommit = await createWorkspace();
+    const branch = "dyad/chat-1";
+    const input = { repositoryPath: repo, branch, expectedCommit };
+    await deleteIntegratedBranch(input);
+    expect(await git(repo, ["rev-parse", branch])).toBe(expectedCommit);
+    await removeLinkedWorktree({
+      repositoryPath: repo,
+      worktreePath: worktree,
+    });
+    await deleteIntegratedBranch(input);
+    expect(await gitBranchExists({ path: repo, branch })).toBe(false);
+  });
 
   it("creates a branch worktree from committed state only", async () => {
     await fs.promises.writeFile(path.join(repo, "uncommitted.txt"), "draft");
@@ -1100,6 +1115,24 @@ describe("git worktree helpers", () => {
         to: "HEAD",
       }),
     ).toEqual({ changed: ["src/new.ts"], deleted: ["src/old.ts"] });
+  });
+  it("lists a committed submodule update whatever the repository ignores", async () => {
+    const gitlink = (sha: string) => [
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `160000,${sha},vendor/lib`,
+    ];
+    const base = await git(repo, ["rev-parse", "HEAD"]);
+    await git(repo, gitlink(base));
+    await git(repo, ["commit", "-m", "add submodule"]);
+    const before = await git(repo, ["rev-parse", "HEAD"]);
+    await git(repo, gitlink(before));
+    await git(repo, ["commit", "-m", "update submodule"]);
+    await git(repo, ["config", "diff.ignoreSubmodules", "all"]);
+    expect(
+      await diffPathsByStatus({ path: repo, from: before, to: "HEAD" }),
+    ).toEqual({ changed: ["vendor/lib"], deleted: [] });
   });
   it("keeps untracked .dyad metadata out of every worktree without touching tracked files", async () => {
     await commitFile(repo, ".dyad/rules.md", "tracked\n", "track a rule");

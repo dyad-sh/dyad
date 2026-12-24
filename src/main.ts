@@ -104,6 +104,10 @@ import {
 } from "./ipc/utils/process_manager";
 import { cleanupOldAiMessagesJson } from "./pro/main/ipc/handlers/local_agent/ai_messages_cleanup";
 import { cleanupStaleBuildSnapshots } from "./pro/main/ipc/handlers/local_agent/tools/run_build";
+import {
+  startWorkspaceCleanup,
+  stopWorkspaceCleanup,
+} from "./ipc/services/workspace_cleanup_service";
 import { chatWorkspaceService } from "./ipc/services/chat_workspace_service";
 import { workspaceIntegrationQueue } from "./ipc/services/workspace_integration_queue";
 import { startPublishingWorkspaceRegistryChanges } from "./ipc/services/workspace_events";
@@ -211,6 +215,18 @@ if (process.env.NODE_ENV === "development") {
   const devCrashDumps = path.join(devUserData, "Crashpad");
   fs.mkdirSync(devCrashDumps, { recursive: true });
   app.setPath("crashDumps", devCrashDumps);
+}
+
+// Each E2E test launches with its own --user-data-dir, but on macOS
+// electron-log writes to ~/Library/Logs/dyad whatever userData is. Every test
+// and retry on a runner would then append to one main.log, which also rotates
+// mid-run. Keep each launch's log under its userData, where Linux and Windows
+// already put it, and point app.getPath("logs") there too.
+if (IS_TEST_BUILD) {
+  const testLogsDir = path.join(app.getPath("userData"), "logs");
+  app.setAppLogsPath(testLogsDir);
+  log.transports.file.resolvePathFn = (variables) =>
+    path.join(testLogsDir, variables.fileName ?? "main.log");
 }
 
 log.eventLogger.startLogging();
@@ -490,6 +506,7 @@ export async function onReady() {
     .catch((error) =>
       logger.error("Failed to recover isolated chat workspaces", error),
     );
+  startWorkspaceCleanup();
   void cleanupStaleBuildSnapshots().catch((error) =>
     logger.error("Failed to clean stale production build snapshots", error),
   );
@@ -1830,6 +1847,7 @@ app.on("will-quit", () => {
   logger.info("App is quitting");
 
   // Stop the garbage collection timer
+  stopWorkspaceCleanup();
   stopAppGarbageCollection();
 
   // Synchronously send kill signals to all running apps (fire-and-forget).

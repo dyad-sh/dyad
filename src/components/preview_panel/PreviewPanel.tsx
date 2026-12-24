@@ -39,7 +39,8 @@ import { useSupabase } from "@/hooks/useSupabase";
 import { useTranslation } from "react-i18next";
 import { ipc } from "@/ipc/types";
 import { useLoadApp } from "@/hooks/useLoadApp";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { isPreviewOpenAtom } from "@/atoms/viewAtoms";
 import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/queryKeys";
 import { Button } from "@/components/ui/button";
@@ -118,6 +119,37 @@ const ConsoleHeader = ({
   );
 };
 
+function DormantPreview({
+  runtimeAppId,
+  appId,
+}: {
+  runtimeAppId: number;
+  appId: number;
+}) {
+  const { t } = useTranslation("home");
+  const client = useQueryClient();
+  const restore = useMutation({
+    networkMode: "always",
+    mutationFn: () => ipc.workspace.preparePreview({ runtimeAppId }),
+    onSuccess: () =>
+      client.invalidateQueries({
+        queryKey: queryKeys.workspaces.byApp({ appId }),
+      }),
+    onError: (error) => showError(error),
+  });
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+      <p className="max-w-sm text-sm text-muted-foreground">
+        {t("preview.idleWorkspace")}
+      </p>
+      <Button disabled={restore.isPending} onClick={() => restore.mutate()}>
+        {restore.isPending && <Loader2 className="animate-spin" />}
+        {t("preview.startWorkspacePreview")}
+      </Button>
+    </div>
+  );
+}
+
 // Main PreviewPanel component
 export function PreviewPanel() {
   const previewMode = useAtomValue(previewModeAtom);
@@ -195,13 +227,18 @@ export function PreviewPanel() {
   ]);
 
   // Notify backend about app selection changes (for garbage collection tracking)
-  const notifyAppSelected = useCallback(async (appId: number | null) => {
-    try {
-      await ipc.app.selectAppForPreview({ appId });
-    } catch (error) {
-      console.error("Failed to notify app selection:", error);
-    }
-  }, []);
+  const notifyAppSelected = useCallback(
+    async (appId: number | null, visible = true) => {
+      try {
+        await ipc.app.selectAppForPreview(
+          appId === null ? { appId } : { appId, visible },
+        );
+      } catch (error) {
+        console.error("Failed to notify app selection:", error);
+      }
+    },
+    [],
+  );
 
   const { edgeLogsWarning } = useSupabase({
     // A self-hosted instance's function logs are read over SSH, so there are
@@ -235,6 +272,23 @@ export function PreviewPanel() {
   }, [previewRuntime.isWorkspace, runtimeAppId]);
 
   const previewRuntimeResolved = previewRuntime.resolved;
+  const previewOpen = useAtomValue(isPreviewOpenAtom);
+  const [visible, setVisible] = useState(() => !document.hidden);
+  useEffect(() => {
+    const onVisibilityChange = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () =>
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
+  // The panel stays mounted even when collapsed or showing another tab.
+  const showDormantPreview =
+    previewRuntime.dormant && runtimeAppId !== null && selectedAppId !== null;
+  const workspacePreviewHidden =
+    previewRuntime.isWorkspace &&
+    (previewRuntime.dormant ||
+      !previewOpen ||
+      previewMode !== "preview" ||
+      !visible);
   useEffect(() => {
     let cancelled = false;
 
@@ -243,11 +297,14 @@ export function PreviewPanel() {
       // isolated chat never starts the app's main-folder preview by mistake.
       if (!previewRuntimeResolved) return;
 
-      // Notify backend which runtime is currently shown (for GC tracking)
-      await notifyAppSelected(runtimeAppId);
+      // Notify backend which runtime is currently shown (for GC tracking).
+      // A selected runtime is protected from the ten-minute GC on every tab;
+      // only a visible one also defers the idle-hour workspace cleanup.
+      await notifyAppSelected(runtimeAppId, !workspacePreviewHidden);
 
-      // If the effect was cleaned up while awaiting, don't proceed
-      if (cancelled) return;
+      // If the effect was cleaned up while awaiting, don't proceed. A hidden
+      // or dormant workspace is never started, or restored, automatically.
+      if (cancelled || workspacePreviewHidden) return;
 
       // Start the app if it's selected
       // The backend will handle the case where the app is already running
@@ -260,7 +317,10 @@ export function PreviewPanel() {
           "Running app (will start if not already running)",
           runtimeAppId,
         );
-        runAppLifecycleInBackground("start", runApp(runtimeAppId));
+        runAppLifecycleInBackground(
+          "start",
+          runApp(runtimeAppId, { automatic: true }),
+        );
       }
     };
 
@@ -280,6 +340,7 @@ export function PreviewPanel() {
   }, [
     runtimeAppId,
     previewRuntimeResolved,
+    workspacePreviewHidden,
     runApp,
     notifyAppSelected,
     nodeVersion,
@@ -299,16 +360,12 @@ export function PreviewPanel() {
               <PackageManagerWarningBanner />
               <NeonMigrationBanner />
               <SupabaseFunctionUpdateBanner />
-              {/* A session holds the app's lock and its isolated database no
-                  matter which tab is showing, and this bar is the only thing
-                  that says so and the only place it can be stopped — so it is
-                  mounted here, outside the tab switch, rather than inside one
-                  tab. The preview is the exception: PreviewIframe renders this
-                  same host under its browser header, so the bar sits below the
-                  preview toolbar instead of shoving it down. That branch only
-                  renders once Node is present, hence the second condition —
-                  otherwise the bar would vanish on the tab it started on. */}
-              {(previewMode !== "preview" || isNodeMissing) && (
+              {/* PreviewIframe hosts the controls under its browser header.
+                  Keep them reachable when another view replaces the iframe,
+                  including a dormant chat in the same recording session. */}
+              {(previewMode !== "preview" ||
+                isNodeMissing ||
+                showDormantPreview) && (
                 <RecordingBannerHost recorder={recorder} />
               )}
               <div className="flex-1 overflow-y-auto">
@@ -360,7 +417,13 @@ export function PreviewPanel() {
                     }}
                   />
                 ) : previewMode === "preview" ? (
-                  useNativePreview ? (
+                  showDormantPreview ? (
+                    <DormantPreview
+                      key={runtimeAppId}
+                      runtimeAppId={runtimeAppId}
+                      appId={selectedAppId}
+                    />
+                  ) : useNativePreview ? (
                     <PreviewWebContentsView
                       key={`${selectedAppId}-${key}`}
                       loading={loading}

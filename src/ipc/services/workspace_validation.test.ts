@@ -13,6 +13,7 @@ vi.mock("@/paths/paths", async (importOriginal) => ({
 vi.mock("@/ipc/processors/tsc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ipc/processors/tsc")>()),
   runTypeScriptCheck: vi.fn(async () => ({ problems: [] })),
+  findFilesOutsideTypeScriptProgram: vi.fn(async () => []),
 }));
 vi.mock("./isolated_package_install", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./isolated_package_install")>()),
@@ -29,12 +30,24 @@ vi.mock("@/ipc/utils/spawn_streaming", () => ({
 }));
 
 import {
+  findFilesOutsideTypeScriptProgram,
   runTypeScriptCheck,
   TypeCheckPreconditionError,
+  TypeCheckTimeoutError,
 } from "@/ipc/processors/tsc";
 import { spawnStreaming } from "@/ipc/utils/spawn_streaming";
 import { runCleanPackageInstall } from "./isolated_package_install";
 import { validateCommit, validateWorkspace } from "./workspace_validation";
+import {
+  selectWorkspaceValidationPlan,
+  type WorkspaceValidationPlan,
+} from "./workspace_validation_policy";
+import { startWorkspaceValidationTiming } from "./workspace_validation_timing";
+
+const typeCheckPlan: WorkspaceValidationPlan = {
+  mode: "type-check",
+  sourceFiles: ["src/App.tsx"],
+};
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync(
@@ -58,6 +71,10 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
       await fs.mkdtemp(path.join(os.tmpdir(), "dyad-validation-")),
     );
     h.userDataPath = path.join(root, "userData");
+    const globalConfig = path.join(root, "gitconfig");
+    await fs.writeFile(globalConfig, "");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     repo = path.join(root, "app");
     workspace = path.join(root, "chat");
     await fs.mkdir(repo);
@@ -68,6 +85,7 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     vi.clearAllMocks();
     await fs.rm(root, {
       recursive: true,
@@ -171,6 +189,244 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
       timedOut: false,
     });
   }
+
+  it("classifies committed changes across the entire repository of a nested app", async () => {
+    const appSubpath = path.join("packages", "app");
+    await commitAndBranch({
+      "package.json": "{}",
+      "packages/app/src/App.tsx": "export {};",
+    });
+    const target = git(workspace, "rev-parse", "HEAD");
+    const row = {
+      path: workspace,
+      appSubpath,
+      lastIntegratedCommit: target,
+      repairAttempts: 0,
+    };
+    const commit = () => {
+      git(workspace, "add", "-A");
+      git(workspace, "commit", "-m", "edit");
+      return git(workspace, "rev-parse", "HEAD");
+    };
+    await fs.writeFile(
+      path.join(workspace, appSubpath, "src/App.tsx"),
+      "export const n = 1;",
+    );
+    const sourceOnly = commit();
+    await fs.writeFile(
+      path.join(workspace, "package.json"),
+      '{"dependencies":{}}',
+    );
+    // An uncommitted manifest edit isn't part of the validated tree. The
+    // source files are relative to the app folder, where the type-check runs.
+    expect(
+      await selectWorkspaceValidationPlan(row, sourceOnly, target),
+    ).toEqual({ mode: "type-check", sourceFiles: ["src/App.tsx"] });
+    expect(
+      await selectWorkspaceValidationPlan(
+        { ...row, repairAttempts: 1 },
+        sourceOnly,
+        target,
+      ),
+    ).toEqual({ mode: "full" });
+    expect(await selectWorkspaceValidationPlan(row, commit(), target)).toEqual({
+      mode: "full",
+    });
+    // The rename must expose the deleted manifest even if the new name
+    // looks eligible and the contents are identical to the target.
+    await fs.writeFile(path.join(workspace, "package.json"), "{}");
+    git(workspace, "mv", "package.json", "packages/app/src/renamed.ts");
+    expect(await selectWorkspaceValidationPlan(row, commit(), target)).toEqual({
+      mode: "full",
+    });
+    expect(await selectWorkspaceValidationPlan(row, "missing", target)).toEqual(
+      { mode: "full" },
+    );
+  });
+
+  it.each([
+    "src/App.test.tsx",
+    "src/__tests__/app.ts",
+    "src/env.d.ts",
+    "src/config.ts",
+    "src/theme.css",
+    "vite.config.ts",
+    "pnpm-lock.yaml",
+  ])("runs full checks for %s", async (file) => {
+    await commitAndBranch({ "package.json": "{}" });
+    const target = git(workspace, "rev-parse", "HEAD");
+    const dest = path.join(workspace, file);
+    await fs.mkdir(path.dirname(dest), { recursive: true });
+    await fs.writeFile(dest, "change");
+    git(workspace, "add", "-A");
+    git(workspace, "commit", "-m", "edit");
+    expect(
+      await selectWorkspaceValidationPlan(
+        {
+          path: workspace,
+          appSubpath: "",
+          lastIntegratedCommit: target,
+          repairAttempts: 0,
+        },
+        git(workspace, "rev-parse", "HEAD"),
+        target,
+      ),
+    ).toEqual({ mode: "full" });
+  });
+
+  it("runs only the build script during full merge validation", async () => {
+    await commitAndBranch({
+      "package.json": JSON.stringify({
+        scripts: { build: "build-app", test: "vitest run" },
+      }),
+      "tsconfig.json": "{}",
+    });
+    succeed();
+
+    const result = await validateWorkspace({ appPath: workspace });
+
+    expect(result.passed).toBe(true);
+    expect(result.checks.map(({ name, outcome }) => [name, outcome])).toEqual([
+      ["install", "passed"],
+      ["type-check", "passed"],
+      ["build", "passed"],
+      ["test", "skipped"],
+    ]);
+    expect(
+      vi.mocked(spawnStreaming).mock.calls.map(([input]) => input.args),
+    ).toEqual([["run", "build"]]);
+  });
+
+  it("skips both scripts after a successful lightweight check and runs them for restores", async () => {
+    await commitAndBranch({
+      "package.json": JSON.stringify({
+        scripts: { build: "build-app", test: "vitest run" },
+      }),
+      "tsconfig.json": "{}",
+      "src/App.tsx": "export {};",
+    });
+    succeed();
+    const commit = git(workspace, "rev-parse", "HEAD");
+    const result = await validateWorkspace({
+      appPath: workspace,
+      commit,
+      plan: typeCheckPlan,
+    });
+    expect(result.passed).toBe(true);
+    expect(result.checks.map(({ name, outcome }) => [name, outcome])).toEqual([
+      ["install", "passed"],
+      ["type-check", "passed"],
+      ["build", "skipped"],
+      ["test", "skipped"],
+    ]);
+    expect(runCleanPackageInstall).toHaveBeenCalledOnce();
+    expect(runTypeScriptCheck).toHaveBeenCalledOnce();
+    expect(findFilesOutsideTypeScriptProgram).toHaveBeenCalledWith({
+      appPath: expect.any(String),
+      files: ["src/App.tsx"],
+    });
+    expect(spawnStreaming).not.toHaveBeenCalled();
+
+    await validateCommit({ appPath: workspace, commit });
+    expect(
+      vi.mocked(spawnStreaming).mock.calls.map(([input]) => input.args),
+    ).toEqual([
+      ["run", "build"],
+      ["run", "test"],
+    ]);
+  });
+
+  it.each([
+    {
+      reason: "leaves out a changed file",
+      // A solution-style tsconfig.json checks no files of its own.
+      stub: () =>
+        vi
+          .mocked(findFilesOutsideTypeScriptProgram)
+          .mockResolvedValueOnce(["src/App.tsx"]),
+    },
+    {
+      reason: "cannot be listed",
+      stub: () =>
+        vi
+          .mocked(findFilesOutsideTypeScriptProgram)
+          .mockRejectedValueOnce(new Error("unknown option")),
+    },
+  ])(
+    "runs the build when the passing type-check's program $reason",
+    async ({ stub }) => {
+      await commitAndBranch({
+        "package.json": JSON.stringify({
+          scripts: { build: "build-app", test: "vitest run" },
+        }),
+        "tsconfig.json": "{}",
+        "src/App.tsx": "export {};",
+      });
+      succeed();
+      stub();
+      const result = await validateWorkspace({
+        appPath: workspace,
+        plan: typeCheckPlan,
+      });
+      expect(result.checks.map(({ name, outcome }) => [name, outcome])).toEqual(
+        [
+          ["install", "passed"],
+          ["type-check", "passed"],
+          ["build", "passed"],
+          ["test", "skipped"],
+        ],
+      );
+      expect(
+        vi.mocked(spawnStreaming).mock.calls.map(([input]) => input.args),
+      ).toEqual([["run", "build"]]);
+    },
+  );
+
+  it("keeps the Tests panel pointer for a browser test script", async () => {
+    await commitAndBranch({
+      "package.json": JSON.stringify({
+        scripts: { build: "build-app", test: "playwright test" },
+      }),
+      "tsconfig.json": "{}",
+      "src/App.tsx": "export {};",
+    });
+    succeed();
+    for (const plan of [{ mode: "full" } as const, typeCheckPlan]) {
+      const { checks } = await validateWorkspace({ appPath: workspace, plan });
+      expect(checks.find((check) => check.name === "test")).toMatchObject({
+        outcome: "skipped",
+        summary: expect.stringContaining("Tests panel"),
+      });
+    }
+  });
+
+  it("falls back to the build alone when a lightweight check has no TypeScript config", async () => {
+    await commitAndBranch({
+      "package.json": JSON.stringify({
+        scripts: { build: "build-app", test: "vitest run" },
+      }),
+    });
+    succeed();
+    vi.mocked(spawnStreaming).mockResolvedValueOnce({
+      code: 1,
+      stdout: "",
+      stderr: "build failed",
+      aborted: false,
+      timedOut: false,
+    });
+    const result = await validateWorkspace({
+      appPath: workspace,
+      plan: typeCheckPlan,
+    });
+    expect(result.passed).toBe(false);
+    expect(result.checks.map((check) => check.outcome)).toEqual([
+      "passed",
+      "missing",
+      "failed",
+      "skipped",
+    ]);
+    expect(spawnStreaming).toHaveBeenCalledOnce();
+  });
 
   it("builds committed source with the worktree's ignored environment", async () => {
     await commitAndBranch({
@@ -291,14 +547,17 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
     { script: "playwright test", runs: false },
     { script: "vitest run && cypress run", runs: false },
   ])(
-    "skips a test script that never finishes or needs a browser ($script)",
+    "skips restore tests that never finish or need a browser ($script)",
     async ({ script, runs }) => {
       await commitAndBranch({
         "package.json": JSON.stringify({ scripts: { test: script } }),
       });
       succeed();
 
-      const { checks } = await validateWorkspace({ appPath: workspace });
+      const { checks } = await validateCommit({
+        appPath: workspace,
+        commit: git(workspace, "rev-parse", "HEAD"),
+      });
 
       expect(checks.find((check) => check.name === "test")?.outcome).toBe(
         runs ? "passed" : "skipped",
@@ -391,11 +650,13 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
         .mockResolvedValueOnce({ problems: [problem, problem] })
         .mockResolvedValueOnce({ problems: [problem] });
 
-      const { checks } = await validateWorkspace({
+      const { checks, passed } = await validateWorkspace({
         appPath: workspace,
         baselineCommit: git(repo, "rev-parse", "HEAD"),
+        plan: typeCheckPlan,
       });
 
+      expect(passed).toBe(false);
       expect(typeCheck(checks)).toMatchObject({
         outcome: "failed",
         summary: "1 new TypeScript error.",
@@ -449,11 +710,31 @@ describe("workspace validation isolation", { timeout: 30_000 }, () => {
       await commitAndBranch({ "package.json": "{}", "tsconfig.json": "{}" });
       vi.mocked(runTypeScriptCheck)
         .mockResolvedValueOnce({ problems: [problem] })
-        .mockRejectedValueOnce(new Error("TypeScript process timed out"));
+        .mockRejectedValueOnce(
+          new TypeCheckTimeoutError("TypeScript process timed out"),
+        );
+      const timing = startWorkspaceValidationTiming(1);
+      const phases = vi.spyOn(timing, "setPhase");
+      const timedOut = vi.spyOn(timing, "timedOut");
       const result = await validateWorkspace({
         appPath: workspace,
         baselineCommit: git(repo, "rev-parse", "HEAD"),
+        timing,
       });
+      timing.stop("failed");
+      expect(timedOut).toHaveBeenCalledOnce();
+      expect(phases.mock.calls.map(([name]) => name)).toEqual([
+        "snapshot",
+        "install",
+        "type-check",
+        "baseline snapshot",
+        "baseline install",
+        "baseline type-check",
+        "baseline cleanup",
+        "build",
+        "test",
+        "cleanup",
+      ]);
       expect(result).toMatchObject({ passed: false, transientFailure: true });
       expect(typeCheck(result.checks)?.summary).toContain(
         "TypeScript process timed out",

@@ -12,7 +12,7 @@ import {
 } from "./supabase_management_client";
 import { hasSupabaseCredentialsForOrganization } from "../lib/schemas";
 import { DyadError, DyadErrorKind, isDyadError } from "@/errors/dyad_error";
-import { readSettings } from "@/main/settings";
+import { readSettings, writeSettings } from "@/main/settings";
 import { SUPABASE_PROJECT_CREATED_BUT_UNLINKED } from "@/ipc/types/supabase";
 import { SupabaseTokenRefreshError } from "./supabase_errors";
 
@@ -165,6 +165,32 @@ describe("hasSupabaseCredentialsForOrganization", () => {
   it("uses legacy credentials only for an unscoped app", () => {
     expect(hasSupabaseCredentialsForOrganization(settings, null)).toBe(true);
   });
+
+  it("treats credentials that require reconnection as unavailable", () => {
+    expect(
+      hasSupabaseCredentialsForOrganization(
+        {
+          supabase: {
+            ...settings.supabase,
+            reconnectRequired: true,
+            organizations: {
+              connected: {
+                ...settings.supabase.organizations.connected,
+                reconnectRequired: true,
+              },
+            },
+          },
+        },
+        "connected",
+      ),
+    ).toBe(false);
+    expect(
+      hasSupabaseCredentialsForOrganization(
+        { supabase: { ...settings.supabase, reconnectRequired: true } },
+        null,
+      ),
+    ).toBe(false);
+  });
 });
 
 describe("listSupabaseOrganizations", () => {
@@ -217,6 +243,7 @@ describe("listSupabaseOrganizations", () => {
 });
 
 describe("refreshSupabaseToken", () => {
+  beforeEach(() => vi.mocked(writeSettings).mockClear());
   afterEach(() => vi.unstubAllGlobals());
 
   it.each(
@@ -255,10 +282,26 @@ describe("refreshSupabaseToken", () => {
       );
       expect(error).toBeInstanceOf(SupabaseTokenRefreshError);
       expect(error.message).toContain(`HTTP ${status}`);
-      if ([400, 401, 403].includes(status)) {
+      if ([400, 401, 403, 404].includes(status)) {
         expect(error.kind).toBe(DyadErrorKind.Auth);
         expect(error.userMessage).toContain(
           "Go to Settings to disconnect Supabase and then reconnect",
+        );
+        expect(writeSettings).toHaveBeenCalledWith(
+          organizationSlug
+            ? {
+                supabase: {
+                  organizations: {
+                    [organizationSlug]: {
+                      ...credentials,
+                      reconnectRequired: true,
+                    },
+                  },
+                },
+              }
+            : {
+                supabase: { ...credentials, reconnectRequired: true },
+              },
         );
       } else {
         expect(error.kind).toBe(
@@ -266,6 +309,7 @@ describe("refreshSupabaseToken", () => {
         );
         expect(error.userMessage).toMatch(/try again/i);
         expect(error.userMessage).not.toMatch(/disconnect|reconnect/);
+        expect(writeSettings).not.toHaveBeenCalled();
       }
       expect(JSON.stringify(error)).not.toMatch(/private|expired-access-token/);
       expect(error.message).not.toContain("private");
@@ -313,6 +357,68 @@ describe("refreshSupabaseToken", () => {
       undefined,
     ]);
   });
+
+  // OAuth sign-in can save new credentials while a refresh of the old ones is
+  // in flight. The old request's result must not touch the new credentials.
+  it.each(
+    [null, "org-1"].flatMap((organizationSlug) =>
+      [
+        { status: 404, outcome: "rejected" },
+        { status: 200, outcome: "succeeded" },
+      ].map((response) => ({ organizationSlug, ...response })),
+    ),
+  )(
+    "leaves credentials saved mid-refresh alone when the refresh for $organizationSlug $outcome",
+    async ({ organizationSlug, status }) => {
+      const stale = {
+        accessToken: { value: "stale-access-token" },
+        refreshToken: { value: "stale-refresh-token" },
+        expiresIn: 1,
+        tokenTimestamp: 0,
+      };
+      const signedIn = {
+        accessToken: { value: "new-access-token" },
+        refreshToken: { value: "new-refresh-token" },
+        expiresIn: 3600,
+        tokenTimestamp: Math.floor(Date.now() / 1000),
+      };
+      const settingsWith = (credentials: typeof stale) =>
+        ({
+          supabase: organizationSlug
+            ? { organizations: { [organizationSlug]: credentials } }
+            : credentials,
+        }) as ReturnType<typeof readSettings>;
+      let current = settingsWith(stale);
+      vi.mocked(readSettings).mockImplementation(() => current);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          current = settingsWith(signedIn);
+          return new Response(
+            JSON.stringify({
+              accessToken: "refreshed-access-token",
+              refreshToken: "refreshed-refresh-token",
+              expiresIn: 3600,
+            }),
+            { status },
+          );
+        }),
+      );
+
+      const result = await getSupabaseClient({ organizationSlug }).then(
+        () => "resolved",
+        (error) => error,
+      );
+
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(writeSettings).not.toHaveBeenCalled();
+      if (status === 200) {
+        expect(result).toBe("resolved");
+      } else {
+        expect(result).toBeInstanceOf(SupabaseTokenRefreshError);
+      }
+    },
+  );
 });
 
 describe("getProjectApiKeys", () => {

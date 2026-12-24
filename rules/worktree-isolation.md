@@ -92,6 +92,10 @@ worktree use the app's original folder.
 - Agent runtime tools (`read_logs`, lifecycle, `run_build`, `run_shell`) use
   `ctx.runtimeAppId`. The renderer's preview, console, and `useRunApp` default
   follow `usePreviewRuntime()`; app-level features stay keyed by the app.
+  Each component calls its own `useRunApp`: PreviewPanel's `loading` comes
+  from its hook while PreviewIframe and PreviewWebContentsView restart through
+  theirs. Async work before the dispatch (such as `preparePreview`) keeps its
+  pending state in the module-level store in `useRunApp.ts`, not hook state.
   The address bar's route suggestions read the previewed worktree's files
   (`useParseRouter(appId, chatId)`, `workspace:list-preview-files`), so they
   match the code the iframe serves.
@@ -177,13 +181,86 @@ worktree use the app's original folder.
 
 ## Keeping and deleting workspaces
 
-- Nothing removes a workspace automatically: no idle or capacity sweep, and
-  integration never removes one after merging. Workspaces go only through
-  `deleteChatWorkspace` (the chat's Delete worktree button, refused while a
-  turn, merge step, or reader holds it), chat deletion, or app deletion.
+- After recovery and every minute, `workspace_cleanup_service` checks
+  `lastActiveAt`. All settled turns (including Ask, Plan and proposal
+  approval), Undo, reviews and manual preview starts/restarts update it.
+  Integration, chat selection, preview auto-starts and status polling do not.
+  A visible preview in any window, a turn or pending integration defers
+  cleanup. `selectAppForPreview` carries `visible`: a selected runtime is
+  protected from the ten-minute preview GC on every tab, but only a visible
+  one (Preview tab, open panel, shown window) defers the idle-hour sweep.
+- After one idle hour, stop the workspace preview even if normal preview GC
+  is disabled or local edits require keeping the checkout. The process
+  manager owns shutdown and deregistration. Under the runtime claim, call
+  `stopPreviewForReclamation` before inspecting the checkout. Only a
+  `confirmed-stopped` result can permit removal. Recheck `stillStopped()`
+  immediately before persisting `dormant`, since an old producer can
+  announce another port while Git is running.
+- Probe the deterministic port and the loopback ports announced on stdout
+  and stderr, including during shutdown. The workspace's `previewHistory`
+  persists until reclamation or row deletion. More than 16 distinct ports
+  or a legacy checkout with custom commands marks the history incomplete.
+  Incomplete history, a pending custom launch, an unanswered strict probe
+  or an unconfirmed background stop blocks automatic reclamation. Never
+  signal an exited wrapper because its PID may be reused. Manual Stop or
+  Restart can release an exited wrapper if none of its ports answers.
+  Open pipes still block automatic reclamation. Cancel and drain any pnpm
+  install retry so it cannot launch a replacement preview during shutdown.
+- A printed URL can be a help link. For custom host previews, require a
+  listener before stopping the live process tree and a free port afterwards.
+  An exited wrapper cannot establish that a detached server stopped.
+  The shell prints a private marker between install and start. A shell
+  that closes before that marker never ran the start command, so it
+  releases its pending launch whatever made the install fail (pnpm's
+  automatic retry adds its own).
+- Only an owned, clean, integrated checkout in idle or merged phase can
+  become `dormant`. Keep its row, marker and branch. Allow dependencies,
+  framework output such as `.next/` and TypeScript build metadata. Check
+  that files in `.dyad/` and ignored `.env*` files have identical copies
+  in the app's folder. Generic ignored directories such as
+  `.cache/`, `build/`, `dist/` and `out/` may contain local data. An
+  initialized submodule and index entries marked assume-unchanged or
+  skip-worktree also keep the checkout because Git can hide their edits.
+  Recheck mirror metadata and Git state after comparing large files,
+  since external editors can write during the scan.
+  Never resume interrupted idle cleanup as manual deletion.
+- Use `acquireWorkspace` for Undo, reviews and manual preview preparation.
+  It restores the expected checkout, verifies its identity, records activity
+  and reserves it. Release the reservation when done. Recheck `current()`
+  under a queued repository claim. A workspace that disappeared during
+  restoration must never redirect a review to the app folder. Polling Undo
+  eligibility uses the shared commit graph without acquiring a checkout.
+- A dormant chat's status is still `kind: "isolated"` (with `dormant: true`),
+  so the renderer routes Undo and Retry to the isolated path, which restores
+  it. App-branch guards such as the one in `version_handlers.ts` must keep
+  refusing for every workspace row, dormant included.
+  Git loses its checkout guard during dormancy. Block app branch switches,
+  renames (from or to a chat's branch) and branch deletion by workspace
+  ownership even when no folder exists.
+- The sweep skips a stopped checkout it already kept (`keptCheckouts`) until
+  its `lastActiveAt`, integration status or integrated commit changes. An
+  integration test that edits a kept checkout must call `ageWorkspace` again
+  before the next `cleanIdleWorkspaces()`; otherwise the sweep never rescans
+  it and the assertion passes for the wrong reason.
+- To test a new keep reason, make it the only thing keeping the checkout.
+  A commit made in the worktree is otherwise kept as unmerged, so set the
+  row's `lastIntegratedCommit` to the new HEAD (see the submodule scenario).
+  Then disable the check once and watch the test fail. Worktrees in that
+  suite inherit `.dyad/` and an exact `.env.local` copy from earlier
+  scenarios. `git status --ignored` there is empty under `-t` but not in a
+  full-file run, so assert on your own paths and run the whole file.
+  To reach only the post-scan mirror recheck, rewrite the copy from the
+  spied `createReadStream`'s `end` listener: a write while it is read
+  changes the hash, so the checkout is kept as `ignored local data`
+  instead, and a tracked edit is caught by the Git recheck.
+- A registered workspace is forgotten through `deleteChatWorkspace` (the
+  chat's Delete worktree button), chat deletion or app deletion. Startup
+  recovery also deletes interrupted `creating` rows.
 - Deleting stops the workspace runtime, removes the worktree (uncommitted
   changes go with it), and deletes the branch only when the workspace is
   integrated (`isWorkspaceIntegrated`), so unmerged commits stay reachable.
+  Use `deleteIntegratedBranch` with the verified commit. This checks for
+  other checkouts and deletes the ref only if it still has that tip.
   That check, and the Supabase functions to resync, are read from the
   folder whenever it still links back to the repository on its branch,
   whatever the row's status: a removal resumed at startup (`removing`) or
@@ -382,10 +459,24 @@ worktree use the app's original folder.
   the app's folder. Resolve them against `workspace.path` for file checks and
   show the agent `toAppRelativePath(workspace, file)`; run per-file Git
   commands from `workspace.path`.
+- Worktree merges skip the app's `test` script in every validation mode.
+  Rebuilt Restore commits still run eligible test scripts via `validateCommit`.
+  `selectWorkspaceValidationPlan` permits skipping the build script
+  only for linear TypeScript source edits under the app's `src/` on an
+  unchanged target, after install and type-check both pass and
+  `findFilesOutsideTypeScriptProgram` shows the check's program contains
+  every edited file: a solution-style `tsconfig.json` (`files: []` plus
+  `references`) passes `tsc --project` without checking anything. Non-source
+  changes, deletions, merges, repairs, uncertain history and rebuilt Restore
+  commits get full checks. Compare the target to `lastIntegratedCommit`,
+  which can be a merge recording the same tree after a squash. Classify with
+  `diffPathsByStatus`, which passes `--ignore-submodules=none` so the repo's
+  `diff.ignoreSubmodules` or `.gitmodules` `ignore` cannot hide a submodule
+  update.
 - An attempt that restarts after `WAITING` re-merges, but `validate` skips a
   tree that already passed (`passedTrees`), so blocked integration never
-  loops through install/build/test. A tree that failed type-check, build, or
-  tests (`failedTrees`; never install failures, which are often transient,
+  repeats installs and builds. A tree that failed the type-check or build
+  (`failedTrees`; never install failures, which are often transient,
   nor `transientFailure` results: a timeout or a check that could not run)
   fails again without rerunning until Retry calls `forgetValidation`.
   Entering `queued` clears `validationJson`, so either cached verdict writes
@@ -398,9 +489,14 @@ worktree use the app's original folder.
   Before installing dependencies in either snapshot, `syncEnvironmentFiles`
   copies the source workspace's ignored environment files into the snapshot's
   app folder. Both snapshots take their source code from their respective
-  commits. Cached verdicts apply to the same combined tree and target commit;
+  commits. Cached verdicts apply to the same combined tree and target commit.
+  A lightweight pass also requires the original workspace HEAD and checkpoint
+  with no pending repair, at both lookup and fast-forward. The
   copied environment files are not part of that key, so a changed `.env*`
   file needs Retry (`forgetValidation`) to re-run checks.
+- For a slow “Checking combined changes”, look for `workspace_validation` in
+  `main.log`. Each attempt logs its slowest phase, including resource waits,
+  baseline work and cleanup. Keep paths, script output and check summaries out of timing logs.
 - The squash is named after the newest own commit that is not the
   install-files commit (`INSTALL_COMMIT_SUBJECT`).
 - Uncommitted changes in the app's folder do not block the fast-forward:
@@ -608,6 +704,11 @@ worktree use the app's original folder.
 
 ## App and branch changes
 
+- Set `setupSyncPending` under the app repository claim when a template
+  or a provider/test setup commit needs to reach a chat. Leave a dormant
+  checkout asleep. On restoration, synchronize only a clean checkout on
+  its fully integrated branch. Writable turns handle this after reservation,
+  preserving proposal approval's `synchronize: false` behavior.
 - Applying a template (blueprint approval) commits in the app's folder, so
   `applyAppTemplate` then calls `synchronizeIdleWorkspace(chatId)`, after its
   app claims are released, to bring the chat's idle, fully merged worktree
@@ -634,7 +735,10 @@ worktree use the app's original folder.
   startup also repair a broken link (`isWorktreeLinkBroken`) for moves Dyad
   did not see.
 - Branch renames call `onBranchRenamed`: renaming the target is not
-  switching away from it, so its workspaces follow the new name.
+  switching away from it, so its workspaces follow the new name. There are
+  two rename paths: `appContracts.renameBranch` (`app_handlers.ts`) and the
+  branch manager's `handleRenameBranch` (`git_branch_handlers.ts`, through
+  `githubOpsService`, which calls `renameBranchReferences` directly).
 - Copying an app with history skips `.git/worktrees`; the copy must not
   inherit the original's worktree registrations.
 

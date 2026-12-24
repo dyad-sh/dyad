@@ -30,7 +30,7 @@ export async function selectClaudeSubscription(
   await po.navigation.goToSettingsTab();
   await po.page
     .getByRole("switch", {
-      name: "Enable Claude Code subscription",
+      name: "Enable Claude Code",
       exact: true,
     })
     .click();
@@ -47,11 +47,11 @@ export async function selectClaudeSubscription(
   await po.page.getByTestId("model-picker").click();
   await po.page
     .getByRole("menuitem", {
-      name: "Claude Code subscription. Experimental. Open submenu.",
+      name: "Claude Code. Experimental. Open submenu.",
     })
     .hover();
   const useSubscription = po.page.getByRole("menuitemcheckbox", {
-    name: "Use Claude subscription",
+    name: "Use Claude Code",
     exact: true,
   });
   await expect(useSubscription).toBeVisible({ timeout: 30_000 });

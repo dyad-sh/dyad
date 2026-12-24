@@ -238,6 +238,17 @@ export function ModelPicker() {
     settings.proModelUsage !== "api-key" &&
     !!claudeStatus.data?.connected &&
     !!claudeStatus.data?.compatible;
+  // An API sign-in is billed per token, so never call it a subscription.
+  const claudeApiBilling =
+    !!claudeStatus.data?.connected && !claudeStatus.data.subscription;
+  const claudeBillingLabel = claudeApiBilling
+    ? "Claude Code API"
+    : "Claude Code";
+  const claudeBillingTooltip = claudeApiBilling
+    ? "Billed per token to the API account Claude Code is signed in with"
+    : claudeStatus.data?.connected
+      ? "Uses your Claude Code subscription"
+      : "Uses the account Claude Code is signed in with";
   const requiresNewChat = (model: LargeLanguageModel) =>
     Boolean(isChatRoute && chat && requiresNewChatForModel(chat, model));
   const performModelSelect = async ({
@@ -572,7 +583,7 @@ export function ModelPicker() {
       : getModelDisplayName();
   const selectedSubscriptionLabel =
     selectedModel.provider === "claude-code"
-      ? "Claude Code"
+      ? claudeBillingLabel
       : usesChatGPTSubscription(
             selectedModel,
             settings,
@@ -1013,7 +1024,9 @@ export function ModelPicker() {
       subscription.data ?? { connected: false, models: [] },
     );
     const subscriptionEligible = isClaudeCode || chatGPTSubscriptionEligible;
-    const subscriptionLabel = isClaudeCode ? "Claude Code" : "ChatGPT plan";
+    const subscriptionLabel = isClaudeCode
+      ? claudeBillingLabel
+      : "ChatGPT plan";
     const unlockedAriaLabel = [
       model.displayName,
       subscriptionEligible ? subscriptionLabel : null,
@@ -1069,7 +1082,7 @@ export function ModelPicker() {
               />
               <TooltipContent>
                 {isClaudeCode
-                  ? "Uses your connected Claude Code subscription"
+                  ? claudeBillingTooltip
                   : "Uses your connected ChatGPT subscription"}
               </TooltipContent>
             </Tooltip>
@@ -1621,7 +1634,7 @@ export function ModelPicker() {
               />
               <TooltipContent>
                 {selectedModel.provider === "claude-code"
-                  ? "Uses your Claude Code subscription"
+                  ? claudeBillingTooltip
                   : "Uses your connected ChatGPT subscription"}
               </TooltipContent>
             </Tooltip>

@@ -35,7 +35,7 @@ export async function preflightSubscriptionTurn(
     !settings.enableClaudeCodeSubscription
   )
     throw new DyadError(
-      'Turn on "Enable Claude Code subscription" in Settings → Experiments before using this chat.',
+      'Turn on "Enable Claude Code" in Settings → Experiments before using this chat.',
       DyadErrorKind.Precondition,
     );
   const resolved = await resolveSubscriptionModel(model, settings);

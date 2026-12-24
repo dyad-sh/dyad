@@ -48,10 +48,10 @@ export function ClaudeCodeSubscriptionMenu({
         openOnHover
         delay={100}
         closeDelay={150}
-        aria-label="Claude Code subscription. Experimental. Open submenu."
+        aria-label="Claude Code. Experimental. Open submenu."
       >
         <ProviderIcon providerId="anthropic" />
-        <span className="whitespace-nowrap">Claude Code subscription</span>
+        <span className="whitespace-nowrap">Claude Code</span>
         <ExperimentalBadge />
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="w-80 max-w-[calc(100vw-1.5rem)] max-h-(--available-height) overflow-y-auto scrollbar-on-hover">
@@ -59,7 +59,7 @@ export function ClaudeCodeSubscriptionMenu({
           Claude Code
           <Tooltip>
             <TooltipTrigger
-              aria-label="Subscription billing details"
+              aria-label="Billing details"
               className="ml-auto rounded p-1 text-muted-foreground hover:text-foreground"
             >
               <Info className="size-3.5" />
@@ -67,7 +67,9 @@ export function ClaudeCodeSubscriptionMenu({
             <TooltipContent>
               {apiSignIn
                 ? "Billed per token to your API account. Pro Agent also uses Dyad credits."
-                : "Claude subscription limits apply. Pro Agent also uses Dyad credits."}
+                : connected
+                  ? "Claude subscription limits apply. Pro Agent also uses Dyad credits."
+                  : "Billed to the account Claude Code is signed in with. Pro Agent also uses Dyad credits."}
             </TooltipContent>
           </Tooltip>
         </DropdownMenuLabel>
@@ -81,7 +83,7 @@ export function ClaudeCodeSubscriptionMenu({
           disabled={enablement.isPending}
           onCheckedChange={(checked) => enablement.mutate(checked)}
         >
-          Use Claude subscription
+          Use Claude Code
         </DropdownMenuCheckboxItem>
         {enablement.error && (
           <p role="alert" className="px-2 py-1 text-xs text-destructive">

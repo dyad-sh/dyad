@@ -205,9 +205,10 @@ describe("extractCodebase file reads", () => {
 
   it("limits how many files are open at once, even after failed reads", async () => {
     const names = Array.from({ length: 250 }, (_, i) => `file-${i}.ts`);
-    await Promise.all(
-      names.map((name) => fs.promises.writeFile(path.join(appDir, name), name)),
-    );
+    // One at a time, so the setup can't run out of file handles itself.
+    for (const name of names) {
+      await fs.promises.writeFile(path.join(appDir, name), name);
+    }
     vi.mocked(gitListFilesNative).mockResolvedValue(names);
     const realReadFile = fs.promises.readFile;
     let open = 0;

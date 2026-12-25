@@ -461,25 +461,6 @@
       "editRulesDescription": "보안 검토를 위한 프로젝트별 추가 컨텍스트를 입력할 수 있습니다. 이 내용은 SECURITY_RULES.md 파일에 저장됩니다. 추가 문제를 발견하거나 앱과 관련 없는 문제 표시를 피하는 데 도움이 됩니다.",
       "securityRulesPlaceholder": "# SECURITY_RULES.md..."
     },
-    "visualEditing": {
-      "deselectComponent": "컴포넌트 선택 해제",
-      "styledDynamically": "이 컴포넌트는 동적으로 스타일이 지정됩니다",
-      "margin": "마진",
-      "horizontal": "가로",
-      "vertical": "세로",
-      "padding": "패딩",
-      "border": "테두리",
-      "width": "너비",
-      "radius": "모서리 반경",
-      "color": "색상",
-      "backgroundColor": "배경색",
-      "background": "배경",
-      "textStyle": "텍스트 스타일",
-      "fontSize": "글꼴 크기",
-      "fontWeight": "글꼴 굵기",
-      "fontFamily": "글꼴",
-      "textColor": "텍스트 색상"
-    },
     "annotator": {
       "select": "선택",
       "draw": "그리기",

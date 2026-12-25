@@ -80,9 +80,6 @@ import { TestAssertionsInput } from "./TestAssertionsInput";
 import {
   selectedComponentsPreviewAtom,
   previewIframeRefAtom,
-  visualEditingSelectedComponentAtom,
-  currentComponentCoordinatesAtom,
-  pendingVisualChangesAtom,
 } from "@/atoms/previewAtoms";
 import { SelectedComponentsDisplay } from "./SelectedComponentDisplay";
 import { LexicalChatInput } from "./LexicalChatInput";
@@ -99,8 +96,6 @@ import { dismissedImageGenerationJobIdsAtom } from "@/atoms/imageGenerationAtoms
 import { useChatImageGenerationJobs } from "@/image_generation/hooks";
 import { ImageGeneratorDialog } from "@/components/ImageGeneratorDialog";
 import { useChatModeToggle } from "@/hooks/useChatModeToggle";
-import { VisualEditingChangesDialog } from "@/components/preview_panel/VisualEditingChangesDialog";
-import { useUserBudgetInfo } from "@/hooks/useUserBudgetInfo";
 import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/queryKeys";
 import {
@@ -224,13 +219,6 @@ export function ChatInput({ chatId }: { chatId?: number }) {
     selectedComponentsPreviewAtom,
   );
   const previewIframeRef = useAtomValue(previewIframeRefAtom);
-  const setVisualEditingSelectedComponent = useSetAtom(
-    visualEditingSelectedComponentAtom,
-  );
-  const setCurrentComponentCoordinates = useSetAtom(
-    currentComponentCoordinatesAtom,
-  );
-  const setPendingVisualChanges = useSetAtom(pendingVisualChangesAtom);
   const sendPreviewIframeEvent = useSendPreviewIframeEvent(appId);
   const store = useStore();
   const userInputReadModel = getUserInputReadModel({ store });
@@ -252,7 +240,6 @@ export function ChatInput({ chatId }: { chatId?: number }) {
   // Get todos for this chat
   const agentTodosByChatId = useAtomValue(agentTodosByChatIdAtom);
   const chatTodos = chatId ? (agentTodosByChatId.get(chatId) ?? []) : [];
-  const { refreshAppIframe } = useRunApp();
   const { navigate } = useRouter();
   const setSelectedChatId = useSetAtom(selectedChatIdAtom);
   const { invalidateChats } = useChats(appId);
@@ -337,7 +324,6 @@ export function ChatInput({ chatId }: { chatId?: number }) {
       .reverse(); // Most recent first
   }, [messages]);
 
-  const { userBudget } = useUserBudgetInfo();
   const isProEnabled = settings ? isDyadProEnabled(settings) : false;
 
   const handleTranscription = useCallback(
@@ -392,14 +378,13 @@ export function ChatInput({ chatId }: { chatId?: number }) {
   }, [chatId, setMessagesById]);
 
   // Shared cleanup run after a submit consumes the composer's contents: clears
-  // the input, any selected/visual-editing components, and the preview overlay.
+  // the input, any selected components, and the preview overlay.
   // Attachments are cleared separately because their timing varies by path
   // (they must be handed to stream/queue first, then cleared).
   const clearComposerAfterSubmit = useCallback(() => {
     setInputValue("");
     setSelectedComponents([]);
     sendPreviewIframeEvent({ type: "PICKER_DEACTIVATED" });
-    setVisualEditingSelectedComponent(null);
     // Clear overlays in the preview iframe
     if (previewIframeRef?.contentWindow) {
       previewIframeRef.contentWindow.postMessage(
@@ -411,7 +396,6 @@ export function ChatInput({ chatId }: { chatId?: number }) {
     setInputValue,
     setSelectedComponents,
     sendPreviewIframeEvent,
-    setVisualEditingSelectedComponent,
     previewIframeRef,
   ]);
 
@@ -443,7 +427,6 @@ export function ChatInput({ chatId }: { chatId?: number }) {
       if (editingQueuedMessageIdRef.current) {
         clearAttachments();
         setSelectedComponents([]);
-        setVisualEditingSelectedComponent(null);
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -494,8 +477,6 @@ export function ChatInput({ chatId }: { chatId?: number }) {
       replaceAttachments(msg.attachments ?? []);
       setSelectedComponents(msg.selectedComponents ?? []);
       sendPreviewIframeEvent({ type: "SELECTION_RESTORE_QUEUED" });
-      // Reset visual editing target to avoid stale toolbar state
-      setVisualEditingSelectedComponent(null);
       // Set editing mode
       setEditingQueuedMessageId(id);
     },
@@ -508,7 +489,6 @@ export function ChatInput({ chatId }: { chatId?: number }) {
       setInputValue,
       replaceAttachments,
       setSelectedComponents,
-      setVisualEditingSelectedComponent,
       sendPreviewIframeEvent,
       updateQueuedMessage,
     ],
@@ -706,7 +686,6 @@ export function ChatInput({ chatId }: { chatId?: number }) {
       ) {
         setSelectedComponents([]);
         sendPreviewIframeEvent({ type: "PICKER_DEACTIVATED" });
-        setVisualEditingSelectedComponent(null);
         if (previewIframeRef?.contentWindow) {
           previewIframeRef.contentWindow.postMessage(
             { type: "clear-dyad-component-overlays" },
@@ -1081,48 +1060,6 @@ export function ChatInput({ chatId }: { chatId?: number }) {
                 isRejecting={isRejecting}
               />
             )}
-
-          {userBudget ? (
-            <VisualEditingChangesDialog
-              iframeRef={
-                previewIframeRef
-                  ? { current: previewIframeRef }
-                  : { current: null }
-              }
-              onReset={() => {
-                // Exit component selection mode and visual editing
-                setSelectedComponents([]);
-                sendPreviewIframeEvent({ type: "PICKER_DEACTIVATED" });
-                setVisualEditingSelectedComponent(null);
-                setCurrentComponentCoordinates(null);
-                setPendingVisualChanges(new Map());
-                refreshAppIframe();
-              }}
-            />
-          ) : (
-            selectedComponents.length > 0 && (
-              <div className="border-b border-border p-3 bg-muted/30">
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        onClick={() => {
-                          ipc.system.openExternalUrl("https://dyad.sh/pro");
-                        }}
-                        className="flex items-center gap-2 text-sm text-muted-foreground hover:text-primary transition-colors cursor-pointer"
-                      />
-                    }
-                  >
-                    <Lock size={16} />
-                    <span className="font-medium">{t("visualEditor")}</span>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {t("visualEditorDescription")}
-                  </TooltipContent>
-                </Tooltip>
-              </div>
-            )
-          )}
 
           <SelectedComponentsDisplay />
 

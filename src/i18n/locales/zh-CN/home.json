@@ -460,25 +460,6 @@
       "editRulesDescription": "允许您为安全审查添加关于项目的额外上下文信息。此内容保存在 SECURITY_RULES.md 文件中。这有助于发现更多问题或避免标记与您的应用无关的问题。",
       "securityRulesPlaceholder": "# SECURITY_RULES.md..."
     },
-    "visualEditing": {
-      "deselectComponent": "取消选择组件",
-      "styledDynamically": "此组件使用动态样式",
-      "margin": "外边距",
-      "horizontal": "水平",
-      "vertical": "垂直",
-      "padding": "内边距",
-      "border": "边框",
-      "width": "宽度",
-      "radius": "圆角",
-      "color": "颜色",
-      "backgroundColor": "背景颜色",
-      "background": "背景",
-      "textStyle": "文字样式",
-      "fontSize": "字号",
-      "fontWeight": "字重",
-      "fontFamily": "字体",
-      "textColor": "文字颜色"
-    },
     "annotator": {
       "select": "选择",
       "draw": "绘画",

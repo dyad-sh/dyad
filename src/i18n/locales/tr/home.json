@@ -461,25 +461,6 @@
       "editRulesDescription": "Bu, güvenlik incelemeleri için projenize özel ek bağlam eklemenizi sağlar. Bu içerik SECURITY_RULES.md dosyasına kaydedilir. Ek sorunların yakalanmasına yardımcı olabilir veya uygulamanız için ilgili olmayan sorunların işaretlenmesini önleyebilir.",
       "securityRulesPlaceholder": "# SECURITY_RULES.md..."
     },
-    "visualEditing": {
-      "deselectComponent": "Bileşen Seçimini Kaldır",
-      "styledDynamically": "Bu bileşen dinamik olarak biçimlendirilmiş",
-      "margin": "Kenar Boşluğu",
-      "horizontal": "Yatay",
-      "vertical": "Dikey",
-      "padding": "İç Boşluk",
-      "border": "Kenarlık",
-      "width": "Genişlik",
-      "radius": "Yarıçap",
-      "color": "Renk",
-      "backgroundColor": "Arka Plan Rengi",
-      "background": "Arka Plan",
-      "textStyle": "Metin Stili",
-      "fontSize": "Yazı Tipi Boyutu",
-      "fontWeight": "Yazı Tipi Kalınlığı",
-      "fontFamily": "Yazı Tipi Ailesi",
-      "textColor": "Metin Rengi"
-    },
     "annotator": {
       "select": "Seç",
       "draw": "Çiz",

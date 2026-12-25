@@ -49,9 +49,9 @@ describe("preview iframe command adapter", () => {
     expect(onSharedMachineEvent).toHaveBeenCalledWith({
       type: "SELECTOR_READY",
     });
-    expect(onComponentMessage).toHaveBeenCalledWith(selectorMessage);
+    expect(onComponentMessage).not.toHaveBeenCalled();
     expect(PREVIEW_IFRAME_MESSAGE_ROUTES).toEqual({
-      "dyad-component-selector-initialized": "shared-and-component",
+      "dyad-component-selector-initialized": "machine",
       "dyad-preview-reload-shortcut": "component",
       "dyad-screenshot-response": "shared-and-component",
       pushState: "machine",

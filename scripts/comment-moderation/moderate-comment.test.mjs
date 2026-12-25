@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { parse } from "yaml";
-import { deleteComment, WARNING } from "./delete-comment.mjs";
+import { deleteComment, warnReaders, WARNING } from "./moderate-comment.mjs";
 
 const event = {
   issue: { number: 42 },
@@ -15,10 +15,10 @@ const event = {
 };
 
 // Each method answers with its responses in order, repeating the last one.
-async function run(responses) {
+function run(action, responses) {
   const calls = [];
   const logs = [];
-  const result = deleteComment({
+  const result = action({
     event,
     repository: "dyad-sh/dyad",
     token: "token",
@@ -36,31 +36,28 @@ async function run(responses) {
   return { result, calls, logs };
 }
 
-const noWarnings = { json: [] };
+const unchanged = { json: { body: event.comment.body } };
+const readComment = ["GET", "issues/comments/7", undefined];
 const listWarnings = [
   "GET",
   "issues/42/comments?since=2026-12-25T18:00:00Z&per_page=100",
   undefined,
 ];
-const unchanged = { json: { body: event.comment.body } };
 const warning = [
   "POST",
   "issues/42/comments",
   JSON.stringify({ body: WARNING }),
 ];
 
-test("deletes the comment, then warns readers", async () => {
-  const { result, calls, logs } = await run({
-    GET: [unchanged, noWarnings],
+test("deletes the comment that was classified", async () => {
+  const { result, calls, logs } = run(deleteComment, {
+    GET: [unchanged],
     DELETE: [{ status: 204 }],
-    POST: [{ status: 201 }],
   });
   await result;
   assert.deepEqual(calls, [
-    ["GET", "issues/comments/7", undefined],
+    readComment,
     ["DELETE", "issues/comments/7", undefined],
-    listWarnings,
-    warning,
   ]);
   assert.ok(logs.every((line) => !line.includes("\n")));
 });
@@ -69,19 +66,29 @@ for (const [name, get] of [
   ["was edited after classification", { json: { body: "harmless" } }],
   ["is already gone", { status: 404 }],
 ]) {
-  test(`only warns when the comment ${name}`, async () => {
-    const { result, calls } = await run({
-      GET: [get, noWarnings],
-      POST: [{ status: 201 }],
-    });
+  test(`deletes nothing when the comment ${name}`, async () => {
+    const { result, calls } = run(deleteComment, { GET: [get] });
     await result;
-    assert.deepEqual(calls, [
-      ["GET", "issues/comments/7", undefined],
-      listWarnings,
-      warning,
-    ]);
+    assert.deepEqual(calls, [readComment]);
   });
 }
+
+test("fails visibly when GitHub refuses the deletion", async () => {
+  const { result } = run(deleteComment, {
+    GET: [unchanged],
+    DELETE: [{ status: 403 }],
+  });
+  await assert.rejects(result, /DELETE issues\/comments\/7 failed: 403/);
+});
+
+test("warns readers", async () => {
+  const { result, calls } = run(warnReaders, {
+    GET: [{ json: [] }],
+    POST: [{ status: 201 }],
+  });
+  await result;
+  assert.deepEqual(calls, [listWarnings, warning]);
+});
 
 for (const [name, existing, posts] of [
   ["skips the warning when the bot already posted one", {}, 0],
@@ -91,74 +98,64 @@ for (const [name, existing, posts] of [
     1,
   ],
   [
-    "ignores a warning that a user posted to suppress ours",
-    { user: { type: "User" } },
+    "ignores a warning that someone else posted to suppress ours",
+    { user: { login: "attacker" } },
     1,
   ],
 ]) {
   test(name, async () => {
-    const { result, calls } = await run({
-      GET: [
-        unchanged,
-        {
-          json: [
-            {
-              user: { type: "Bot" },
-              body: WARNING,
-              created_at: "2026-12-25T18:01:00Z",
-              ...existing,
-            },
-          ],
-        },
-      ],
-      DELETE: [{ status: 204 }],
+    const posted = {
+      user: { login: "dyad-assistant[bot]" },
+      body: WARNING,
+      created_at: "2026-12-25T18:01:00Z",
+      ...existing,
+    };
+    const { result, calls } = run(warnReaders, {
+      GET: [{ json: [posted] }],
       POST: [{ status: 201 }],
     });
     await result;
-    assert.equal(calls.filter(([method]) => method === "DELETE").length, 1);
     assert.equal(calls.filter(([method]) => method === "POST").length, posts);
   });
 }
 
-test("retries the warning without deleting again", async () => {
-  const { result, calls } = await run({
-    GET: [unchanged, noWarnings],
-    DELETE: [{ status: 204 }],
+test("retries the warning", async () => {
+  const { result, calls } = run(warnReaders, {
+    GET: [{ json: [] }],
     POST: [{ status: 502 }, { status: 201 }],
   });
   await result;
-  assert.deepEqual(
-    calls.map(([method]) => method),
-    ["GET", "DELETE", "GET", "POST", "GET", "POST"],
-  );
+  assert.deepEqual(calls, [listWarnings, warning, listWarnings, warning]);
 });
 
 test("fails visibly when the warning can't be posted", async () => {
-  const { result, calls } = await run({
-    GET: [unchanged, noWarnings],
-    DELETE: [{ status: 204 }],
+  const { result, calls } = run(warnReaders, {
+    GET: [{ json: [] }],
     POST: [{ status: 502 }],
   });
   await assert.rejects(result, /Could not post the warning/);
   assert.equal(calls.filter(([method]) => method === "POST").length, 3);
 });
 
-test("fails visibly when GitHub refuses the deletion", async () => {
-  const { result, calls } = await run({
-    GET: [unchanged, noWarnings],
-    DELETE: [{ status: 403 }],
-  });
-  await assert.rejects(result, /DELETE issues\/comments\/7 failed: 403/);
-  assert.ok(calls.every(([method]) => method !== "POST"));
-});
-
-test("edits cancel no check, and the job that reads untrusted text has no write access", () => {
+test("the workflow keeps its safety properties", () => {
   const { concurrency, jobs, permissions } = parse(
     fs.readFileSync(".github/workflows/comment-moderation.yml", "utf8"),
   );
-  assert.equal(concurrency, undefined);
+  // Claude's job has no write access.
   assert.deepEqual(permissions, {});
   assert.deepEqual(jobs.classify.permissions, {});
   assert.ok(!JSON.stringify(jobs.classify).includes("PRIVATE_KEY"));
-  assert.equal(jobs.delete.if, "needs.classify.outputs.malicious == 'true'");
+  // An edit can't cancel a check, and a full queue can't drop a deletion.
+  assert.equal(concurrency, undefined);
+  assert.equal(jobs.classify.concurrency, undefined);
+  assert.equal(jobs.delete.concurrency, undefined);
+  // Readers are warned even if the deletion fails.
+  const malicious = "needs.classify.outputs.malicious == 'true'";
+  for (const job of [jobs.delete, jobs.warn]) {
+    assert.equal(job.needs, "classify");
+    assert.equal(job.if, malicious);
+  }
+  // Warnings on one issue wait for each other, so each sees the last one.
+  assert.match(jobs.warn.concurrency.group, /github\.event\.issue\.number/);
+  assert.equal(jobs.warn.concurrency.queue, "max");
 });

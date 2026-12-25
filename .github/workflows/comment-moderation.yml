@@ -144,8 +144,48 @@ jobs:
           private-key: ${{ secrets.DYAD_GITHUB_APP_PRIVATE_KEY }}
           permission-issues: write
 
-      - name: Delete comment and warn readers
+      - name: Delete comment
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           REASON: ${{ needs.classify.outputs.reason }}
-        run: node scripts/comment-moderation/delete-comment.mjs
+        run: node scripts/comment-moderation/moderate-comment.mjs delete
+
+  # Separate from the deletion, so readers are warned even if that fails.
+  warn:
+    needs: classify
+    if: needs.classify.outputs.malicious == 'true'
+    # One at a time per issue, so each run sees a warning the last one posted.
+    # Only this job queues: a full queue drops jobs, and a deletion must not be.
+    concurrency:
+      group: comment-moderation-warn-${{ github.event.issue.number }}
+      queue: max
+    environment: ai-bots
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted workflow repo
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: v24.13.1
+
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.DYAD_GITHUB_APP_ID }}
+          private-key: ${{ secrets.DYAD_GITHUB_APP_PRIVATE_KEY }}
+          permission-issues: write
+
+      - name: Warn readers
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: node scripts/comment-moderation/moderate-comment.mjs warn

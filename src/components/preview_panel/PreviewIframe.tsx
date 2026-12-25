@@ -46,15 +46,11 @@ import {
 import { useStreamChat } from "@/hooks/useStreamChat";
 import {
   selectedComponentsPreviewAtom,
-  visualEditingSelectedComponentAtom,
-  currentComponentCoordinatesAtom,
   previewIframeRefAtom,
   annotatorModeAtom,
   screenshotDataUrlAtom,
-  pendingVisualChangesAtom,
 } from "@/atoms/previewAtoms";
 import { ComponentSelection } from "@/ipc/types";
-import { mergePendingChange } from "@/ipc/types/visual-editing";
 import {
   Popover,
   PopoverContent,
@@ -86,7 +82,6 @@ import { AnnotatorOnlyForPro } from "./AnnotatorOnlyForPro";
 import { useAttachments } from "@/hooks/useAttachments";
 import { useUserBudgetInfo } from "@/hooks/useUserBudgetInfo";
 import { Annotator } from "@/pro/ui/components/Annotator/Annotator";
-import { VisualEditingToolbar } from "./VisualEditingToolbar";
 import { recordingStatusMessage } from "./RecordingBanner";
 import { RecordingBannerHost } from "./RecordingBannerHost";
 import { RecordingStorageWarningDialog } from "./RecordingStorageWarningDialog";
@@ -157,19 +152,9 @@ export const PreviewIframe = ({
   const { restartApp, refreshAppIframe } = useRunApp(previewRuntimeAppId);
   const { settings, updateSettings } = useSettings();
   const { userBudget } = useUserBudgetInfo();
-  const isProMode = !!userBudget;
-  // Visual edits write to the app's main folder, so they are off while the
-  // preview shows a chat's isolated workspace. Every path into visual editing
-  // (the iframe's Pro mode, component selection, the toolbar) checks this.
-  const isVisualEditingEnabled = isProMode && !isWorkspacePreview;
   const queryClient = useQueryClient();
   const setSelectedComponentsPreview = useSetAtom(
     selectedComponentsPreviewAtom,
-  );
-  const [visualEditingSelectedComponent, setVisualEditingSelectedComponent] =
-    useAtom(visualEditingSelectedComponentAtom);
-  const setCurrentComponentCoordinates = useSetAtom(
-    currentComponentCoordinatesAtom,
   );
   const setPreviewIframeRef = useSetAtom(previewIframeRefAtom);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -216,7 +201,7 @@ export const PreviewIframe = ({
   const { app: loadedApp } = useLoadApp(selectedAppId);
   // Recording is part of the testing feature, so the entry point only exists
   // for apps that opted into testing (the Tests panel owns that opt-in). The
-  // recorder drives the app's main folder, so like visual editing it is off
+  // recorder drives the app's main folder, so it is off
   // while the preview shows a chat's isolated workspace.
   const canRecordTests = !!loadedApp?.testingEnabled && !isWorkspacePreview;
 
@@ -265,21 +250,11 @@ export const PreviewIframe = ({
   const isEditingAddressBarRef = useRef(false);
 
   const { addAttachments } = useAttachments(selectedChatId);
-  const setPendingChanges = useSetAtom(pendingVisualChangesAtom);
 
   const handleReload = useCallback(() => {
     sendIframeEvent({ type: "RELOAD_REQUESTED" });
-    setVisualEditingSelectedComponent(null);
-    setPendingChanges(new Map());
-    setCurrentComponentCoordinates(null);
     console.debug("Reloading iframe preview for app", selectedAppId);
-  }, [
-    selectedAppId,
-    sendIframeEvent,
-    setCurrentComponentCoordinates,
-    setPendingChanges,
-    setVisualEditingSelectedComponent,
-  ]);
+  }, [selectedAppId, sendIframeEvent]);
   const pendingAnnotatorScreenshotRequestIdRef = useRef<string | null>(null);
   const skipNextAddressBarBlurRef = useRef(false);
 
@@ -345,13 +320,6 @@ export const PreviewIframe = ({
     pendingAnnotatorScreenshotRequestIdRef.current = requestId;
     postPreviewMessage({ type: "dyad-take-screenshot", requestId });
   };
-
-  // AST Analysis State
-  const [isDynamicComponent, setIsDynamicComponent] = useState(false);
-  const [hasStaticText, setHasStaticText] = useState(false);
-  const [hasImage, setHasImage] = useState(false);
-  const [isDynamicImage, setIsDynamicImage] = useState(false);
-  const [currentImageSrc, setCurrentImageSrc] = useState("");
 
   // Device mode state
   const deviceMode: DeviceMode = settings?.previewDeviceMode ?? "desktop";
@@ -460,120 +428,6 @@ export const PreviewIframe = ({
     isCloudMode,
     queryClient,
   ]);
-
-  const analyzeComponent = async (componentId: string) => {
-    if (!componentId || !selectedAppId) return;
-
-    try {
-      const result = await ipc.visualEditing.analyzeComponent({
-        appId: selectedAppId,
-        componentId,
-      });
-      setIsDynamicComponent(result.isDynamic);
-      setHasStaticText(result.hasStaticText);
-      setHasImage(result.hasImage);
-      setIsDynamicImage(result.isDynamicImage || false);
-      setCurrentImageSrc(result.imageSrc || "");
-
-      // Automatically enable text editing if component has static text
-      if (result.hasStaticText && iframeRef.current?.contentWindow) {
-        iframeRef.current.contentWindow.postMessage(
-          {
-            type: "enable-dyad-text-editing",
-            data: {
-              componentId: componentId,
-              runtimeId: visualEditingSelectedComponent?.runtimeId,
-            },
-          },
-          "*",
-        );
-      }
-    } catch (err) {
-      console.error("Failed to analyze component", err);
-      setIsDynamicComponent(false);
-      setHasStaticText(false);
-      setHasImage(false);
-      setIsDynamicImage(false);
-      setCurrentImageSrc("");
-    }
-  };
-
-  const handleTextUpdated = async (data: any) => {
-    const { componentId, text } = data;
-    if (!componentId || !selectedAppId) return;
-
-    // Parse componentId to extract file path and line number
-    const [filePath, lineStr] = componentId.split(":");
-    const lineNumber = parseInt(lineStr, 10);
-
-    if (!filePath || isNaN(lineNumber)) {
-      console.error("Invalid componentId format:", componentId);
-      return;
-    }
-
-    // Store text change in pending changes
-    setPendingChanges((prev) => {
-      const updated = new Map(prev);
-      const existing = updated.get(componentId);
-
-      updated.set(
-        componentId,
-        mergePendingChange(existing, {
-          componentId,
-          componentName:
-            existing?.componentName ||
-            visualEditingSelectedComponent?.name ||
-            "",
-          relativePath: filePath,
-          lineNumber,
-          textContent: text,
-        }),
-      );
-
-      return updated;
-    });
-  };
-
-  // Function to get current styles from selected element
-  const getCurrentElementStyles = () => {
-    if (!iframeRef.current?.contentWindow || !visualEditingSelectedComponent)
-      return;
-
-    try {
-      // Send message to iframe to get current styles
-      iframeRef.current.contentWindow.postMessage(
-        {
-          type: "get-dyad-component-styles",
-          data: {
-            elementId: visualEditingSelectedComponent.id,
-            runtimeId: visualEditingSelectedComponent.runtimeId,
-          },
-        },
-        "*",
-      );
-    } catch (error) {
-      console.error("Failed to get element styles:", error);
-    }
-  };
-  // Reset visual editing state when app changes or component unmounts
-  useEffect(() => {
-    return () => {
-      // Cleanup on unmount or when app changes
-      setVisualEditingSelectedComponent(null);
-      setPendingChanges(new Map());
-      setCurrentComponentCoordinates(null);
-    };
-  }, [selectedAppId]);
-
-  // Send pro mode status to iframe
-  useEffect(() => {
-    if (iframeRef.current?.contentWindow && isComponentSelectorInitialized) {
-      iframeRef.current.contentWindow.postMessage(
-        { type: "dyad-pro-mode", enabled: isVisualEditingEnabled },
-        "*",
-      );
-    }
-  }, [isVisualEditingEnabled, isComponentSelectorInitialized]);
 
   // Component-side postMessage routes. The preview-iframe hook owns the one
   // window listener and claims navigation/selector lifecycle messages before
@@ -704,26 +558,8 @@ export const PreviewIframe = ({
         return;
       }
 
-      if (event.data?.type === "dyad-component-selector-initialized") {
-        iframeRef.current?.contentWindow?.postMessage(
-          { type: "dyad-pro-mode", enabled: isVisualEditingEnabled },
-          "*",
-        );
-        return;
-      }
-
       if (event.data?.type === "dyad-preview-reload-shortcut") {
         handleReload();
-        return;
-      }
-
-      if (event.data?.type === "dyad-text-updated") {
-        handleTextUpdated(event.data);
-        return;
-      }
-
-      if (event.data?.type === "dyad-text-finalized") {
-        handleTextUpdated(event.data);
         return;
       }
 
@@ -733,11 +569,6 @@ export const PreviewIframe = ({
         const component = parseComponentSelection(event.data);
 
         if (!component) return;
-
-        // Store the coordinates
-        if (event.data.coordinates && isVisualEditingEnabled) {
-          setCurrentComponentCoordinates(event.data.coordinates);
-        }
 
         // Add to selected components if not already there
         setSelectedComponentsPreview((prev) => {
@@ -755,76 +586,15 @@ export const PreviewIframe = ({
           return [...prev, component];
         });
 
-        if (isVisualEditingEnabled) {
-          // Set as the highlighted component for visual editing
-          setVisualEditingSelectedComponent(component);
-          // Trigger AST analysis
-          analyzeComponent(component.id);
-        }
-
         return;
       }
 
       if (event.data?.type === "dyad-component-deselected") {
         const componentId = event.data.componentId;
         if (componentId) {
-          // Disable text editing for the deselected component
-          if (iframeRef.current?.contentWindow) {
-            iframeRef.current.contentWindow.postMessage(
-              {
-                type: "disable-dyad-text-editing",
-                data: { componentId },
-              },
-              "*",
-            );
-          }
-
           setSelectedComponentsPreview((prev) =>
             prev.filter((c) => c.id !== componentId),
           );
-          setVisualEditingSelectedComponent((prev) => {
-            const shouldClear = prev?.id === componentId;
-            if (shouldClear) {
-              setCurrentComponentCoordinates(null);
-            }
-            return shouldClear ? null : prev;
-          });
-        }
-        return;
-      }
-
-      if (event.data?.type === "dyad-image-load-error") {
-        showError("Image failed to load. Please check the URL and try again.");
-        // Remove the broken image from pending changes
-        const { elementId } = event.data;
-        if (elementId) {
-          setPendingChanges((prev) => {
-            const updated = new Map(prev);
-            const existing = updated.get(elementId);
-            if (existing?.imageSrc) {
-              const hasStyles =
-                existing.styles && Object.keys(existing.styles).length > 0;
-              if (!hasStyles && !existing.textContent) {
-                // No other changes, remove entirely
-                updated.delete(elementId);
-              } else {
-                // Keep the entry but remove image data
-                updated.set(elementId, {
-                  ...existing,
-                  imageSrc: undefined,
-                  imageUpload: undefined,
-                });
-              }
-            }
-            return updated;
-          });
-        }
-        return;
-      }
-
-      if (event.data?.type === "dyad-component-coordinates-updated") {
-        if (event.data.coordinates) {
-          setCurrentComponentCoordinates(event.data.coordinates);
         }
         return;
       }
@@ -924,30 +694,18 @@ export const PreviewIframe = ({
       }
     },
     [
-      selectedAppId,
       previewRuntimeAppId,
-      isVisualEditingEnabled,
       appRunManager,
       sendIframeEvent,
       setSelectedComponentsPreview,
-      setVisualEditingSelectedComponent,
-      queryClient,
       handleReload,
     ],
   );
   componentMessageHandlerRef.current = handleComponentMessage;
 
-  // Get current styles when component is selected for visual editing
-  useEffect(() => {
-    if (visualEditingSelectedComponent) {
-      getCurrentElementStyles();
-    }
-  }, [visualEditingSelectedComponent]);
-
   // Function to activate component selector in the iframe
   const handleActivateComponentSelector = () => {
     if (iframeRef.current?.contentWindow) {
-      setVisualEditingSelectedComponent(null);
       sendIframeEvent({ type: "PICKER_TOGGLED" });
     }
   };
@@ -1693,40 +1451,24 @@ export const PreviewIframe = ({
                 )}
               </div>
             ) : (
-              <>
-                <iframe
-                  sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-modals allow-orientation-lock allow-pointer-lock allow-presentation allow-downloads"
-                  data-testid="preview-iframe-element"
-                  onLoad={() => {
-                    onIframeLoaded();
-                  }}
-                  ref={handleIframeRef}
-                  key={iframeState.iframeEpoch}
-                  title={`Preview for App ${selectedAppId}`}
-                  className="w-full h-full border-none bg-white dark:bg-gray-950"
-                  style={
-                    deviceMode == "desktop"
-                      ? {}
-                      : { width: `${deviceWidthConfig[deviceMode]}px` }
-                  }
-                  src={iframeSrc}
-                  allow="clipboard-read; clipboard-write; fullscreen; microphone; camera; display-capture; geolocation; autoplay; picture-in-picture"
-                />
-                {/* Visual Editing Toolbar */}
-                {isVisualEditingEnabled &&
-                  visualEditingSelectedComponent &&
-                  selectedAppId && (
-                    <VisualEditingToolbar
-                      selectedComponent={visualEditingSelectedComponent}
-                      iframeRef={iframeRef}
-                      isDynamic={isDynamicComponent}
-                      hasStaticText={hasStaticText}
-                      hasImage={hasImage}
-                      isDynamicImage={isDynamicImage}
-                      currentImageSrc={currentImageSrc}
-                    />
-                  )}
-              </>
+              <iframe
+                sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-modals allow-orientation-lock allow-pointer-lock allow-presentation allow-downloads"
+                data-testid="preview-iframe-element"
+                onLoad={() => {
+                  onIframeLoaded();
+                }}
+                ref={handleIframeRef}
+                key={iframeState.iframeEpoch}
+                title={`Preview for App ${selectedAppId}`}
+                className="w-full h-full border-none bg-white dark:bg-gray-950"
+                style={
+                  deviceMode == "desktop"
+                    ? {}
+                    : { width: `${deviceWidthConfig[deviceMode]}px` }
+                }
+                src={iframeSrc}
+                allow="clipboard-read; clipboard-write; fullscreen; microphone; camera; display-capture; geolocation; autoplay; picture-in-picture"
+              />
             )}
           </div>
         )}

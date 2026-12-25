@@ -65,7 +65,7 @@ interface LoadFailure {
  * The view is a native child of the window, so it is not part of the React
  * tree: this component renders a placeholder, measures it, and streams the
  * bounds to the main process. Because the page runs outside the renderer,
- * none of the postMessage-based tooling (component selector, visual editor,
+ * none of the postMessage-based tooling (component selector,
  * annotator, browser console capture) is available here.
  */
 export const PreviewWebContentsView = ({ loading }: { loading: boolean }) => {
@@ -356,7 +356,7 @@ export const PreviewWebContentsView = ({ loading }: { loading: boolean }) => {
           </span>
           <span
             className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
-            title="Shown while tests drive your app. Component selection and the visual editor are unavailable here."
+            title="Shown while tests drive your app. Component selection is unavailable here."
           >
             Test view
           </span>

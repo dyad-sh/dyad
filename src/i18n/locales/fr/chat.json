@@ -94,8 +94,6 @@
   "sendMessage": "Envoyer le message",
   "loadingProposal": "Chargement de la proposition...",
   "errorLoadingProposal": "Erreur de chargement de la proposition\u00a0: {{message}}",
-  "visualEditor": "Éditeur visuel (Pro)",
-  "visualEditorDescription": "L'édition visuelle permet de modifier l'interface sans IA et est réservée à l'offre Pro",
   "summarizeNewChatTip": "Créer un nouveau chat rend l'IA plus concentrée et plus efficace",
   "summarizeToNewChat": "Résumer dans un nouveau chat",
   "refactorFile": "Refactoriser {{path}} et le rendre plus modulaire",

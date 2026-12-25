@@ -464,25 +464,6 @@
       "editRulesDescription": "Esto te permite añadir contexto adicional sobre tu proyecto específicamente para las revisiones de seguridad. Este contenido se guarda en el archivo SECURITY_RULES.md. Esto puede ayudar a detectar problemas adicionales o evitar marcar problemas que no son relevantes para tu app.",
       "securityRulesPlaceholder": "# SECURITY_RULES.md..."
     },
-    "visualEditing": {
-      "deselectComponent": "Deseleccionar Componente",
-      "styledDynamically": "Este componente tiene un estilo dinámico",
-      "margin": "Margen",
-      "horizontal": "Horizontal",
-      "vertical": "Vertical",
-      "padding": "Relleno (Padding)",
-      "border": "Borde",
-      "width": "Anchura",
-      "radius": "Radio",
-      "color": "Color",
-      "backgroundColor": "Color de Fondo",
-      "background": "Fondo",
-      "textStyle": "Estilo de Texto",
-      "fontSize": "Tamaño de Fuente",
-      "fontWeight": "Grosor de Fuente",
-      "fontFamily": "Familia de Fuente",
-      "textColor": "Color de Texto"
-    },
     "annotator": {
       "select": "Seleccionar",
       "draw": "Dibujar",

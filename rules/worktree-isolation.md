@@ -104,8 +104,8 @@ worktree use the app's original folder.
   holder, Windows `kill-port` also matches outbound sockets the OS gave that
   local port, and Hyper-V/WSL2 reserve blocks there (EACCES on a fixed
   `--port`). E2E shards split the workspace bands instead of narrowing the
-  apps' block ranges. Cloud runtime refuses workspace runtimes, visual
-  editing and screenshots are off for them, and E2E `run_tests` snapshots
+  apps' block ranges. Cloud runtime refuses workspace runtimes,
+  screenshots are off for them, and E2E `run_tests` snapshots
   the turn's worktree and serves that snapshot on its own port. It requires host runtime with isolated test servers enabled; never
   fall back to the main app's preview for a worktree run. Pass the same
   `sourceWorkspace` through queue admission and execution so branch/revision

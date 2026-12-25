@@ -44,6 +44,26 @@ describe("chat input during turn admission", () => {
     await harness?.dispose();
   });
 
+  it("shows picked components in the free chat composer without an editor upsell", async () => {
+    const chatId = await harness.createChat();
+    harness.mount({ chatId });
+    const composer = within(await screen.findByTestId("chat-input-container"));
+    harness.setSelectedComponents([
+      {
+        id: "src/App.tsx:8:3",
+        name: "h1",
+        relativePath: "src/App.tsx",
+        lineNumber: 8,
+        columnNumber: 3,
+      },
+    ]);
+
+    expect(await composer.findByText("src/App.tsx:8")).toBeTruthy();
+    expect(
+      composer.queryByRole("button", { name: /visual editor/i }),
+    ).toBeNull();
+  });
+
   it.each([
     { rejected: false, nextDraft: "tc=no-code-response" },
     { rejected: true, nextDraft: "" },

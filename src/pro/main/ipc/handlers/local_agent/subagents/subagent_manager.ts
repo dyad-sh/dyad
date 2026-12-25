@@ -18,6 +18,11 @@ import {
   type CancellationCause,
 } from "@/shared/cancellation_reason";
 import { getModelClient } from "@/ipc/utils/get_model_client";
+import {
+  resolveReviewerSettings,
+  prepareReviewerModel,
+  type ReviewerSettings,
+} from "./reviewer_model";
 import { getAuxiliarySettings } from "@/lib/auxiliaryModel";
 import { getAiHeaders, getProviderOptions } from "@/ipc/utils/provider_options";
 import { withLock } from "@/ipc/utils/lock_utils";
@@ -32,7 +37,11 @@ import type {
   SubagentThreadSummary,
 } from "@/ipc/types";
 import { isSubagentAcceptingMessages, isSubagentActive } from "@/ipc/types";
-import { isDyadProEnabled, type UserSettings } from "@/lib/schemas";
+import {
+  isDyadProEnabled,
+  type ModelSelection,
+  type UserSettings,
+} from "@/lib/schemas";
 import { getChatInferenceSettings } from "@/ipc/services/chat_inference_settings";
 import { readSettings } from "@/main/settings";
 import { getDyadAppPath } from "@/paths/paths";
@@ -76,9 +85,12 @@ import type { ImplementerJoinSummary } from "./subagent_failure_reporting";
 export { SUBAGENT_NONTERMINAL_STATUSES } from "./state";
 
 const MODELS = {
-  explorer: { provider: "openai", name: SMALL_MODEL_NAME, effort: "high" },
-  reviewer: { provider: "openai", name: "gpt-5.6-sol", effort: "medium" },
-  implementer: { provider: "openai", name: SMALL_MODEL_NAME, effort: "high" },
+  explorer: { provider: "openai", name: SMALL_MODEL_NAME, effortLevel: "high" },
+  implementer: {
+    provider: "openai",
+    name: SMALL_MODEL_NAME,
+    effortLevel: "high",
+  },
 } as const;
 const MAX_DURABLE_REPORT_CHARS = 100_000;
 const MAX_ACTIVITY_XML_CHARS = 200_000;
@@ -510,6 +522,7 @@ export async function spawnModelSubagent(params: {
       }
       const thread = await createThread({
         id: threadId,
+        selection: MODELS[params.persona],
         chatId: params.ctx.chatId,
         persona: params.persona,
         taskName: params.taskName,
@@ -581,7 +594,6 @@ export async function startReview(params: {
   allowWhenAutoReviewDisabled?: boolean;
 }): Promise<SubagentThreadSummary> {
   assertPro("reviewer");
-  await preflightPersonaModel("reviewer", params.chatId);
   if (
     params.invocationSource === "auto_review" &&
     !params.allowWhenAutoReviewDisabled &&
@@ -608,6 +620,7 @@ export async function startReview(params: {
       DyadErrorKind.NotFound,
     );
   }
+  const reviewer = await resolveReviewerSettings(chat);
   const { target, appPath } = await buildCoordinatedReviewTarget({
     chatId: params.chatId,
     baseCommit: source.sourceCommitHash,
@@ -649,6 +662,7 @@ export async function startReview(params: {
         return toSummary(existing);
       }
       const thread = await createThread({
+        selection: reviewer.selectedModel,
         chatId: params.chatId,
         persona: "reviewer",
         taskName: `Review ${target.files.length} changed file${target.files.length === 1 ? "" : "s"}`,
@@ -667,16 +681,23 @@ export async function startReview(params: {
         await finishThread(thread.id, "partial", partial, partial.report);
         return toSummary(await getThread(thread.id));
       }
-      const run = (followup?: string) =>
+      const run = (followup?: string, reviewSettings?: ReviewerSettings) =>
         enqueueRun({
           threadId: thread.id,
           chatId: params.chatId,
           source: params.invocationSource,
           run: () =>
-            runReview(thread.id, chat.app.id, appPath, target, followup),
+            runReview(
+              thread.id,
+              chat.app.id,
+              appPath,
+              target,
+              followup,
+              reviewSettings,
+            ),
         });
       followupRunners.set(thread.id, run);
-      run();
+      run(undefined, reviewer);
       return toSummary(thread);
     }),
   );
@@ -1641,8 +1662,7 @@ async function runThread(
           }
         : await runModel({
             threadId,
-            chatId: rootCtx.chatId,
-            inferenceSettings: rootCtx.inferenceSettings,
+            prepared: await prepareImplementerModel(rootCtx),
             appId,
             persona: thread.persona,
             assignment,
@@ -1719,6 +1739,7 @@ async function runReview(
   appPath: string,
   target: ReviewTarget,
   followup?: string,
+  reviewSettings?: ReviewerSettings,
 ): Promise<void> {
   const thread = await getThread(threadId);
   const controller = new AbortController();
@@ -1727,9 +1748,25 @@ async function runReview(
   const entitlementWatcher = watchEntitlement(threadId, controller);
   try {
     if (!(await updateStatus(threadId, "running"))) return;
+    if (!reviewSettings) {
+      const chat = await db.query.chats.findFirst({
+        where: eq(chats.id, thread.chatId),
+      });
+      if (!chat) throw new DyadError("Chat not found.", DyadErrorKind.NotFound);
+      reviewSettings = await resolveReviewerSettings(chat);
+      await db
+        .update(agentThreads)
+        .set(threadModelFields(reviewSettings.selectedModel))
+        .where(eq(agentThreads.id, threadId));
+      emit(thread.chatId, threadId);
+    }
     const reviewResult = await runModel({
+      prepared: await prepareReviewerModel(
+        thread.chatId,
+        reviewSettings,
+        controller.signal,
+      ),
       threadId,
-      chatId: thread.chatId,
       appId,
       persona: "reviewer",
       assignment: `Review this exact diff. ${STRUCTURED_REVIEW_INSTRUCTIONS}${followup ? `\n\nFollow-up request: ${followup}` : ""}\n\nFiles: ${target.files.join(", ")}\nExcluded: ${target.exclusions.join(", ") || "none"}\n\n${target.diff}`,
@@ -1779,8 +1816,7 @@ async function runReview(
 
 type RunModelParams = {
   threadId: string;
-  chatId: number;
-  inferenceSettings?: UserSettings;
+  prepared: Awaited<ReturnType<typeof prepareReviewerModel>>;
   appId: number;
   persona: SubagentPersona;
   assignment: string;
@@ -1794,12 +1830,7 @@ async function runModel(
 ): Promise<{ text: string; hitStepLimit: boolean }> {
   assertPro(params.persona);
   const claimedRootMessageIds = new Set<number>();
-  const settings = await personaModelSettings(
-    params.persona,
-    params.chatId,
-    params.inferenceSettings,
-  );
-  const modelInfo = await getModelClient(settings.selectedModel, settings);
+  const { selectedModel, modelInfo } = params.prepared;
   const history = await buildModelHistory(params.threadId, params.assignment);
   let streamError: unknown;
   const result = streamText({
@@ -1816,7 +1847,7 @@ async function runModel(
       builtinProviderId: modelInfo.modelClient.builtinProviderId,
       reasoningEffortProviderId:
         modelInfo.modelClient.reasoningEffortProviderId,
-      modelSelection: settings.selectedModel,
+      modelSelection: selectedModel,
     }),
     system: resolveSubagentSystemPrompt(
       params.persona,
@@ -1917,8 +1948,20 @@ async function recordModelUsage(
   emit(thread.chatId, threadId);
 }
 
+async function prepareImplementerModel(ctx: AgentContext) {
+  const settings = await personaModelSettings(
+    "implementer",
+    ctx.chatId,
+    ctx.inferenceSettings,
+  );
+  return {
+    selectedModel: settings.selectedModel,
+    modelInfo: await getModelClient(settings.selectedModel, settings),
+  };
+}
+
 async function personaModelSettings(
-  persona: SubagentPersona,
+  persona: keyof typeof MODELS,
   chatId: number,
   acceptedSettings?: UserSettings,
 ) {
@@ -1926,17 +1969,13 @@ async function personaModelSettings(
   const settings = await getChatInferenceSettings(chatId, acceptedSettings);
   return {
     ...getAuxiliarySettings(settings),
-    selectedModel: {
-      provider: defaults.provider,
-      name: defaults.name,
-      effortLevel: defaults.effort,
-    },
-    thinkingBudget: defaults.effort,
+    selectedModel: defaults,
+    thinkingBudget: defaults.effortLevel,
   };
 }
 
 async function preflightPersonaModel(
-  persona: SubagentPersona,
+  persona: keyof typeof MODELS,
   chatId: number,
   acceptedSettings?: UserSettings,
 ): Promise<void> {
@@ -2059,6 +2098,14 @@ export function resolveSubagentSystemPrompt(
     : systemPrompt(persona);
 }
 
+function threadModelFields(selection: ModelSelection) {
+  return {
+    provider: selection.provider,
+    model: selection.name,
+    reasoningEffort: selection.effortLevel,
+  };
+}
+
 async function createThread(params: {
   id?: string;
   chatId: number;
@@ -2068,8 +2115,8 @@ async function createThread(params: {
   invocationSource: "model" | "review_button" | "auto_review" | "followup";
   contextJson: Record<string, unknown>;
   review?: ReviewTarget;
+  selection: ModelSelection;
 }) {
-  const defaults = MODELS[params.persona];
   const [row] = await db
     .insert(agentThreads)
     .values({
@@ -2079,9 +2126,7 @@ async function createThread(params: {
       taskName: params.taskName,
       assignment: params.assignment,
       status: "queued",
-      provider: defaults.provider,
-      model: defaults.name,
-      reasoningEffort: defaults.effort,
+      ...threadModelFields(params.selection),
       invocationSource: params.invocationSource,
       contextJson: params.contextJson,
       reviewBaseCommit: params.review?.baseCommit,

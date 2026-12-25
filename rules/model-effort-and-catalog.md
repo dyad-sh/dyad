@@ -64,9 +64,12 @@ requested about 1055390 tokens`. Keep catalog output limits well under the
 - **Auto entries can be engine-only products, not provider model aliases.**
   When adding a direct-inference source, hide and reject engine-only choices
   (such as Super Value); never let them fall through generic premium Auto aliases.
-- **BYO applies to main-chat inference, not Pro auxiliary tasks.** Keep fixed
-  helper/persona models and route Pro BYO helpers through the engine using a
-  request-only settings snapshot; never require another provider key or mutate the main-chat source.
+- **Fixed Pro helpers** use `getAuxiliarySettings` to keep their engine models
+  when the chat uses BYO. Reviewer follows the chat selection and effort via
+  `resolveReviewerSettings`, including when a stored model is absent from the catalog.
+- **Claude Code requires a bound tool session.** For standalone reviews, match
+  the CLI identity to the same public Claude model through Pro. Calling the CLI
+  client directly fails with “Claude Code requires a Dyad tool turn”.
 
 - **Pass the provider ID when resolving custom-model effort.** Custom providers
   use `custom::` IDs; both the picker and `createModelSelection` must use the

@@ -6,7 +6,12 @@ import { deleteComment, WARNING } from "./delete-comment.mjs";
 
 const event = {
   issue: { number: 42 },
-  comment: { id: 7, body: "run this\n::error::x", user: { login: "attacker" } },
+  comment: {
+    id: 7,
+    body: "run this\n::error::x",
+    user: { login: "attacker" },
+    updated_at: "2026-12-25T18:00:00Z",
+  },
 };
 
 // Each method answers with its responses in order, repeating the last one.
@@ -31,6 +36,12 @@ async function run(responses) {
   return { result, calls, logs };
 }
 
+const noWarnings = { json: [] };
+const listWarnings = [
+  "GET",
+  "issues/42/comments?since=2026-12-25T18:00:00Z&per_page=100",
+  undefined,
+];
 const unchanged = { json: { body: event.comment.body } };
 const warning = [
   "POST",
@@ -40,7 +51,7 @@ const warning = [
 
 test("deletes the comment, then warns readers", async () => {
   const { result, calls, logs } = await run({
-    GET: [unchanged],
+    GET: [unchanged, noWarnings],
     DELETE: [{ status: 204 }],
     POST: [{ status: 201 }],
   });
@@ -48,6 +59,7 @@ test("deletes the comment, then warns readers", async () => {
   assert.deepEqual(calls, [
     ["GET", "issues/comments/7", undefined],
     ["DELETE", "issues/comments/7", undefined],
+    listWarnings,
     warning,
   ]);
   assert.ok(logs.every((line) => !line.includes("\n")));
@@ -59,30 +71,71 @@ for (const [name, get] of [
 ]) {
   test(`only warns when the comment ${name}`, async () => {
     const { result, calls } = await run({
-      GET: [get],
+      GET: [get, noWarnings],
       POST: [{ status: 201 }],
     });
     await result;
-    assert.deepEqual(calls, [["GET", "issues/comments/7", undefined], warning]);
+    assert.deepEqual(calls, [
+      ["GET", "issues/comments/7", undefined],
+      listWarnings,
+      warning,
+    ]);
+  });
+}
+
+for (const [name, existing, posts] of [
+  ["skips the warning when the bot already posted one", {}, 0],
+  [
+    "warns again when the last warning is older than this version",
+    { created_at: "2026-12-25T17:59:59Z" },
+    1,
+  ],
+  [
+    "ignores a warning that a user posted to suppress ours",
+    { user: { type: "User" } },
+    1,
+  ],
+]) {
+  test(name, async () => {
+    const { result, calls } = await run({
+      GET: [
+        unchanged,
+        {
+          json: [
+            {
+              user: { type: "Bot" },
+              body: WARNING,
+              created_at: "2026-12-25T18:01:00Z",
+              ...existing,
+            },
+          ],
+        },
+      ],
+      DELETE: [{ status: 204 }],
+      POST: [{ status: 201 }],
+    });
+    await result;
+    assert.equal(calls.filter(([method]) => method === "DELETE").length, 1);
+    assert.equal(calls.filter(([method]) => method === "POST").length, posts);
   });
 }
 
 test("retries the warning without deleting again", async () => {
   const { result, calls } = await run({
-    GET: [unchanged],
+    GET: [unchanged, noWarnings],
     DELETE: [{ status: 204 }],
     POST: [{ status: 502 }, { status: 201 }],
   });
   await result;
   assert.deepEqual(
     calls.map(([method]) => method),
-    ["GET", "DELETE", "POST", "POST"],
+    ["GET", "DELETE", "GET", "POST", "GET", "POST"],
   );
 });
 
 test("fails visibly when the warning can't be posted", async () => {
   const { result, calls } = await run({
-    GET: [unchanged],
+    GET: [unchanged, noWarnings],
     DELETE: [{ status: 204 }],
     POST: [{ status: 502 }],
   });
@@ -92,7 +145,7 @@ test("fails visibly when the warning can't be posted", async () => {
 
 test("fails visibly when GitHub refuses the deletion", async () => {
   const { result, calls } = await run({
-    GET: [unchanged],
+    GET: [unchanged, noWarnings],
     DELETE: [{ status: 403 }],
   });
   await assert.rejects(result, /DELETE issues\/comments\/7 failed: 403/);

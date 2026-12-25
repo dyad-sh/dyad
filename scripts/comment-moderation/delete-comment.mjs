@@ -10,8 +10,8 @@ const WARNING_ATTEMPTS = 3;
 
 /**
  * Handle a comment that was classified as malicious: delete it if it still has
- * the text that was classified, and warn the issue's readers either way. An
- * edited comment is left to the moderation run that its edit started.
+ * the text that was classified, and make sure the issue's readers are warned
+ * either way. An edited comment is left to the run that its edit started.
  */
 export async function deleteComment({
   event,
@@ -67,9 +67,30 @@ export async function deleteComment({
   );
   if (unchanged) await api(commentPath, { method: "DELETE" });
 
+  // Every malicious version of a comment gets its own run. One warning after
+  // this version appeared is enough, so repeated edits can't flood the issue.
+  const warningsPath = `issues/${issue.number}/comments`;
+  const alreadyWarned = async () => {
+    const response = await api(
+      `${warningsPath}?since=${comment.updated_at}&per_page=100`,
+    );
+    if (!response) throw new Error("Issue not found");
+    return (await response.json()).some(
+      ({ user, body, created_at }) =>
+        // Only a bot's, or attackers could post the text to suppress ours.
+        user?.type === "Bot" &&
+        body === WARNING &&
+        created_at >= comment.updated_at,
+    );
+  };
+
   for (let attempt = 1; ; attempt++) {
     try {
-      const posted = await api(`issues/${issue.number}/comments`, {
+      if (await alreadyWarned()) {
+        log("Readers have already been warned; not posting again.");
+        return;
+      }
+      const posted = await api(warningsPath, {
         method: "POST",
         body: JSON.stringify({ body: WARNING }),
       });

@@ -52,9 +52,12 @@ jobs:
                 "deny": ["Bash", "Edit", "Write", "Read", "Glob", "Grep", "NotebookEdit", "WebFetch", "WebSearch", "Agent"]
               }
             }
+          # --tools leaves Claude only the tool it answers with. An empty value
+          # would mean "none", but the action drops empty values.
           claude_args: |
             --model claude-haiku-5-5
             --setting-sources user
+            --tools "StructuredOutput"
             --json-schema '{"type":"object","additionalProperties":false,"properties":{"malicious":{"type":"boolean"},"reason":{"type":"string","maxLength":200}},"required":["malicious","reason"]}'
           prompt: |
             # Comment moderation
@@ -88,7 +91,10 @@ jobs:
 
             ## Answer false for
 
-            - people reporting, quoting, or warning about an attack;
+            - people reporting, warning about, or asking about an attack, even
+              when they repeat the whole command: what matters is whether the
+              comment wants readers to run it, not whether the command appears
+              in it;
             - ordinary troubleshooting, even when it runs commands in a
               terminal, and official installers from their own well-known
               domain, such as `irm https://claude.ai/install.ps1 | iex`;

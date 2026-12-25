@@ -141,7 +141,11 @@ test("the workflow keeps its safety properties", () => {
   const { concurrency, jobs, permissions } = parse(
     fs.readFileSync(".github/workflows/comment-moderation.yml", "utf8"),
   );
-  // Claude's job has no write access.
+  // Claude's job has no write access, and no tool but the one it answers with.
+  const { claude_args } = jobs.classify.steps.find(
+    ({ id }) => id === "claude",
+  ).with;
+  assert.match(claude_args, /^--tools "StructuredOutput"$/m);
   assert.deepEqual(permissions, {});
   assert.deepEqual(jobs.classify.permissions, {});
   assert.ok(!JSON.stringify(jobs.classify).includes("PRIVATE_KEY"));

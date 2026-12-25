@@ -430,9 +430,6 @@ export const chatContracts = {
     output: z.object({
       installed: z.boolean(),
       connected: z.boolean(),
-      /** Signed in with a Claude subscription. Any other sign-in is billed
-       * per token to that account. */
-      subscription: z.boolean(),
       compatible: z.boolean(),
       version: z.string().nullable(),
       detail: z.string(),

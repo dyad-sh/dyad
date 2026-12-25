@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Info, RefreshCw, TriangleAlert } from "lucide-react";
+import { Info, RefreshCw } from "lucide-react";
 import {
   DropdownMenuCheckboxItem,
   DropdownMenuLabel,
@@ -17,8 +17,6 @@ export function ClaudeCodeSubscriptionMenu({
   enabled,
   onEnabledChange,
   connected,
-  subscription,
-  apiSignIn = connected && !subscription,
   detail,
   catalogMessage,
   onRefresh,
@@ -28,10 +26,6 @@ export function ClaudeCodeSubscriptionMenu({
   enabled: boolean;
   onEnabledChange(value: boolean): Promise<unknown>;
   connected: boolean;
-  /** Signed in with a Claude subscription rather than per-token billing. */
-  subscription: boolean;
-  /** Signed in with an API account, even when the CLI is too old to use. */
-  apiSignIn?: boolean;
   detail: string;
   catalogMessage?: string;
   onRefresh(): void;
@@ -48,10 +42,10 @@ export function ClaudeCodeSubscriptionMenu({
         openOnHover
         delay={100}
         closeDelay={150}
-        aria-label="Claude Code. Experimental. Open submenu."
+        aria-label="Claude Code subscription. Experimental. Open submenu."
       >
         <ProviderIcon providerId="anthropic" />
-        <span className="whitespace-nowrap">Claude Code</span>
+        <span className="whitespace-nowrap">Claude Code subscription</span>
         <ExperimentalBadge />
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="w-80 max-w-[calc(100vw-1.5rem)] max-h-(--available-height) overflow-y-auto scrollbar-on-hover">
@@ -59,17 +53,14 @@ export function ClaudeCodeSubscriptionMenu({
           Claude Code
           <Tooltip>
             <TooltipTrigger
-              aria-label="Billing details"
+              aria-label="Subscription billing details"
               className="ml-auto rounded p-1 text-muted-foreground hover:text-foreground"
             >
               <Info className="size-3.5" />
             </TooltipTrigger>
             <TooltipContent>
-              {apiSignIn
-                ? "Billed per token to your API account. Pro Agent also uses Dyad credits."
-                : connected
-                  ? "Claude subscription limits apply. Pro Agent also uses Dyad credits."
-                  : "Billed to the account Claude Code is signed in with. Pro Agent also uses Dyad credits."}
+              Claude subscription limits apply. Pro Agent also uses Dyad
+              credits.
             </TooltipContent>
           </Tooltip>
         </DropdownMenuLabel>
@@ -83,7 +74,7 @@ export function ClaudeCodeSubscriptionMenu({
           disabled={enablement.isPending}
           onCheckedChange={(checked) => enablement.mutate(checked)}
         >
-          Use Claude Code
+          Use Claude subscription
         </DropdownMenuCheckboxItem>
         {enablement.error && (
           <p role="alert" className="px-2 py-1 text-xs text-destructive">
@@ -99,9 +90,7 @@ export function ClaudeCodeSubscriptionMenu({
                     aria-hidden="true"
                     className="size-1.5 rounded-full bg-emerald-500"
                   />
-                  {subscription
-                    ? "Connected · Claude subscription"
-                    : "Connected · API billing"}
+                  Connected
                 </span>
               ) : (
                 <span>{detail}</span>
@@ -117,23 +106,7 @@ export function ClaudeCodeSubscriptionMenu({
                 <TooltipContent>Refresh connection</TooltipContent>
               </Tooltip>
             </div>
-            {connected && !subscription && (
-              <div
-                role="note"
-                className="mx-2 my-1.5 flex items-start gap-2 rounded-md bg-amber-100 px-2 py-1.5 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-200"
-              >
-                <TriangleAlert
-                  className="mt-0.5 size-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <p>
-                  Claude Code is signed in with an API account, not a Claude
-                  subscription. Every message is billed per token to that
-                  account, and costs can add up quickly.
-                </p>
-              </div>
-            )}
-            {connected && subscription && (
+            {connected && (
               <>
                 <DropdownMenuSeparator />
                 <ClaudeCodeUsage open={open} />

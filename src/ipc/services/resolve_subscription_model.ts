@@ -27,7 +27,7 @@ export async function resolveSubscriptionModel(
       );
     if (model.provider === "claude-code")
       throw new DyadError(
-        "This chat uses Claude Code. Select Connected accounts, or choose an API-key model to start a new chat.",
+        "This chat uses Claude Code. Select Subscriptions, or choose an API-key model to start a new chat.",
         DyadErrorKind.Validation,
       );
     return { ...identity, connection: "api-key" };

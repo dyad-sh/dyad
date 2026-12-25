@@ -227,64 +227,6 @@ function claudeUserSettingsFiles(
   return [path.join(configDir, "settings.json"), ...managed];
 }
 
-/** Settings of a turn that uses only Dyad's tools (`--restricted`). */
-const RESTRICTED_SETTINGS = {
-  disableAllHooks: true,
-  enabledPlugins: {},
-  autoMemoryEnabled: false,
-};
-
-/** Top-level Claude Code settings that say how to sign in. */
-const SIGN_IN_SETTINGS = [
-  "apiKeyHelper",
-  "awsAuthRefresh",
-  "awsCredentialExport",
-  "gcpAuthRefresh",
-];
-
-/** Variables in the `env` setting that choose the account: API keys and
- * gateways, or a cloud provider and its credentials. */
-const SIGN_IN_ENV =
-  /^(?:ANTHROPIC_|AWS_|AZURE_|GOOGLE_|VERTEX_REGION_|CLAUDE_CODE_(?:USE|SKIP)_\w*(?:BEDROCK|VERTEX|FOUNDRY|MANTLE|ANTHROPIC_AWS)|(?:CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_API_KEY_HELPER_TTL_MS|CLOUD_ML_REGION|GCLOUD_PROJECT)$)/;
-
-/**
- * Settings for a turn that uses only Dyad's tools. `--restricted` ignores the
- * user's settings file, and with it an API key or cloud provider set there,
- * although `claude auth status` reports that sign-in as connected. Pass the
- * sign-in on, and nothing else from the file.
- *
- * The result can hold a key: give it to the CLI as a private file, never as
- * an argument, which other processes can read.
- */
-export async function restrictedClaudeSettings(
-  configDir = claudeConfigDir(claudeEnvironment()),
-): Promise<Record<string, unknown>> {
-  let user: Record<string, unknown>;
-  try {
-    const parsed: unknown = JSON.parse(
-      await readFile(path.join(configDir, "settings.json"), "utf8"),
-    );
-    if (!parsed || typeof parsed !== "object") return RESTRICTED_SETTINGS;
-    user = parsed as Record<string, unknown>;
-  } catch {
-    return RESTRICTED_SETTINGS;
-  }
-  const env =
-    user.env && typeof user.env === "object"
-      ? Object.entries(user.env).filter(([name]) => SIGN_IN_ENV.test(name))
-      : [];
-  return {
-    ...Object.fromEntries(
-      SIGN_IN_SETTINGS.filter((key) => user[key] !== undefined).map((key) => [
-        key,
-        user[key],
-      ]),
-    ),
-    ...(env.length ? { env: Object.fromEntries(env) } : {}),
-    ...RESTRICTED_SETTINGS,
-  };
-}
-
 /** The tool a whole-tool permission rule names (`Bash`, `Edit(*)`), or
  * undefined for a narrower rule such as `Bash(rm:*)`. */
 export function wholeToolRule(rule: string): string | undefined {
@@ -414,34 +356,30 @@ async function probeClaudeStatus() {
         orgId: z.string().nullable().optional(),
       })
       .parse(JSON.parse(stdout));
-    // Any sign-in the official CLI supports is accepted; Dyad never restricts
-    // the CLI's own authentication methods. Only a Claude subscription has
-    // plan usage limits to show.
-    const connected = auth.loggedIn;
-    const subscription = connected && auth.authMethod === "claude.ai";
+    // Only a Claude subscription for now: any other sign-in is billed per
+    // token, and Dyad does not show that yet.
+    const connected = auth.loggedIn && auth.authMethod === "claude.ai";
     setClaudeUsageAccount(
-      subscription ? JSON.stringify([auth.email, auth.orgId]) : null,
+      connected ? JSON.stringify([auth.email, auth.orgId]) : null,
     );
     return {
       installed: true,
       connected,
-      subscription,
       compatible,
       version,
       detail: !compatible
         ? "Claude Code 2.1.259 or later is required. Update the official CLI. Dyad validates the restricted tool inventory on every turn."
-        : subscription
-          ? "Signed in with your Claude subscription through the official Claude Code CLI."
-          : connected
-            ? "Signed in through the official Claude Code CLI. Claude usage is billed to the account Claude Code is signed in with."
-            : "Run claude auth login in your terminal to sign in to Claude Code.",
+        : connected
+          ? "Signed in through the official Claude Code CLI."
+          : auth.loggedIn
+            ? "Claude Code is signed in, but not with a Claude subscription, which Dyad needs for now. Run claude auth login in your terminal and sign in with your Claude subscription. If this message stays, remove the API key or cloud provider from your Claude Code settings."
+            : "Run claude auth login in your terminal to use your subscription.",
     };
   } catch {
     setClaudeUsageAccount(null);
     return {
       installed,
       connected: false,
-      subscription: false,
       compatible,
       version,
       detail: installed
@@ -471,7 +409,11 @@ async function probeClaudeModels(): Promise<ClaudeCodeModel[]> {
       "--mcp-config",
       JSON.stringify({ mcpServers: {} }),
       "--settings",
-      JSON.stringify(RESTRICTED_SETTINGS),
+      JSON.stringify({
+        disableAllHooks: true,
+        enabledPlugins: {},
+        autoMemoryEnabled: false,
+      }),
       "--tools",
       "",
       "--no-session-persistence",
@@ -700,9 +642,6 @@ export interface BackendTurn {
   /** Exact host-owned tool inventory. No native operational tools. */
   dyadTools?: string[];
   systemPromptPath?: string;
-  /** Private file with `restrictedClaudeSettings`, for turns that use only
-   * Dyad's tools. */
-  restrictedSettingsPath?: string;
   maxTurns?: number;
   native?: NativeTurnOptions;
   onEvent(event: CliEvent): Promise<void | "interrupt">;
@@ -780,7 +719,11 @@ export function claudeArguments(
     "--mcp-config",
     turn.mcpConfigPath,
     "--settings",
-    turn.restrictedSettingsPath ?? JSON.stringify(RESTRICTED_SETTINGS),
+    JSON.stringify({
+      disableAllHooks: true,
+      enabledPlugins: {},
+      autoMemoryEnabled: false,
+    }),
     "--tools",
     "",
     "--permission-mode",

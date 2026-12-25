@@ -128,7 +128,7 @@ export function registerChatHandlers() {
   const assertClaudeExperiment = () => {
     if (!getHandlerContext().readSettings().enableClaudeCodeSubscription)
       throw new DyadError(
-        'Turn on "Enable Claude Code" in Settings → Experiments.',
+        'Turn on "Enable Claude Code subscription" in Settings → Experiments.',
         DyadErrorKind.Precondition,
       );
   };

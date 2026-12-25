@@ -48,7 +48,6 @@ const mocks = vi.hoisted(() => ({
   claudeStatus: {
     installed: true,
     connected: true,
-    subscription: true,
     compatible: true,
     version: "2.1.260",
     detail: "Connected",
@@ -1971,7 +1970,6 @@ describe("Claude Code subscription picker", () => {
       modelSelection: { provider: "auto", name: "auto", effortLevel: "medium" },
     };
     mocks.claudeStatus.connected = true;
-    mocks.claudeStatus.subscription = true;
     mocks.createChat.mockClear();
     mocks.setChatSelection.mockClear();
   });
@@ -2028,26 +2026,6 @@ describe("Claude Code subscription picker", () => {
       expect(trigger.getAttribute("title")).toBe(`${shortName} · Claude Code`);
     },
   );
-  it("says API billing, not subscription, for an API sign-in", async () => {
-    mocks.claudeStatus.subscription = false;
-    mocks.chat!.modelSelection = {
-      provider: "claude-code",
-      name: "sonnet",
-      effortLevel: "medium",
-    };
-    render(<ModelPicker />);
-    const trigger = screen.getByTestId("model-picker");
-    const chip = within(trigger).getByText("Claude Code API");
-    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
-    fireEvent.mouseEnter(chip);
-    fireEvent.mouseMove(chip);
-    expect(
-      await screen.findByText(
-        "Billed per token to the API account Claude Code is signed in with",
-      ),
-    ).toBeTruthy();
-    expect(screen.queryByText("Uses your Claude Code subscription")).toBeNull();
-  });
   it.each(["loading", "error", "empty"])(
     "shows the %s catalog state without hardcoded choices",
     (state) => {
@@ -2173,7 +2151,7 @@ describe("Claude Code subscription picker", () => {
     mocks.renderSubContent = false;
     render(<ModelPicker />);
     const trigger = screen.getByRole("button", {
-      name: "Claude Code. Experimental. Open submenu.",
+      name: "Claude Code subscription. Experimental. Open submenu.",
     });
     expect(trigger.querySelector("svg")).not.toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
@@ -2285,14 +2263,14 @@ describe("Claude Code subscription picker", () => {
     render(<ModelPicker />);
     expect(
       screen.getByRole("button", {
-        name: "Claude Code. Experimental. Open submenu.",
+        name: "Claude Code subscription. Experimental. Open submenu.",
       }),
     ).toBeTruthy();
     expect(screen.queryByText("Claude Code — sonnet")).toBeNull();
     expect(screen.queryByText("Checking Claude Code connection…")).toBeNull();
     fireEvent.click(
       screen.getByRole("menuitemcheckbox", {
-        name: "Use Claude Code",
+        name: "Use Claude subscription",
       }),
     );
     await waitFor(() =>

@@ -48,20 +48,22 @@ it("coalesces concurrent probes and shares a bounded main-process cache", async 
   expect(mocks.exec).toHaveBeenCalledTimes(6);
 });
 it.each([
-  ["claude.ai", /Claude subscription/, true],
-  ["console", /billed to the account Claude Code is signed in with/, false],
+  [true, "claude.ai", true, /^Signed in through/],
+  // Billed per token, so never treated as the user's subscription.
+  [true, "console", false, /not with a Claude subscription/],
+  [true, "api_key", false, /not with a Claude subscription/],
+  [false, "none", false, /^Run claude auth login/],
 ])(
-  "accepts the CLI's %s sign-in without restricting it",
-  async (authMethod, detail, subscription) => {
+  "connects only a Claude subscription (loggedIn %s, %s)",
+  async (loggedIn, authMethod, connected, detail) => {
     mocks.exec.mockImplementation(async (_file, args) => ({
       stdout:
         args[0] === "--version"
           ? "2.2.0"
-          : JSON.stringify({ loggedIn: true, authMethod }),
+          : JSON.stringify({ loggedIn, authMethod }),
     }));
     const status = await claudeStatus({ force: true });
-    expect(status.connected).toBe(true);
-    expect(status.subscription).toBe(subscription);
+    expect(status.connected).toBe(connected);
     expect(status.detail).toMatch(detail);
   },
 );

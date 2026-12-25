@@ -1248,7 +1248,7 @@ export function registerChatStreamHandlers() {
         if (trackedStream) trackedStream.drainBeforeEnd = true;
         if (!baseSettings.enableClaudeCodeSubscription)
           throw new DyadError(
-            'Turn on "Enable Claude Code" in Settings → Experiments before using this chat.',
+            'Turn on "Enable Claude Code subscription" in Settings → Experiments before using this chat.',
             DyadErrorKind.Precondition,
           );
         if (req.redo)

@@ -23,7 +23,7 @@ beforeEach(() => {
 it("defaults off and persists a top-level opt-in", () => {
   render(<ClaudeCodeSubscriptionExperimentSwitch />);
   const toggle = screen.getByRole("switch", {
-    name: "Enable Claude Code",
+    name: "Enable Claude Code subscription",
   });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   fireEvent.click(toggle);
@@ -34,7 +34,9 @@ it("defaults off and persists a top-level opt-in", () => {
 it("can disable an enabled experiment without altering model or chat settings", () => {
   mocks.enabled = true;
   render(<ClaudeCodeSubscriptionExperimentSwitch />);
-  fireEvent.click(screen.getByRole("switch", { name: "Enable Claude Code" }));
+  fireEvent.click(
+    screen.getByRole("switch", { name: "Enable Claude Code subscription" }),
+  );
   expect(mocks.update).toHaveBeenCalledWith({
     enableClaudeCodeSubscription: false,
   });

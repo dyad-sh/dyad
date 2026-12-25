@@ -51,7 +51,7 @@ it("allows subscription usage when only Claude Code is connected", async () => {
   const user = userEvent.setup();
   render(<ProModeSelector />);
   await user.click(screen.getByRole("button", { name: "Pro" }));
-  await user.click(screen.getByRole("button", { name: "Connected accounts" }));
+  await user.click(screen.getByRole("button", { name: "Subscriptions" }));
   expect(mocks.update).toHaveBeenCalledWith({ proModelUsage: "subscription" });
 });
 it("defaults to subscription when connected and writes a global preference", async () => {
@@ -156,9 +156,7 @@ it.each(["chatgpt", "claude"])(
     await user.click(
       screen.getByRole("button", {
         name:
-          subscription === "chatgpt"
-            ? "ChatGPT Subscription"
-            : "Connected accounts",
+          subscription === "chatgpt" ? "ChatGPT Subscription" : "Subscriptions",
       }),
     );
     expect(mocks.update).toHaveBeenCalledExactlyOnceWith({

@@ -7,8 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { and, desc, eq } from "drizzle-orm";
-import { mkdtemp, writeFile, readFile, rename, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { getUserDataPath } from "@/paths/paths";
 import {
@@ -240,31 +239,6 @@ it("creates Claude chats from defaults, expands summaries, and persists attribut
     model: "claude-resolved",
     content: "Answer",
   });
-});
-it("signs a Dyad-tools turn in with the API key from the user's Claude Code settings", async () => {
-  const config = await mkdtemp(path.join(tmpdir(), "dyad-claude-config-"));
-  await writeFile(
-    path.join(config, "settings.json"),
-    JSON.stringify({ env: { ANTHROPIC_API_KEY: "key" }, hooks: {} }),
-  );
-  vi.stubEnv("CLAUDE_CONFIG_DIR", config);
-  let settings: unknown;
-  calls.operate.mockImplementationOnce(async (turn) => {
-    settings = JSON.parse(await readFile(turn.restrictedSettingsPath, "utf8"));
-  });
-  try {
-    const chatId = await ipc.chat.createChat({ appId: harness.appId });
-    await harness.streamChat("Answer briefly", { chatId });
-    expect(settings).toEqual({
-      disableAllHooks: true,
-      enabledPlugins: {},
-      autoMemoryEnabled: false,
-      env: { ANTHROPIC_API_KEY: "key" },
-    });
-  } finally {
-    vi.unstubAllEnvs();
-    await rm(config, { recursive: true, force: true });
-  }
 });
 it("keeps security reviews read-only in Build and supplies the finding contract and app rules", async () => {
   await writeFile(

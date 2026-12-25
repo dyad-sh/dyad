@@ -541,9 +541,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   // Experiments
   {
     id: SETTING_IDS.enableClaudeCodeSubscription,
-    label: "Enable Claude Code",
+    label: "Enable Claude Code subscription",
     description:
-      "Use the official local Claude Code CLI with your Claude subscription or API account",
+      "Use the official local Claude Code CLI with your Claude subscription",
     keywords: ["claude", "anthropic", "subscription", "cli", "experiment"],
     sectionId: SECTION_IDS.experiments,
     sectionLabel: "Experiments",

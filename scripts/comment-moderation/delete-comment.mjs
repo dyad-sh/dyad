@@ -1,15 +1,17 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
-// GitHub emails new comments to subscribers, so deleting one does not take the
-// command out of their inbox.
+// GitHub emails new comments to subscribers, so deleting or editing one does not
+// take the command out of their inbox. The wording has to be true either way.
 export const WARNING =
-  "We removed a comment here that tried to get readers to run or download something malicious. If you received it by email, please don't follow its instructions. If you already did, disconnect that computer from the internet, scan it for malware, and change your passwords from another device.";
+  "A comment posted here tried to get readers to run or download something malicious. If you received it by email, please don't follow its instructions. If you already did, disconnect that computer from the internet, scan it for malware, and change your passwords from another device.";
+
+const WARNING_ATTEMPTS = 3;
 
 /**
- * Delete the comment that was classified, then warn the issue's readers.
- * Returns false when the comment is already gone or no longer has the text that
- * was classified; an edit starts its own moderation run.
+ * Handle a comment that was classified as malicious: delete it if it still has
+ * the text that was classified, and warn the issue's readers either way. An
+ * edited comment is left to the moderation run that its edit started.
  */
 export async function deleteComment({
   event,
@@ -18,6 +20,7 @@ export async function deleteComment({
   reason,
   fetchImpl = fetch,
   log = console.log,
+  retryDelayMs = 5_000,
 }) {
   const { comment, issue } = event;
   const api = async (pathname, options = {}) => {
@@ -45,34 +48,41 @@ export async function deleteComment({
 
   const commentPath = `issues/comments/${comment.id}`;
   const current = await api(commentPath);
-  if (!current || (await current.json()).body !== comment.body) {
-    log("Comment is gone or was edited since it was classified; skipping.");
-    return false;
-  }
+  const unchanged =
+    current !== null && (await current.json()).body === comment.body;
 
   // Deletion can't be undone, so keep what is needed to review the decision.
   // JSON keeps the untrusted text on one line, where it can't start a workflow
   // command.
   log(
-    `Deleting comment: ${JSON.stringify({
-      id: comment.id,
-      issue: issue.number,
-      author: comment.user.login,
-      reason,
-      body: comment.body,
-    })}`,
+    `${unchanged ? "Deleting comment" : "Comment is already gone or edited, only warning"}: ${JSON.stringify(
+      {
+        id: comment.id,
+        issue: issue.number,
+        author: comment.user.login,
+        reason,
+        body: comment.body,
+      },
+    )}`,
   );
-  if (!(await api(commentPath, { method: "DELETE" }))) {
-    log("Comment was already deleted.");
-    return false;
+  if (unchanged) await api(commentPath, { method: "DELETE" });
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const posted = await api(`issues/${issue.number}/comments`, {
+        method: "POST",
+        body: JSON.stringify({ body: WARNING }),
+      });
+      if (!posted) throw new Error("Issue not found");
+      return;
+    } catch (error) {
+      if (attempt === WARNING_ATTEMPTS) {
+        throw new Error("Could not post the warning", { cause: error });
+      }
+      log(`Posting the warning failed, retrying: ${error.message}`);
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    }
   }
-  const posted = await api(`issues/${issue.number}/comments`, {
-    method: "POST",
-    body: JSON.stringify({ body: WARNING }),
-  });
-  if (!posted)
-    throw new Error("Deleted the comment but could not post a warning");
-  return true;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

@@ -9,6 +9,7 @@ const event = {
   comment: { id: 7, body: "run this\n::error::x", user: { login: "attacker" } },
 };
 
+// Each method answers with its responses in order, repeating the last one.
 async function run(responses) {
   const calls = [];
   const logs = [];
@@ -17,27 +18,37 @@ async function run(responses) {
     repository: "dyad-sh/dyad",
     token: "token",
     reason: "hides a download",
+    retryDelayMs: 0,
     log: (line) => logs.push(line),
     fetchImpl: async (url, { method = "GET", body } = {}) => {
       calls.push([method, url.split("/dyad-sh/dyad/")[1], body]);
-      const { status = 200, json } = responses[method] ?? {};
+      const queue = responses[method];
+      const { status = 200, json } =
+        queue.length > 1 ? queue.shift() : queue[0];
       return { status, ok: status < 400, json: async () => json };
     },
   });
   return { result, calls, logs };
 }
 
+const unchanged = { json: { body: event.comment.body } };
+const warning = [
+  "POST",
+  "issues/42/comments",
+  JSON.stringify({ body: WARNING }),
+];
+
 test("deletes the comment, then warns readers", async () => {
   const { result, calls, logs } = await run({
-    GET: { json: { body: event.comment.body } },
-    DELETE: { status: 204 },
-    POST: { status: 201 },
+    GET: [unchanged],
+    DELETE: [{ status: 204 }],
+    POST: [{ status: 201 }],
   });
-  assert.equal(await result, true);
+  await result;
   assert.deepEqual(calls, [
     ["GET", "issues/comments/7", undefined],
     ["DELETE", "issues/comments/7", undefined],
-    ["POST", "issues/42/comments", JSON.stringify({ body: WARNING })],
+    warning,
   ]);
   assert.ok(logs.every((line) => !line.includes("\n")));
 });
@@ -46,29 +57,53 @@ for (const [name, get] of [
   ["was edited after classification", { json: { body: "harmless" } }],
   ["is already gone", { status: 404 }],
 ]) {
-  test(`leaves things alone when the comment ${name}`, async () => {
-    const { result, calls } = await run({ GET: get });
-    assert.equal(await result, false);
-    assert.deepEqual(
-      calls.map(([method]) => method),
-      ["GET"],
-    );
+  test(`only warns when the comment ${name}`, async () => {
+    const { result, calls } = await run({
+      GET: [get],
+      POST: [{ status: 201 }],
+    });
+    await result;
+    assert.deepEqual(calls, [["GET", "issues/comments/7", undefined], warning]);
   });
 }
 
-test("does not claim a removal when GitHub refuses the deletion", async () => {
+test("retries the warning without deleting again", async () => {
   const { result, calls } = await run({
-    GET: { json: { body: event.comment.body } },
-    DELETE: { status: 403 },
+    GET: [unchanged],
+    DELETE: [{ status: 204 }],
+    POST: [{ status: 502 }, { status: 201 }],
+  });
+  await result;
+  assert.deepEqual(
+    calls.map(([method]) => method),
+    ["GET", "DELETE", "POST", "POST"],
+  );
+});
+
+test("fails visibly when the warning can't be posted", async () => {
+  const { result, calls } = await run({
+    GET: [unchanged],
+    DELETE: [{ status: 204 }],
+    POST: [{ status: 502 }],
+  });
+  await assert.rejects(result, /Could not post the warning/);
+  assert.equal(calls.filter(([method]) => method === "POST").length, 3);
+});
+
+test("fails visibly when GitHub refuses the deletion", async () => {
+  const { result, calls } = await run({
+    GET: [unchanged],
+    DELETE: [{ status: 403 }],
   });
   await assert.rejects(result, /DELETE issues\/comments\/7 failed: 403/);
   assert.ok(calls.every(([method]) => method !== "POST"));
 });
 
-test("the job that reads untrusted text has no write access", () => {
-  const { jobs, permissions } = parse(
+test("edits cancel no check, and the job that reads untrusted text has no write access", () => {
+  const { concurrency, jobs, permissions } = parse(
     fs.readFileSync(".github/workflows/comment-moderation.yml", "utf8"),
   );
+  assert.equal(concurrency, undefined);
   assert.deepEqual(permissions, {});
   assert.deepEqual(jobs.classify.permissions, {});
   assert.ok(!JSON.stringify(jobs.classify).includes("PRIVATE_KEY"));

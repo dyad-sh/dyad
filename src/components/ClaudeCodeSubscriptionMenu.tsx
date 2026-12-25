@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Info, RefreshCw } from "lucide-react";
+import { Info, RefreshCw, TriangleAlert } from "lucide-react";
 import {
   DropdownMenuCheckboxItem,
   DropdownMenuLabel,
@@ -64,9 +64,15 @@ export function ClaudeCodeSubscriptionMenu({
             </TooltipContent>
           </Tooltip>
         </DropdownMenuLabel>
-        <p className="px-2 pb-1 text-xs text-muted-foreground">
-          Claude Code uses separate chats. Some features may be unavailable.
-        </p>
+        <div className="mx-2 my-1.5 flex items-start gap-2 rounded-md bg-amber-100 px-2 py-1.5 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          <TriangleAlert
+            className="mt-0.5 size-3.5 shrink-0"
+            aria-hidden="true"
+          />
+          <p>
+            Claude Code uses separate chats. Some features may be unavailable.
+          </p>
+        </div>
         <DropdownMenuCheckboxItem
           variant="switch"
           closeOnClick={false}

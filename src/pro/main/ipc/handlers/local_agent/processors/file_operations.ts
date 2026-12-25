@@ -405,13 +405,16 @@ export async function commitAllChanges(
           // In a worktree, a command such as `git commit` may have committed
           // the turn's edits itself. Restore needs this turn's `Dyad-*`
           // trailers on the checkpoint, so add an empty commit that has them.
-          // If HEAD has not moved, the edits were undone; nothing to tag.
           const tagged = isolatedMessage(true);
-          if (
+          if (tagged && commitHash && commitHash === ctx.turnStartCommitHash) {
+            // HEAD has not moved: the edits were undone, or were only to files
+            // Git ignores. HEAD belongs to an earlier turn, and recording it
+            // for this one would make Restore roll that turn back too.
+            commitHash = undefined;
+          } else if (
             commitHash &&
             tagged &&
             ctx.turnStartCommitHash &&
-            commitHash !== ctx.turnStartCommitHash &&
             !(await isTurnCheckpoint(
               ctx.appPath,
               commitHash,

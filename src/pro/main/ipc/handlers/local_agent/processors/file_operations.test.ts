@@ -271,14 +271,22 @@ describe("commitAllChanges", () => {
       expect(parseDyadCommitTrailers(message).turnMessageIds).toEqual([12]);
     });
 
-    it("adds nothing when HEAD did not move, or its start is unknown", async () => {
-      // Edits that were undone leave the tree clean on the starting commit.
+    it("records no checkpoint when HEAD did not move", async () => {
+      // The edits were undone, or were only to files Git ignores.
+      await expect(
+        commitAllChanges(
+          { ...turn, turnStartCommitHash: "current-head" },
+          "Add page",
+        ),
+      ).resolves.toEqual({ commitHash: undefined });
+      expect(mocks.gitCommit).not.toHaveBeenCalled();
+    });
+
+    it("adds nothing when the turn's start is unknown", async () => {
       headMessage("Earlier work\n");
-      for (const turnStartCommitHash of ["current-head", null]) {
-        await expect(
-          commitAllChanges({ ...turn, turnStartCommitHash }, "Add page"),
-        ).resolves.toEqual({ commitHash: "current-head" });
-      }
+      await expect(
+        commitAllChanges({ ...turn, turnStartCommitHash: null }, "Add page"),
+      ).resolves.toEqual({ commitHash: "current-head" });
       expect(mocks.gitCommit).not.toHaveBeenCalled();
     });
   });

@@ -121,6 +121,24 @@ describe("native workspace rules", () => {
     );
   });
 
+  it.runIf(process.platform === "win32")(
+    "sees through trailing dots, which Windows ignores, in a Grep path",
+    async () => {
+      await writeFile(path.join(workspace.appPath, ".env"), "TOKEN=secret\n");
+      const grep = (target: string) =>
+        refusal("Grep", {
+          pattern: "TOKEN",
+          path: target,
+          output_mode: "content",
+        });
+      const reason = await grep(".env.");
+      expect(reason).toContain("TOKEN=[redacted]");
+      expect(reason).not.toContain("secret");
+      for (const target of [".git.", ".git./config"])
+        expect(await grep(target)).toMatch(/Git metadata/);
+    },
+  );
+
   it("shows dotenv files with their values redacted, as Dyad's read_file does", async () => {
     await writeFile(
       path.join(workspace.appPath, ".env.local"),

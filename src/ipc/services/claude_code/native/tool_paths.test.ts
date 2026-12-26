@@ -34,6 +34,25 @@ describe("expandToolPath", () => {
     expect(expandToolPath("/src/app", windows)).toBe("/src/app");
   });
 
+  it("drops trailing dots and spaces the way Windows opens the path", () => {
+    expect(expandToolPath(".env.", windows)).toBe(".env");
+    expect(expandToolPath("C:\\app\\.env. . ", windows)).toBe("C:\\app\\.env");
+    expect(expandToolPath(".git./config", windows)).toBe(".git/config");
+    expect(expandToolPath("/c/app/.git.", windows)).toBe("C:\\app\\.git");
+    expect(expandToolPath("~/app/.env.", windows)).toBe(
+      "C:\\Users\\ana\\app\\.env",
+    );
+    // Not trailing dots of a name.
+    for (const same of [".", "..", "./", "../x", "..\\..", "a/./b", "a/.../b"])
+      expect(expandToolPath(same, windows)).toBe(same);
+    // Windows opens a \\?\ path exactly as written.
+    expect(expandToolPath("\\\\?\\C:\\app\\x.", windows)).toBe(
+      "\\\\?\\C:\\app\\x.",
+    );
+    // Other systems keep them: `.env.` is a different file there.
+    expect(expandToolPath(".env.", posix)).toBe(".env.");
+  });
+
   it("leaves other paths as written", () => {
     expect(expandToolPath("src/App.tsx", posix)).toBe("src/App.tsx");
     expect(expandToolPath("C:\\app\\x", windows)).toBe("C:\\app\\x");

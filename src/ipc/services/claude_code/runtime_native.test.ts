@@ -11,6 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -349,6 +350,72 @@ describe("native Claude Code turns", () => {
       }
     }
   }, 30_000);
+
+  it.each([
+    { stop: "Dyad's stop after the result", aborts: false },
+    { stop: "a stopped turn", aborts: true },
+  ])(
+    "on Windows, removes a Git lock only when a tool may have been killed: $stop",
+    async ({ aborts }) => {
+      const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
+      directories.push(directory);
+      const pidFile = path.join(directory, "background.pid");
+      await mkdir(path.join(directory, ".git"));
+      const lock = path.join(directory, ".git", "index.lock");
+      const controller = new AbortController();
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      // tree-kill would run taskkill, which only Windows has.
+      if (process.platform !== "win32")
+        vi.mocked(treeKill).mockImplementation((pid) => {
+          process.kill(pid, "SIGKILL");
+        });
+      Object.defineProperty(process, "platform", { value: "win32" });
+      try {
+        await runClaudeTurn({
+          cwd: directory,
+          prompt: "start a watcher",
+          model: "sonnet",
+          sessionId: "session-lock",
+          resume: false,
+          signal: controller.signal,
+          mcpConfigPath: path.join(directory, "mcp.json"),
+          native,
+          command: {
+            executable: process.execPath,
+            args: [fakeCli, "--fake-pid-file", pidFile],
+          },
+          onEvent: async (event) => {
+            if (event.type !== "assistant") return;
+            await writeFile(lock, "");
+            if (!aborts) return;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            controller.abort();
+          },
+          onControlRequest: async (request) =>
+            request.subtype === "can_use_tool"
+              ? { behavior: "allow", updatedInput: request.input }
+              : {},
+        }).catch((error) => {
+          if (!aborts) throw error;
+        });
+        // After the result no tool is running, so the lock belongs to
+        // another program, such as an editor.
+        expect(existsSync(lock)).toBe(!aborts);
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+        vi.mocked(treeKill).mockReset();
+        const pid = Number(await readFile(pidFile, "utf8").catch(() => ""));
+        if (pid && isAlive(pid)) {
+          process.kill(pid);
+          await vi.waitFor(() => expect(isAlive(pid)).toBe(false), {
+            timeout: 5_000,
+            interval: 100,
+          });
+        }
+      }
+    },
+    30_000,
+  );
 
   it("reads the CLI's last output while a slow handler holds it back", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));

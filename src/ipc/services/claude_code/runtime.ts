@@ -861,12 +861,14 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
         /* already exited */
       }
     };
-    // When Dyad first had to stop the CLI (Windows stops are hard kills).
+    // When Dyad first had to stop the CLI while a tool could be running
+    // (Windows stops are hard kills). After a normal result none is.
     let stopRequestedAt: number | undefined;
     const abort = () => {
       // On Windows nothing is left that Dyad can stop.
       if (processExited && process.platform === "win32") return;
-      stopRequestedAt ??= Date.now();
+      if (!resultReceived || interruptedWithResult)
+        stopRequestedAt ??= Date.now();
       signalProcess("SIGINT");
       killTimer ??= setTimeout(() => signalProcess("SIGKILL"), 5000);
     };

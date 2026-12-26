@@ -488,6 +488,67 @@ describe("main-hosted chat stream terminal projection", () => {
     ).toMatchObject({ commands: [{ type: "resume-after-review" }] });
   });
 
+  it.each([
+    { when: "while the next turn is running", nextTurnEnds: false },
+    { when: "after the next turn requests a review", nextTurnEnds: true },
+  ])(
+    "keeps a pause the user set during a review when it releases $when",
+    ({ nextTurnEnds }) => {
+      let state: ChatStreamHostState = {
+        ...streamingState(),
+        reviewBarrier: {
+          phase: "reviewing",
+          threadId: null,
+          resumeQueueOnRelease: true,
+        },
+      };
+      state = appliedState(state, {
+        type: "PAUSE_QUEUE",
+        mutationId: "user-pause",
+        expectedQueueRevision: state.queueRevision,
+      });
+      state = appliedState(state, {
+        type: "QUEUE_MUTATED",
+        mutationId: "user-pause",
+        queueRevision: 1,
+        paused: true,
+        entries: [],
+      });
+      if (nextTurnEnds) {
+        state = appliedState(state, {
+          type: "STREAM_ENDED",
+          intentId: intent.intentId,
+          invocationRef,
+          targetAppId: 3,
+          response: {
+            chatId: 7,
+            invocationRef,
+            updatedFiles: true,
+            pausePromptQueue: true,
+            reviewBarrierRequested: true,
+          },
+        });
+        state = appliedState(state, {
+          type: "QUEUE_MUTATED",
+          queueRevision: 2,
+          paused: true,
+          entries: [],
+        });
+      }
+
+      expect(
+        transitionChatStreamHost(state, {
+          type: "REVIEW_BARRIER_RESULT",
+          outcome: "released",
+        }),
+      ).toMatchObject({
+        kind: "applied",
+        state: { queuePaused: true, reviewBarrier: { phase: "idle" } },
+        commands: [],
+      });
+    },
+  );
+
   it("preserves a user-paused queue when a review barrier releases", () => {
     const alreadyPaused = {
       ...streamingState(),

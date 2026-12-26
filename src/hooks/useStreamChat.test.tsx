@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { Provider } from "jotai";
 import type { PropsWithChildren } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStreamChat } from "./useStreamChat";
 import {
   CHAT_PROMPT_LENGTH_LIMIT_MESSAGE,
@@ -72,6 +72,10 @@ describe("useStreamChat main-owned queue", () => {
     mocks.dispatchQueueEvent.mockReset();
     mocks.dispatchQueueEvent.mockResolvedValue(undefined);
     mocks.showError.mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("submits queue requests to the actor without writing renderer state", () => {
@@ -273,7 +277,6 @@ describe("useStreamChat main-owned queue", () => {
 
     await act(async () => result.current.resumeQueue());
     expect(mocks.showError).toHaveBeenCalledExactlyOnceWith(conflict);
-    warn.mockRestore();
   });
 
   it("does not rebuild queued attachments when the queue is unchanged", () => {

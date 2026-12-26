@@ -771,7 +771,12 @@ function transitionHost(
           queuePauseReason,
           queue: event.entries,
           pendingQueueMutationId,
-          reviewBarrier,
+          // The user now owns the pause, so a review ending must not lift it.
+          reviewBarrier:
+            event.mutationId !== undefined &&
+            event.mutationId === state.pendingQueuePauseMutationId
+              ? { ...reviewBarrier, resumeQueueOnRelease: false }
+              : reviewBarrier,
           pendingQueuePauseMutationId:
             event.mutationId === state.pendingQueuePauseMutationId
               ? null

@@ -32,3 +32,5 @@ Applies to `src/ipc/services/isolated_test_db.ts`, `test_case_lifecycle_server.t
 - `SupabaseManagementAPIError` from `@dyad-sh/supabase-management-js` stores HTTP status in `response.status`, not `status`. Extract it from the recognized SDK error and validate an integer in 400–599; use the real SDK error in regression tests without exposing its private message or response body.
 - Preserve `SupabaseTestUserCreationRejectedError` identity for the per-case fixture fallback, but project its database/trigger guidance when recordings stop on the same rejection.
 - Supabase setup failures must say that tests or recording were stopped before execution while preserving the classified remediation. Do not claim existing data was untouched: setup can already create or clean up temporary users in the real project before it fails.
+
+- A Vite "ready" banner doesn't prove the isolated server answers HTTP. Check Tests → Output for readiness diagnostics. Any response to the root fetch (even HTTP 500) counts, and an unverified ownership file still permits the confirmation fallback.

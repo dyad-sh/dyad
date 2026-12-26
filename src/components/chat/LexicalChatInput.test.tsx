@@ -112,18 +112,27 @@ describe("Claude Code slash commands", () => {
       [{ value: "review", type: "skill", id: 1 }],
       [
         { name: "review", description: "Claude Code's review" },
-        { name: "security-review", description: "Review security" },
+        { name: "compact", description: "Compact the conversation" },
       ],
     );
     expect(items).toEqual([
       { value: "review", type: "skill", id: 1 },
       {
-        value: "security-review",
+        value: "compact",
         type: "claude-command",
-        description: "Review security",
+        description: "Compact the conversation",
       },
     ]);
     expect(slashMenuItems([{ value: "a" }])).toEqual([{ value: "a" }]);
+  });
+
+  it("leaves out Claude Code's security review, since Dyad runs its own", () => {
+    expect(
+      slashMenuItems(
+        [],
+        [{ name: "security-review", description: "Review security" }],
+      ),
+    ).toEqual([]);
   });
 
   it("labels a Claude Code command in the menu", () => {
@@ -132,15 +141,15 @@ describe("Claude Code slash commands", () => {
         selected={false}
         item={
           {
-            value: "security-review",
+            value: "compact",
             data: { type: "claude-command" },
           } as never
         }
-        itemValue="security-review"
-        label="security-review"
+        itemValue="compact"
+        label="compact"
       />,
     );
     expect(getByText("Claude Code")).toBeTruthy();
-    expect(getByText("security-review")).toBeTruthy();
+    expect(getByText("compact")).toBeTruthy();
   });
 });

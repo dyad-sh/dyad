@@ -134,6 +134,9 @@ describe("native workspace rules", () => {
       const reason = await grep(".env.");
       expect(reason).toContain("TOKEN=[redacted]");
       expect(reason).not.toContain("secret");
+      // Only dots: Windows searches the app folder itself.
+      for (const target of ["...", "...."])
+        expect(await grep(target)).toContain("TOKEN=[redacted]");
       for (const target of [".git.", ".git./config"])
         expect(await grep(target)).toMatch(/Git metadata/);
     },

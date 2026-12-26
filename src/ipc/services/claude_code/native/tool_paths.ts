@@ -4,12 +4,13 @@ import path from "node:path";
 /**
  * Windows drops one dot from the end of each folder name, and every dot and
  * space from the end of the path, so ripgrep reads `.env` when given
- * `.env.`. Paths that start with `\\?\` are opened exactly as written.
+ * `.env.`, and the current folder when given `...`. Paths that start with
+ * `\\?\` are opened exactly as written.
  */
 function withoutTrailingDots(value: string): string {
   if (value.startsWith("\\\\?\\")) return value;
   const parts = value.split(/([\\/])/);
-  return parts
+  const kept = parts
     .map((part, index) => {
       if (part === "." || part === "..") return part;
       return index === parts.length - 1
@@ -17,6 +18,8 @@ function withoutTrailingDots(value: string): string {
         : part.replace(/([^.])\.$/, "$1");
     })
     .join("");
+  // Callers take an empty path to mean "no path" and would not check it.
+  return kept || ".";
 }
 
 /**

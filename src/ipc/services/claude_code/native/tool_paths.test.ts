@@ -45,6 +45,11 @@ describe("expandToolPath", () => {
     // Not trailing dots of a name.
     for (const same of [".", "..", "./", "../x", "..\\..", "a/./b", "a/.../b"])
       expect(expandToolPath(same, windows)).toBe(same);
+    // Nothing is left of a path of only dots: it is the current folder, and
+    // must not become an empty path, which is not checked.
+    for (const dots of ["...", "....", ". .", ".. ."])
+      expect(expandToolPath(dots, windows)).toBe(".");
+    expect(expandToolPath("C:\\app\\...", windows)).toBe("C:\\app\\");
     // Windows opens a \\?\ path exactly as written.
     expect(expandToolPath("\\\\?\\C:\\app\\x.", windows)).toBe(
       "\\\\?\\C:\\app\\x.",

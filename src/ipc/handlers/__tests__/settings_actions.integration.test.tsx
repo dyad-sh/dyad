@@ -107,10 +107,10 @@ describe("settings actions (integration)", () => {
     await harness.selectFromBaseUiSelect(trigger, "Low (25)");
     await waitFor(() => expect(readSettings().maxToolCallSteps).toBe(25));
 
-    await harness.selectFromBaseUiSelect(trigger, "High (200)");
-    await waitFor(() => expect(readSettings().maxToolCallSteps).toBe(200));
+    await harness.selectFromBaseUiSelect(trigger, "High (500)");
+    await waitFor(() => expect(readSettings().maxToolCallSteps).toBe(500));
 
-    await harness.selectFromBaseUiSelect(trigger, "Default (100)");
+    await harness.selectFromBaseUiSelect(trigger, "Default (200)");
     await waitFor(() =>
       expect(readSettings().maxToolCallSteps).toBeUndefined(),
     );

@@ -37,8 +37,8 @@ const options: OptionInfo[] = [
     description: "Balanced limit for most tasks.",
   },
   {
-    value: "200",
-    label: "High (200)",
+    value: "500",
+    label: "High (500)",
     description:
       "Extended limit for complex multi-step tasks (may increase cost and time).",
   },

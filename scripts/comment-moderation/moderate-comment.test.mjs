@@ -36,8 +36,7 @@ function run(action, responses) {
   return { result, calls, logs };
 }
 
-const unchanged = { json: { body: event.comment.body } };
-const readComment = ["GET", "issues/comments/7", undefined];
+const deletion = ["DELETE", "issues/comments/7", undefined];
 const listWarnings = [
   "GET",
   "issues/42/comments?since=2026-12-25T18:00:00Z&per_page=100",
@@ -49,35 +48,25 @@ const warning = [
   JSON.stringify({ body: WARNING }),
 ];
 
-test("deletes the comment that was classified", async () => {
+// Reading the comment first and skipping edited ones would let its author undo
+// the verdict with a quick edit.
+test("deletes the comment without checking for edits", async () => {
   const { result, calls, logs } = run(deleteComment, {
-    GET: [unchanged],
     DELETE: [{ status: 204 }],
   });
   await result;
-  assert.deepEqual(calls, [
-    readComment,
-    ["DELETE", "issues/comments/7", undefined],
-  ]);
+  assert.deepEqual(calls, [deletion]);
   assert.ok(logs.every((line) => !line.includes("\n")));
 });
 
-for (const [name, get] of [
-  ["was edited after classification", { json: { body: "harmless" } }],
-  ["is already gone", { status: 404 }],
-]) {
-  test(`deletes nothing when the comment ${name}`, async () => {
-    const { result, calls } = run(deleteComment, { GET: [get] });
-    await result;
-    assert.deepEqual(calls, [readComment]);
-  });
-}
+test("accepts that the comment is already gone", async () => {
+  const { result, calls } = run(deleteComment, { DELETE: [{ status: 404 }] });
+  await result;
+  assert.deepEqual(calls, [deletion]);
+});
 
 test("fails visibly when GitHub refuses the deletion", async () => {
-  const { result } = run(deleteComment, {
-    GET: [unchanged],
-    DELETE: [{ status: 403 }],
-  });
+  const { result } = run(deleteComment, { DELETE: [{ status: 403 }] });
   await assert.rejects(result, /DELETE issues\/comments\/7 failed: 403/);
 });
 
@@ -145,7 +134,9 @@ test("the workflow keeps its safety properties", () => {
   const { claude_args } = jobs.classify.steps.find(
     ({ id }) => id === "claude",
   ).with;
-  assert.match(claude_args, /^--tools "StructuredOutput"$/m);
+  assert.deepEqual(claude_args.match(/--tools\b.*/g), [
+    '--tools "StructuredOutput"',
+  ]);
   assert.deepEqual(permissions, {});
   assert.deepEqual(jobs.classify.permissions, {});
   assert.ok(!JSON.stringify(jobs.classify).includes("PRIVATE_KEY"));

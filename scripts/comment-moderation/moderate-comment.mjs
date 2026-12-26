@@ -35,8 +35,8 @@ function createApi({ repository, token, fetchImpl = fetch }) {
 }
 
 /**
- * Delete a comment that was classified as malicious, if it still has the text
- * that was classified. An edited comment is left to the run its edit started.
+ * Delete a comment that was classified as malicious, even if it was edited
+ * since. Otherwise its author could undo the verdict with a quick edit.
  */
 export async function deleteComment({
   event: { comment, issue },
@@ -45,13 +45,6 @@ export async function deleteComment({
   ...github
 }) {
   const api = createApi(github);
-  const commentPath = `issues/comments/${comment.id}`;
-  const current = await api(commentPath);
-  if (!current || (await current.json()).body !== comment.body) {
-    log("Comment is gone or was edited since it was classified; skipping.");
-    return;
-  }
-
   // Deletion can't be undone, so keep what is needed to review the decision.
   // JSON keeps the untrusted text on one line, where it can't start a workflow
   // command.
@@ -64,7 +57,10 @@ export async function deleteComment({
       body: comment.body,
     })}`,
   );
-  await api(commentPath, { method: "DELETE" });
+  const deleted = await api(`issues/comments/${comment.id}`, {
+    method: "DELETE",
+  });
+  if (!deleted) log("The comment was already gone.");
 }
 
 /**

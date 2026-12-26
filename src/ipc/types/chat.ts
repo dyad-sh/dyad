@@ -435,6 +435,19 @@ export const chatContracts = {
       detail: z.string(),
     }),
   }),
+  /** Slash commands a native Claude Code turn offers (built-ins plus the
+   * user's own commands, skills and plugins), for chat input suggestions. */
+  claudeCodeCommands: defineContract({
+    channel: "claude-code:commands",
+    input: z.void(),
+    output: z.array(
+      z.object({
+        name: z.string(),
+        description: z.string(),
+        argumentHint: z.string(),
+      }),
+    ),
+  }),
   createChat: defineContract({
     channel: "create-chat",
     input: z.union([

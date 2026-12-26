@@ -1,6 +1,11 @@
-import { expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DyadErrorKind } from "@/errors/dyad_error";
-import { claudeConversation } from "./prompt";
+import {
+  claudeConversation,
+  nativePromptFooter,
+  nativeSlashCommand,
+  refuseFallbackSlashCommand,
+} from "./prompt";
 
 it.each([
   {
@@ -64,4 +69,120 @@ it("bounds the complete UTF-8 prompt including oversized questionnaire recovery"
   expect(result.text).toContain("latest request");
   expect(result.text).toContain("questionnaire outcomes omitted");
   expect(result.text).not.toContain("🌍".repeat(20000));
+});
+
+describe("nativeSlashCommand", () => {
+  const commands = new Set(["compact", "review", "my-plugin:deploy"]);
+  const names = async () => commands;
+  const user = (text: string) => ({
+    role: "user" as const,
+    content: [{ type: "text" as const, text }],
+  });
+  const assistant = {
+    role: "assistant" as const,
+    content: [{ type: "text" as const, text: "Done" }],
+  };
+
+  it("sends a known command exactly as typed in a resumed session", async () => {
+    expect(
+      await nativeSlashCommand(
+        [assistant, user("/review src/App.tsx")],
+        true,
+        names,
+      ),
+    ).toBe("/review src/App.tsx");
+    expect(
+      await nativeSlashCommand([user("/my-plugin:deploy")], true, names),
+    ).toBe("/my-plugin:deploy");
+  });
+
+  it("drops Dyad's appended reminders from the command", async () => {
+    expect(
+      await nativeSlashCommand(
+        [
+          user(
+            "/compact\n\n<system-reminder>Previous assistant message created commit: abc.</system-reminder>",
+          ),
+        ],
+        true,
+        names,
+      ),
+    ).toBe("/compact");
+  });
+
+  it("runs a command as the first message of a new chat", async () => {
+    expect(await nativeSlashCommand([user("/review")], false, names)).toBe(
+      "/review",
+    );
+  });
+
+  it("refuses a command in a fresh session that has history", async () => {
+    // In a restarted session the CLI would never see the command.
+    await expect(
+      nativeSlashCommand(
+        [user("Build a todo app"), assistant, user("/review")],
+        false,
+        names,
+      ),
+    ).rejects.toThrow(/Send a regular message first, then run the command/);
+    // Ordinary text in the same state is sent with the conversation.
+    expect(
+      await nativeSlashCommand(
+        [user("Build a todo app"), assistant, user("Add a footer")],
+        false,
+        names,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("treats unknown names and paths as ordinary text", async () => {
+    for (const text of ["/etc/hosts is broken", "/unknown", "review /src"])
+      expect(
+        await nativeSlashCommand([user(text)], true, names),
+      ).toBeUndefined();
+  });
+
+  it("lists commands only when the message starts with a slash", async () => {
+    const native = vi.fn(async () => commands);
+    expect(
+      await nativeSlashCommand([user("Add a footer")], true, native),
+    ).toBeUndefined();
+    expect(native).not.toHaveBeenCalled();
+    expect(await nativeSlashCommand([user("/review")], true, native)).toBe(
+      "/review",
+    );
+    expect(native).toHaveBeenCalledOnce();
+
+    const load = vi.fn(async () => commands);
+    await refuseFallbackSlashCommand([user("Add a footer")], load, "fix it");
+    expect(load).not.toHaveBeenCalled();
+    await refuseFallbackSlashCommand([user("/unknown")], load, "fix it");
+    await expect(
+      refuseFallbackSlashCommand([user("/review")], load, "fix it"),
+    ).rejects.toThrow(/fix it/);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("native prompt footer", () => {
+  it("names the offered Dyad tools that spend Dyad credits", () => {
+    const footer = nativePromptFooter([
+      "restart_app",
+      "web_fetch",
+      "generate_image",
+    ]);
+    expect(footer).toContain(
+      "mcp__dyad__web_fetch, mcp__dyad__generate_image run on Dyad's AI service and use the user's Dyad credits",
+    );
+    expect(footer).not.toContain("mcp__dyad__restart_app run");
+    // Nothing to say when no such tool is offered.
+    expect(nativePromptFooter(["restart_app"])).not.toContain("credits");
+  });
+
+  it("tells Claude on Windows that file tools need Windows paths", () => {
+    expect(nativePromptFooter([], "win32")).toContain(
+      "your file tools need Windows paths (C:\\...)",
+    );
+    expect(nativePromptFooter([], "linux")).not.toContain("Git Bash");
+  });
 });

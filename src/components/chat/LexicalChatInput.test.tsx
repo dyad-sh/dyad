@@ -1,6 +1,10 @@
 import { render, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { LexicalChatInput } from "./LexicalChatInput";
+import {
+  CustomMenuItem,
+  LexicalChatInput,
+  slashMenuItems,
+} from "./LexicalChatInput";
 
 const appMocks = vi.hoisted(() => ({
   apps: [] as { id: number; name: string }[],
@@ -99,5 +103,53 @@ describe("LexicalChatInput", () => {
         container.querySelector('[contenteditable="true"]')?.textContent,
       ).toBe("Compare @OldName.");
     });
+  });
+});
+
+describe("Claude Code slash commands", () => {
+  it("offers Claude Code's commands after Dyad's skills, and a skill wins a clash", () => {
+    const items = slashMenuItems(
+      [{ value: "review", type: "skill", id: 1 }],
+      [
+        { name: "review", description: "Claude Code's review" },
+        { name: "compact", description: "Compact the conversation" },
+      ],
+    );
+    expect(items).toEqual([
+      { value: "review", type: "skill", id: 1 },
+      {
+        value: "compact",
+        type: "claude-command",
+        description: "Compact the conversation",
+      },
+    ]);
+    expect(slashMenuItems([{ value: "a" }])).toEqual([{ value: "a" }]);
+  });
+
+  it("leaves out Claude Code's security review, since Dyad runs its own", () => {
+    expect(
+      slashMenuItems(
+        [],
+        [{ name: "security-review", description: "Review security" }],
+      ),
+    ).toEqual([]);
+  });
+
+  it("labels a Claude Code command in the menu", () => {
+    const { getByText } = render(
+      <CustomMenuItem
+        selected={false}
+        item={
+          {
+            value: "compact",
+            data: { type: "claude-command" },
+          } as never
+        }
+        itemValue="compact"
+        label="compact"
+      />,
+    );
+    expect(getByText("Claude Code")).toBeTruthy();
+    expect(getByText("compact")).toBeTruthy();
   });
 });

@@ -533,5 +533,21 @@
     "deleteWorktreeCancel": "Cancelar",
     "deleteWorktreeDone": "Worktree eliminado",
     "deleteWorktreeFailed": "No se pudo eliminar el worktree"
+  },
+  "claudeNativeTool": {
+    "runningCommand": "Ejecutando {{command}}",
+    "ranCommand": "Se ejecutó {{command}}",
+    "searching": "Buscando {{pattern}}",
+    "searched": "Se buscó {{pattern}}",
+    "searchingWeb": "Buscando en la web {{query}}",
+    "searchedWeb": "Se buscó en la web {{query}}",
+    "runningSubagent": "Subagente trabajando en {{task}}",
+    "ranSubagent": "El subagente terminó {{task}}",
+    "usingTool": "Usando {{tool}}",
+    "usedTool": "Se usó {{tool}}",
+    "stopped": "Detenido: {{what}}",
+    "failed": "Falló: {{what}}",
+    "steps": "Pasos",
+    "compacted": "Claude Code compactó la conversación"
   }
 }

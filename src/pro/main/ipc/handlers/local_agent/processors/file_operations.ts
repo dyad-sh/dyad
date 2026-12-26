@@ -4,11 +4,13 @@
 
 import log from "electron-log";
 import {
+  execGit,
   gitCommit,
   gitAddAll,
   getCurrentCommitHash,
   getGitUncommittedFiles,
 } from "@/ipc/utils/git_utils";
+import { parseDyadCommitTrailers } from "@/shared/dyad_commit_trailers";
 import {
   deployAffectedSupabaseFunctions,
   supabaseFunctionEntryExists,
@@ -40,6 +42,8 @@ export interface FileOperationResult {
   success: boolean;
   error?: string;
   warning?: string;
+  /** Some functions failed to deploy or delete; the warning says which. */
+  partialFailure?: boolean;
 }
 
 export { supabaseFunctionEntryExists } from "../../../../../../supabase_admin/supabase_utils";
@@ -276,6 +280,9 @@ export async function deployAllFunctionsIfNeeded(
             return {
               success: true,
               warning: warnings.join(" "),
+              ...(deleteErrors.length > 0 || deployErrors.length > 0
+                ? { partialFailure: true }
+                : {}),
             };
           }
 
@@ -318,7 +325,10 @@ export async function commitAllChanges(
         | "preCommitLastRunPassed"
         | "preCommitFileMutationCountAtLastRun"
       >
-    >,
+    > & {
+      /** The commit the turn started from, when known. */
+      turnStartCommitHash?: string | null;
+    },
   chatSummary?: string,
 ): Promise<{
   commitHash?: string;
@@ -344,13 +354,14 @@ export async function commitAllChanges(
           path: ctx.appPath,
         });
         const trimmedChatSummary = chatSummary?.trim();
-        const message =
+        const isolatedMessage = (committedInTurn: boolean) =>
           ctx.isolatedWorkspace &&
           ctx.chatId !== undefined &&
           ctx.messageId !== undefined
             ? buildIsolatedTurnCommitMessage({
                 summary: trimmedChatSummary,
                 changedFiles: uncommittedFiles,
+                committedInTurn,
                 chatId: ctx.chatId,
                 messageId: ctx.messageId,
                 branch: ctx.isolatedWorkspace.branch,
@@ -361,8 +372,10 @@ export async function commitAllChanges(
                   ctx.preCommitFileMutationCountAtLastRun ===
                   (ctx.fileMutationCount ?? 0),
               })
-            : trimmedChatSummary ||
-              `(${uncommittedFiles.length} files changed)`;
+            : undefined;
+        const message =
+          isolatedMessage(false) ??
+          (trimmedChatSummary || `(${uncommittedFiles.length} files changed)`);
         let commitHash: string | undefined;
 
         if (uncommittedFiles.length > 0) {
@@ -389,6 +402,36 @@ export async function commitAllChanges(
           } catch (error) {
             logger.warn("Failed to resolve the clean checkpoint HEAD", error);
           }
+          // In a worktree, a command such as `git commit` may have committed
+          // the turn's edits itself. Restore needs this turn's `Dyad-*`
+          // trailers on the checkpoint, so add an empty commit that has them.
+          const tagged = isolatedMessage(true);
+          if (tagged && commitHash && commitHash === ctx.turnStartCommitHash) {
+            // HEAD has not moved: the edits were undone, or were only to files
+            // Git ignores. HEAD belongs to an earlier turn, and recording it
+            // for this one would make Restore roll that turn back too.
+            commitHash = undefined;
+          } else if (
+            commitHash &&
+            tagged &&
+            ctx.turnStartCommitHash &&
+            !(await isTurnCheckpoint(
+              ctx.appPath,
+              commitHash,
+              ctx.chatId!,
+              ctx.messageId!,
+            ))
+          ) {
+            try {
+              commitHash = await gitCommit({
+                path: ctx.appPath,
+                message: tagged,
+                allowEmpty: true,
+              });
+            } catch (error) {
+              logger.error("Failed to tag the turn's checkpoint", error);
+            }
+          }
         }
 
         return {
@@ -403,6 +446,23 @@ export async function commitAllChanges(
       }
     },
   );
+}
+
+/** Whether `commit` is tagged as this chat's checkpoint for this turn. A
+ * command can reuse an earlier turn's message (`git commit -C HEAD`). */
+async function isTurnCheckpoint(
+  appPath: string,
+  commit: string,
+  chatId: number,
+  messageId: number,
+): Promise<boolean> {
+  const result = await execGit(
+    ["show", "-s", "--format=%B", commit, "--"],
+    appPath,
+  );
+  if (result.exitCode !== 0) return false;
+  const origin = parseDyadCommitTrailers(result.stdout);
+  return origin.chatId === chatId && origin.turnMessageIds.includes(messageId);
 }
 
 const COMMIT_LISTED_FILES = 15;
@@ -430,9 +490,12 @@ export function buildIsolatedTurnCommitMessage({
   preCommitRan,
   preCommitPassed,
   preCommitSawFinalEdits = true,
+  committedInTurn = false,
 }: {
   summary?: string;
   changedFiles: readonly string[];
+  /** The turn's edits were committed during the turn, not by this commit. */
+  committedInTurn?: boolean;
   chatId: number;
   messageId: number;
   branch: string;
@@ -443,7 +506,10 @@ export function buildIsolatedTurnCommitMessage({
   preCommitSawFinalEdits?: boolean;
 }): string {
   const subject = oneLine(
-    summary || `(${changedFiles.length} files changed)`,
+    summary ||
+      (committedInTurn
+        ? "(changes committed during this turn)"
+        : `(${changedFiles.length} files changed)`),
     120,
   );
   // Each path on one line: a file name containing a newline must not be
@@ -467,7 +533,13 @@ export function buildIsolatedTurnCommitMessage({
   return [
     subject,
     "",
-    `Changed: ${changedFiles.length > 0 ? `${listed}${more}` : "no files"}`,
+    `Changed: ${
+      committedInTurn
+        ? "committed during this turn"
+        : changedFiles.length > 0
+          ? `${listed}${more}`
+          : "no files"
+    }`,
     `Checks: ${checks}`,
     "",
     `Dyad-Chat: ${chatId}`,

@@ -290,6 +290,10 @@ export function useStreamChat({
       hasChatId && chatId !== undefined
         ? (streamState?.queuePaused ?? false)
         : false,
+    isReviewBarrierActive:
+      hasChatId && chatId !== undefined
+        ? (streamState?.reviewBarrierActive ?? false)
+        : false,
     pauseQueue: useCallback(() => {
       if (chatId === undefined) return;
       void chatStreamManager
@@ -301,6 +305,16 @@ export function useStreamChat({
       void chatStreamManager
         .dispatchQueueEvent(chatId, { type: "RESUME_QUEUE" }, queueRevision)
         .catch(showError);
+    }, [chatId, chatStreamManager, queueRevision]),
+    // Sent without a user action, by every window showing the chat, so losing
+    // to another window or to main is expected and must not show an error.
+    clearEmptyQueuePause: useCallback(() => {
+      if (chatId === undefined) return;
+      void chatStreamManager
+        .dispatchQueueEvent(chatId, { type: "RESUME_QUEUE" }, queueRevision)
+        .catch((error) => {
+          console.warn("[chat-stream] Automatic queue resume failed", error);
+        });
     }, [chatId, chatStreamManager, queueRevision]),
     resumeQueue: useCallback(() => {
       if (chatId === undefined) return;

@@ -195,7 +195,8 @@ export function ChatInput({ chatId }: { chatId?: number }) {
     reorderQueuedMessages,
     isPaused,
     pauseQueue,
-    clearPauseOnly,
+    isReviewBarrierActive,
+    clearEmptyQueuePause,
     resumeQueue,
   } = useStreamChat();
   const { isCancellationRequested, requestCancellation } =
@@ -452,23 +453,26 @@ export function ChatInput({ chatId }: { chatId?: number }) {
   // Auto-clear pause state when queue becomes empty (Users expect that deleting
   // all queued messages returns them to normal send mode). Keep the
   // authoritative Stop policy until cancellation settles so a late submission
-  // admitted by the stream machine cannot land in an unpaused queue.
+  // admitted by the stream machine cannot land in an unpaused queue. Main also
+  // pauses an empty queue for automatic review and releases it when that ends.
 
   useEffect(() => {
     if (
       chatId &&
       isPaused &&
       queuedMessages.length === 0 &&
-      !isCancellationRequested
+      !isCancellationRequested &&
+      !isReviewBarrierActive
     ) {
-      clearPauseOnly();
+      clearEmptyQueuePause();
     }
   }, [
     chatId,
     isPaused,
     queuedMessages.length,
     isCancellationRequested,
-    clearPauseOnly,
+    isReviewBarrierActive,
+    clearEmptyQueuePause,
   ]);
 
   // Queue management handlers

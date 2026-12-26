@@ -450,6 +450,44 @@ describe("main-hosted chat stream terminal projection", () => {
     });
   });
 
+  it("still releases the queue when another turn ends during a review", () => {
+    const reviewing: ChatStreamHostState = {
+      ...streamingState(),
+      queuePaused: true,
+      reviewBarrier: {
+        phase: "reviewing",
+        threadId: null,
+        resumeQueueOnRelease: true,
+      },
+    };
+    const ended = appliedState(reviewing, {
+      type: "STREAM_ENDED",
+      intentId: intent.intentId,
+      invocationRef,
+      targetAppId: 3,
+      response: {
+        chatId: 7,
+        invocationRef,
+        updatedFiles: true,
+        pausePromptQueue: true,
+        reviewBarrierRequested: true,
+      },
+    });
+    const finalized = appliedState(ended, {
+      type: "QUEUE_MUTATED",
+      queueRevision: 2,
+      paused: true,
+      entries: [],
+    });
+
+    expect(
+      transitionChatStreamHost(finalized, {
+        type: "REVIEW_BARRIER_RESULT",
+        outcome: "released",
+      }),
+    ).toMatchObject({ commands: [{ type: "resume-after-review" }] });
+  });
+
   it("preserves a user-paused queue when a review barrier releases", () => {
     const alreadyPaused = {
       ...streamingState(),

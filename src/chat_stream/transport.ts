@@ -344,6 +344,8 @@ export const ChatStreamRemoteSnapshotSchema = z
     queueRevision: expectedQueueRevision,
     queuePaused: z.boolean(),
     queuePauseReason: z.enum(["stop", "manual", "step-limit"]).nullable(),
+    /** True while main owns an automatic review and the queue pause it needs. */
+    reviewBarrierActive: z.boolean(),
     queue: z.array(ChatQueueEntrySchema),
     stopPolicyVersion: z.number().int().nonnegative(),
     capabilities: z
@@ -413,6 +415,7 @@ export function unavailableChatStreamSnapshot(
     queueRevision: 0,
     queuePaused: false,
     queuePauseReason: null,
+    reviewBarrierActive: false,
     queue: [],
     stopPolicyVersion: 0,
     capabilities: {

@@ -255,6 +255,27 @@ describe("useStreamChat main-owned queue", () => {
     expect(mocks.showError).toHaveBeenCalledWith(rejection);
   });
 
+  it("hides a lost automatic resume but reports one the user requested", async () => {
+    const conflict = new Error("Chat queue changed in another window");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mocks.dispatchQueueEvent.mockRejectedValue(conflict);
+    const { Wrapper } = makeWrapper();
+    const { result } = renderHook(() => useStreamChat(), { wrapper: Wrapper });
+
+    await act(async () => result.current.clearEmptyQueuePause());
+    expect(mocks.dispatchQueueEvent).toHaveBeenCalledExactlyOnceWith(
+      CHAT_ID,
+      { type: "RESUME_QUEUE" },
+      7,
+    );
+    expect(warn).toHaveBeenCalledOnce();
+    expect(mocks.showError).not.toHaveBeenCalled();
+
+    await act(async () => result.current.resumeQueue());
+    expect(mocks.showError).toHaveBeenCalledExactlyOnceWith(conflict);
+    warn.mockRestore();
+  });
+
   it("does not rebuild queued attachments when the queue is unchanged", () => {
     const { Wrapper } = makeWrapper();
     mocks.streamState.current.queue = [

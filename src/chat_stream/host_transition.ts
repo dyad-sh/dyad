@@ -686,7 +686,11 @@ function transitionHost(
               ? {
                   phase: "reviewing" as const,
                   threadId: null,
-                  resumeQueueOnRelease: !state.queuePaused,
+                  // A turn can finish while an earlier review still holds the
+                  // queue. That pause is ours to release, not the user's.
+                  resumeQueueOnRelease:
+                    !state.queuePaused ||
+                    state.reviewBarrier.resumeQueueOnRelease,
                 }
               : state.reviewBarrier;
         const reviewCommands: ChatStreamHostCommand[] = isRemediation

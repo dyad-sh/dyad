@@ -1390,6 +1390,76 @@ describe("main-hosted chat stream actor", () => {
     await host.dispose();
   });
 
+  it("tells every window when a review owns an empty queue's pause", async () => {
+    let finishReview: (result: { outcome: string }) => void = () => undefined;
+    review.runAutoReviewBarrier.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishReview = resolve;
+        }),
+    );
+    const clock = createFakeClock();
+    const host = new ActorHost({
+      placement: "main",
+      clock,
+      ids: createSequentialIdSource(),
+    });
+    const manifest = createRemoteMachineManifest([chatStreamDefinition]);
+    const windows = new TwoWindowHarness();
+    const transport = new RemoteMachineTransport({
+      host,
+      manifest,
+      windows: windows.registry,
+      clock,
+    });
+    const duplex = new FakeDuplexRemoteTransport(transport, manifest, windows);
+    const clients = [duplex.connect(), duplex.connect()].map(
+      (connection) =>
+        new RemoteMachineClient(connection, createSequentialIdSource()),
+    );
+    const actors = clients.map((client) => {
+      client.start();
+      return client.actor(chatStreamClientDefinition, chatStreamKey(7));
+    });
+    const releases = actors.map((actor) => actor.subscribe(() => undefined));
+    await Promise.all(actors.map((actor) => actor.resync()));
+    await actors[0].dispatch({ type: "SUBMIT", intent: turn("review") });
+    await flush();
+
+    persisted.paused = true;
+    execution.observers.get("review")?.onEnd?.({
+      chatId: 7,
+      invocationRef: turn("review").invocationRef,
+      updatedFiles: true,
+      pausePromptQueue: true,
+      reviewBarrierRequested: true,
+    });
+    await vi.waitFor(() => {
+      for (const actor of actors) {
+        expect(actor.getSnapshot()).toMatchObject({
+          queue: [],
+          queuePaused: true,
+          reviewBarrierActive: true,
+        });
+      }
+    });
+
+    finishReview({ outcome: "released" });
+    await vi.waitFor(() => {
+      for (const actor of actors) {
+        expect(actor.getSnapshot()).toMatchObject({
+          queuePaused: false,
+          reviewBarrierActive: false,
+        });
+      }
+    });
+
+    for (const release of releases) release();
+    for (const client of clients) client.dispose();
+    await transport.dispose();
+    await host.dispose();
+  });
+
   it("runs review remediation and verification without a renderer callback", async () => {
     review.runAutoReviewBarrier
       .mockResolvedValueOnce({

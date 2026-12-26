@@ -86,6 +86,7 @@ function projectSnapshot(
     queueRevision: state.queueRevision,
     queuePaused: state.queuePaused,
     queuePauseReason: state.queuePauseReason,
+    reviewBarrierActive: state.reviewBarrier.phase !== "idle",
     queue: [...state.queue],
     stopPolicyVersion: state.stopPolicyVersion,
     capabilities: {

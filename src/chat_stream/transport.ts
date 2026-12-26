@@ -304,6 +304,7 @@ export const ChatStreamHostEventSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("REVIEW_BARRIER_RESULT"),
+      reviewRun: z.number().int().nonnegative().optional(),
       outcome: z.enum([
         "released",
         "skipped",
@@ -319,6 +320,8 @@ export const ChatStreamHostEventSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("REVIEW_BARRIER_FAILED"),
+      /** Absent when the failure is not from a review run. */
+      reviewRun: z.number().int().nonnegative().optional(),
       error: z.string(),
     })
     .strict(),

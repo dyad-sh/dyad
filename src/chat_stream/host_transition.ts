@@ -12,6 +12,7 @@ import type { ChatStreamWireEvent } from "./transport";
 export type ChatStreamHostIgnoreReason =
   | "stale-invocation"
   | "queue-revision-conflict"
+  | "stale-review"
   | "not-cancellable"
   | "not-active"
   | "invalid-host-event";
@@ -46,6 +47,7 @@ export function initialChatStreamHostState(input?: {
       threadId: null,
       resumeQueueOnRelease: false,
     },
+    latestReviewRun: 0,
   };
 }
 
@@ -170,6 +172,13 @@ export function transitionChatStreamHost(
       (command) => command.type !== "dispatch-next",
     ),
   };
+}
+
+function isOlderReview(
+  state: ChatStreamHostState,
+  reviewRun: number | undefined,
+): boolean {
+  return reviewRun !== undefined && reviewRun < state.latestReviewRun;
 }
 
 function transitionHost(
@@ -693,11 +702,18 @@ function transitionHost(
                     state.reviewBarrier.resumeQueueOnRelease,
                 }
               : state.reviewBarrier;
+        const nextReviewRun = state.latestReviewRun + 1;
         const reviewCommands: ChatStreamHostCommand[] = isRemediation
           ? pausedByStepLimit
             ? []
             : completion?.outcome === "completed"
-              ? [{ type: "run-review-barrier", verification: true }]
+              ? [
+                  {
+                    type: "run-review-barrier",
+                    reviewRun: nextReviewRun,
+                    verification: true,
+                  },
+                ]
               : [
                   {
                     type: "fail-review-remediation",
@@ -708,7 +724,13 @@ function transitionHost(
             ? pausedByStepLimit
               ? []
               : completion?.outcome === "completed"
-                ? [{ type: "run-review-barrier", verification: true }]
+                ? [
+                    {
+                      type: "run-review-barrier",
+                      reviewRun: nextReviewRun,
+                      verification: true,
+                    },
+                  ]
                 : state.reviewBarrier.threadId
                   ? [
                       {
@@ -721,6 +743,7 @@ function transitionHost(
               ? [
                   {
                     type: "run-review-barrier",
+                    reviewRun: nextReviewRun,
                     verification: false,
                     autoFixPolicy:
                       event.entries.length > 0
@@ -771,6 +794,11 @@ function transitionHost(
           queuePauseReason,
           queue: event.entries,
           pendingQueueMutationId,
+          latestReviewRun: reviewCommands.some(
+            (command) => command.type === "run-review-barrier",
+          )
+            ? nextReviewRun
+            : state.latestReviewRun,
           // The user now owns the pause, so a review ending must not lift it.
           reviewBarrier:
             event.mutationId !== undefined &&
@@ -834,6 +862,14 @@ function transitionHost(
         state.reviewBarrier.phase !== "verifying"
       ) {
         return ignore(state, "invalid-host-event");
+      }
+      // Only the newest review may release the queue. Findings still count.
+      if (
+        isOlderReview(state, event.reviewRun) &&
+        event.outcome !== "fix_required" &&
+        event.outcome !== "verification_failed"
+      ) {
+        return ignore(state, "stale-review");
       }
       if (event.outcome === "waiting") {
         return {
@@ -906,6 +942,9 @@ function transitionHost(
     case "REVIEW_BARRIER_FAILED":
       if (state.reviewBarrier.phase === "idle") {
         return ignore(state, "invalid-host-event");
+      }
+      if (isOlderReview(state, event.reviewRun)) {
+        return ignore(state, "stale-review");
       }
       return {
         kind: "applied",

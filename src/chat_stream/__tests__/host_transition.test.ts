@@ -489,6 +489,41 @@ describe("main-hosted chat stream terminal projection", () => {
   });
 
   it.each([
+    { type: "REVIEW_BARRIER_RESULT", reviewRun: 1, outcome: "released" },
+    { type: "REVIEW_BARRIER_RESULT", reviewRun: 1, outcome: "skipped" },
+    { type: "REVIEW_BARRIER_RESULT", reviewRun: 1, outcome: "waiting" },
+    { type: "REVIEW_BARRIER_FAILED", reviewRun: 1, error: "failed" },
+  ] as const)(
+    "holds the queue for the newest review when an older one ends: %o",
+    (olderReviewEnds) => {
+      const newestReviewing: ChatStreamHostState = {
+        ...initialChatStreamHostState(),
+        queuePaused: true,
+        latestReviewRun: 2,
+        reviewBarrier: {
+          phase: "reviewing",
+          threadId: null,
+          resumeQueueOnRelease: true,
+        },
+      };
+
+      expect(
+        transitionChatStreamHost(newestReviewing, olderReviewEnds),
+      ).toMatchObject({
+        kind: "ignored",
+        reason: "stale-review",
+        state: newestReviewing,
+      });
+      expect(
+        transitionChatStreamHost(newestReviewing, {
+          ...olderReviewEnds,
+          reviewRun: 2,
+        }),
+      ).toMatchObject({ commands: [{ type: "resume-after-review" }] });
+    },
+  );
+
+  it.each([
     { when: "while the next turn is running", nextTurnEnds: false },
     { when: "after the next turn requests a review", nextTurnEnds: true },
   ])(

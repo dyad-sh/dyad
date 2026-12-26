@@ -1460,6 +1460,79 @@ describe("main-hosted chat stream actor", () => {
     await host.dispose();
   });
 
+  it("holds queued prompts until the newest overlapping review ends", async () => {
+    const finishReviews: Array<(result: { outcome: string }) => void> = [];
+    review.runAutoReviewBarrier.mockImplementation(
+      () => new Promise((resolve) => finishReviews.push(resolve)),
+    );
+    const clock = createFakeClock();
+    const host = new ActorHost({
+      placement: "main",
+      clock,
+      ids: createSequentialIdSource(),
+    });
+    const manifest = createRemoteMachineManifest([chatStreamDefinition]);
+    const windows = new TwoWindowHarness();
+    const transport = new RemoteMachineTransport({
+      host,
+      manifest,
+      windows: windows.registry,
+      clock,
+    });
+    const duplex = new FakeDuplexRemoteTransport(transport, manifest, windows);
+    const client = new RemoteMachineClient(
+      duplex.connect(),
+      createSequentialIdSource(),
+    );
+    client.start();
+    const actor = client.actor(chatStreamClientDefinition, chatStreamKey(7));
+    const release = actor.subscribe(() => undefined);
+    await actor.resync();
+    const endTurn = (id: string) =>
+      execution.observers.get(id)?.onEnd?.({
+        chatId: 7,
+        invocationRef: turn(id).invocationRef,
+        updatedFiles: true,
+        pausePromptQueue: true,
+        reviewBarrierRequested: true,
+      });
+
+    await actor.dispatch({ type: "SUBMIT", intent: turn("first") });
+    await flush();
+    await actor.dispatch({ type: "SUBMIT", intent: turn("queued") });
+    await flush();
+    persisted.paused = true;
+    endTurn("first");
+    await vi.waitFor(() => expect(finishReviews).toHaveLength(1));
+
+    await actor.dispatch({ type: "SUBMIT", intent: turn("second") });
+    await vi.waitFor(() =>
+      expect(execution.observers.has("second")).toBe(true),
+    );
+    endTurn("second");
+    await vi.waitFor(() => expect(finishReviews).toHaveLength(2));
+
+    finishReviews[0]({ outcome: "released" });
+    await flush();
+    await actor.resync();
+    expect(actor.getSnapshot()).toMatchObject({
+      queuePaused: true,
+      reviewBarrierActive: true,
+    });
+    expect(execution.observers.has("queued")).toBe(false);
+
+    finishReviews[1]({ outcome: "released" });
+    await vi.waitFor(() =>
+      expect(execution.observers.has("queued")).toBe(true),
+    );
+    expect(actor.getSnapshot().queuePaused).toBe(false);
+
+    release();
+    client.dispose();
+    await transport.dispose();
+    await host.dispose();
+  });
+
   it("runs review remediation and verification without a renderer callback", async () => {
     review.runAutoReviewBarrier
       .mockResolvedValueOnce({

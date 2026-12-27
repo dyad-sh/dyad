@@ -224,6 +224,23 @@ function markImplementerDelivered(ctx: AgentContext, threadId: string): void {
   }
 }
 
+/**
+ * Adds recovery guidance to this turn's stopped Implementers and records that
+ * the root model has seen them. Threads from earlier turns stay unchanged.
+ */
+function summariesForRoot(
+  ctx: AgentContext,
+  summaries: SubagentThreadSummary[],
+) {
+  return summaries.map((summary) => {
+    if (!ctx.spawnedImplementerThreadIds?.includes(summary.id)) return summary;
+    const guidance = implementerRecoveryGuidance(summary.status);
+    if (!guidance) return summary;
+    markImplementerDelivered(ctx, summary.id);
+    return { ...summary, guidance };
+  });
+}
+
 export const spawnAgentTool: ToolDefinition<
   z.infer<typeof spawnFallbackSchema>
 > = {
@@ -378,7 +395,7 @@ export const listAgentsTool: ToolDefinition<{}> = {
   subagentOnly: true,
   isEnabled: canUseAdvancedSubagentTools,
   execute: async (_args, ctx) =>
-    JSON.stringify(await listSubagents(ctx.chatId)),
+    JSON.stringify(summariesForRoot(ctx, await listSubagents(ctx.chatId))),
 };
 
 export const waitAgentsTool: ToolDefinition<z.infer<typeof threadIdsSchema>> = {
@@ -398,16 +415,7 @@ export const waitAgentsTool: ToolDefinition<z.infer<typeof threadIdsSchema>> = {
       args.thread_ids,
       ctx.abortSignal,
     );
-    return JSON.stringify(
-      summaries.map((summary) => {
-        if (summary.persona !== "implementer") return summary;
-        markImplementerDelivered(ctx, summary.id);
-        return {
-          ...summary,
-          guidance: implementerRecoveryGuidance(summary.status),
-        };
-      }),
-    );
+    return JSON.stringify(summariesForRoot(ctx, summaries));
   },
 };
 
@@ -423,6 +431,8 @@ export const cancelAgentTool: ToolDefinition<{ thread_id: string }> = {
   isEnabled: canUseAdvancedSubagentTools,
   execute: async (args, ctx) => {
     await cancelSubagent(ctx.chatId, args.thread_id);
+    // The root model chose to stop this thread, so it already knows.
+    markImplementerDelivered(ctx, args.thread_id);
     return "Cancellation requested.";
   },
 };

@@ -218,7 +218,7 @@ export interface AgentContext {
   spawnedSubagentThreadIds?: string[];
   /** Implementer children that must finish before root deploy/commit. */
   spawnedImplementerThreadIds?: string[];
-  /** Implementers whose latest result was returned to the root model. */
+  /** Implementers the root model saw stop, or stopped itself, this turn. */
   deliveredImplementerThreadIds?: string[];
   /** Successfully cancelled Implementers whose preserved edits need a warning. */
   cancelledImplementerNames?: string[];

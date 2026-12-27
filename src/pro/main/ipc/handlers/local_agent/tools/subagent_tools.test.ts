@@ -4,7 +4,7 @@ import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 const subagentManagerMocks = vi.hoisted(() => ({
   cancelSubagent: vi.fn(async () => {}),
   followupSubagent: vi.fn(async () => "explorer" as "explorer" | "implementer"),
-  listSubagents: vi.fn(async () => []),
+  listSubagents: vi.fn(async () => [] as any[]),
   sendSubagentMessage: vi.fn(async () => {}),
   spawnModelSubagent: vi.fn(async () => "explorer-1"),
   updateSubagentActivity: vi.fn(async () => {}),
@@ -478,7 +478,49 @@ describe("spawn_agent schema", () => {
     subagentManagerMocks.waitForSubagents.mockResolvedValueOnce([
       { id: "implementer-1", persona: "implementer", status: "failed" },
     ]);
-    await waitAgentsTool.execute({ thread_ids: ["implementer-1"] }, ctx);
+    const result = await waitAgentsTool.execute(
+      { thread_ids: ["implementer-1"] },
+      ctx,
+    );
+    expect(JSON.parse(result)).toEqual([
+      expect.objectContaining({
+        status: "failed",
+        guidance: expect.stringContaining("inspect the complete diff"),
+      }),
+    ]);
+    expect(ctx.deliveredImplementerThreadIds).toEqual(["implementer-1"]);
+  });
+
+  it("marks only this turn's stopped Implementers delivered when listed", async () => {
+    subagentManagerMocks.listSubagents.mockResolvedValueOnce([
+      { id: "failed-now", persona: "implementer", status: "failed" },
+      { id: "running-now", persona: "implementer", status: "running" },
+      { id: "failed-earlier", persona: "implementer", status: "failed" },
+    ]);
+    const ctx = {
+      chatId: 7,
+      spawnedImplementerThreadIds: ["failed-now", "running-now"],
+    } as unknown as AgentContext;
+
+    const listed = JSON.parse(await listAgentsTool.execute({}, ctx));
+
+    expect(ctx.deliveredImplementerThreadIds).toEqual(["failed-now"]);
+    expect(
+      listed.map((summary: { guidance?: string }) => Boolean(summary.guidance)),
+    ).toEqual([true, false, false]);
+  });
+
+  it("marks an Implementer delivered only after the root cancels it", async () => {
+    const ctx = { chatId: 7 } as unknown as AgentContext;
+    subagentManagerMocks.cancelSubagent.mockRejectedValueOnce(
+      new Error("cancel failed"),
+    );
+    await expect(
+      cancelAgentTool.execute({ thread_id: "implementer-1" }, ctx),
+    ).rejects.toThrow("cancel failed");
+    expect(ctx.deliveredImplementerThreadIds).toBeUndefined();
+
+    await cancelAgentTool.execute({ thread_id: "implementer-1" }, ctx);
     expect(ctx.deliveredImplementerThreadIds).toEqual(["implementer-1"]);
   });
 

@@ -657,7 +657,7 @@ export function buildImplementerOutcomeNotices(
   const notices: string[] = [];
   if (failedImplementerDetails) {
     notices.push(
-      `<dyad-status title="Implementer failed" state="warning">${escapeXmlContent(`Did not finish:\n${failedImplementerDetails}\n\nIts partial edits may remain in the app. The root agent was told about the failure and remains responsible for reviewing the final diff.`)}</dyad-status>`,
+      `<dyad-status title="Implementer failed" state="warning">${escapeXmlContent(`Did not finish:\n${failedImplementerDetails}\n\nPartial edits may remain in the app. The root agent was told about the failure and remains responsible for reviewing the final diff.`)}</dyad-status>`,
     );
   }
   if (partialImplementerNames.length > 0) {

@@ -141,6 +141,8 @@ describe("concurrent Local Agent writers (integration)", () => {
     // Stopping one Implementer must not discard its root turn's own work.
     expect(stalledResult.event("chat:response:error")).toBeUndefined();
     expect((await latestImplementer(stalledChatId))?.status).toBe("cancelled");
+    expect(harness.appFileExists("src/concurrent/root-a.ts")).toBe(true);
+    expect(harness.appFileExists("src/concurrent/sidekick-a.ts")).toBe(true);
     const stalledAssistant = (await assistantMessages(stalledChatId)).at(-1);
     expect(stalledAssistant?.content).toContain(
       'title="Implementer cancelled"',

@@ -1070,6 +1070,49 @@ it("shows a failed Claude Code result in the chat error", async () => {
   );
 });
 
+it.each([
+  [
+    "does not pause a finished turn whose num_turns passes the limit",
+    { is_error: false, subtype: "success", num_turns: 212 },
+    false,
+  ],
+  [
+    "pauses when the CLI stops at its turn limit",
+    { is_error: true, subtype: "error_max_turns", num_turns: 26 },
+    true,
+  ],
+])("%s", async (_name, result, paused) => {
+  calls.run.mockImplementationOnce(async (turn) => {
+    await turn.onEvent({
+      type: "system",
+      subtype: "init",
+      tools: turn.dyadTools,
+      mcp_servers: [{ name: "dyad", status: "connected" }],
+    });
+    await turn.onEvent({
+      type: "stream_event",
+      event: { delta: { type: "text_delta", text: "Answer" } },
+    });
+    await turn.onEvent({ type: "result", ...result });
+  });
+  const chatId = await ipc.chat.createChat({
+    appId: harness.appId,
+    initialChatMode: "local-agent",
+  });
+  const stream = await harness.streamChat("Reply briefly", { chatId });
+  expect(stream.event("chat:response:error")).toBeUndefined();
+  const assistant = await harness.db.query.messages.findFirst({
+    where: and(eq(messages.chatId, chatId), eq(messages.role, "assistant")),
+  });
+  expect(assistant?.content).toContain("Answer");
+  expect(assistant?.content.includes("<dyad-step-limit")).toBe(paused);
+  expect(JSON.stringify(stream.event("chat:response:end"))).toEqual(
+    paused
+      ? expect.stringContaining('"pausePromptQueue":true')
+      : expect.not.stringContaining('"pausePromptQueue":true'),
+  );
+});
+
 it("does not publish a cancelled Claude turn before owned work drains", async () => {
   let entered!: () => void;
   let release!: () => void;

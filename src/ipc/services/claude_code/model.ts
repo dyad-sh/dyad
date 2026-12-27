@@ -59,6 +59,10 @@ export class ClaudeCodeModel implements LanguageModelV3 {
   readonly provider = "claude-code";
   readonly supportedUrls = {};
   stepsExecuted = 0;
+  /** Whether the CLI stopped the last run at its turn limit. `stepsExecuted`
+   * can't answer this: it also counts each parallel tool call, while the limit
+   * counts model round trips. */
+  hitTurnLimit = false;
   private prepared = false;
   private usageId?: string;
   async prepare(signal: AbortSignal) {
@@ -420,16 +424,13 @@ export class ClaudeCodeModel implements LanguageModelV3 {
       await queue;
       this.stepsExecuted =
         typeof result?.num_turns === "number" ? result.num_turns : 1;
+      this.hitTurnLimit = result?.subtype === "error_max_turns";
       if (!started || !result)
         throw new DyadError(
           "Claude Code did not complete the turn",
           DyadErrorKind.External,
         );
-      if (
-        !stopAfterTool &&
-        result.is_error &&
-        result.subtype !== "error_max_turns"
-      ) {
+      if (!stopAfterTool && result.is_error && !this.hitTurnLimit) {
         const diagnostic =
           typeof result.result === "string"
             ? safeClaudeDiagnostic(result.result)

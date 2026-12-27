@@ -57,8 +57,12 @@ Add tests
     expect(extractSuggestedPrompts(content)).toEqual([]);
   });
 
-  it("returns nothing when an Implementer stopped early or was cancelled", () => {
-    for (const title of ["Implementer step limit", "Implementer cancelled"]) {
+  it("returns nothing when an Implementer failed, stopped early or was cancelled", () => {
+    for (const title of [
+      "Implementer failed",
+      "Implementer step limit",
+      "Implementer cancelled",
+    ]) {
       const content = `Done!\n<dyad-suggested-prompts>\nAdd a dark mode toggle\n</dyad-suggested-prompts>\n\n<dyad-status title="${title}" state="warning">Partial changes were preserved.</dyad-status>`;
       expect(extractSuggestedPrompts(content)).toEqual([]);
     }

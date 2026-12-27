@@ -18,7 +18,7 @@ export const MAX_SUGGESTED_PROMPT_CHARS = 120;
 // Blocks the agent appends after its reply when the turn did not fully
 // complete: a post-turn error such as a failed Supabase deploy, an error or
 // aborted status such as a tool call that failed before running, the step limit
-// pause, or an Implementer that stopped early or was cancelled.
+// pause, or an Implementer that failed, stopped early or was cancelled.
 function marksIncompleteTurn(block: Block): boolean {
   if (block.kind !== "custom-tag") return false;
   switch (block.tag) {
@@ -30,7 +30,7 @@ function marksIncompleteTurn(block: Block): boolean {
       return (
         block.attributes.state === "error" ||
         block.attributes.state === "aborted" ||
-        /^Implementer (?:step limit|cancelled)$/.test(
+        /^Implementer (?:step limit|cancelled|failed)$/.test(
           block.attributes.title ?? "",
         )
       );

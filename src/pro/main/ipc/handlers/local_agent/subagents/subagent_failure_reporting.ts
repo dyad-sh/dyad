@@ -10,6 +10,24 @@ export type ImplementerJoinSummary = SubagentThreadSummary & {
   latestActivity: SubagentActivity | null;
 };
 
+/**
+ * Whether the root turn may finish after an Implementer ended with this status,
+ * provided the status was returned to the root model so it could respond.
+ */
+export function canContinueAfterImplementer(
+  status: SubagentThreadSummary["status"],
+): boolean {
+  return status === "failed" || status === "cancelled";
+}
+
+/** Tells the root model what it still owes after an unsuccessful Implementer. */
+export function implementerRecoveryGuidance(
+  status: SubagentThreadSummary["status"],
+): string | undefined {
+  if (!canContinueAfterImplementer(status)) return undefined;
+  return "This Implementer did not finish, and any edits it made are still in the app. They will be committed when your turn ends. Before then, inspect the complete diff and either finish the work or revert what is incomplete, and tell the user what was not done.";
+}
+
 export interface ProjectedFailureText {
   displayText: string;
 }
@@ -51,6 +69,8 @@ export function buildImplementerFailureReport(
   threads: ImplementerJoinSummary[],
 ): {
   displayMessage: string;
+  /** One line per Implementer, without the heading. */
+  details: string;
   telemetryProperties: Record<string, number> | null;
 } {
   const displayLines = threads.map((thread) => {
@@ -93,6 +113,10 @@ export function buildImplementerFailureReport(
 
   return {
     displayMessage,
+    details: boundDisplayText(
+      displayLines.join("\n"),
+      MAX_IMPLEMENTER_FAILURE_REPORT_CHARS,
+    ),
     telemetryProperties:
       failedThreads.length === 0
         ? null

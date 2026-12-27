@@ -114,7 +114,10 @@ import {
   withTrackedMutation,
   type MutationActivityOwner,
 } from "./subagents/mutation_activity_tracker";
-import { buildImplementerFailureReport } from "./subagents/subagent_failure_reporting";
+import {
+  buildImplementerFailureReport,
+  canContinueAfterImplementer,
+} from "./subagents/subagent_failure_reporting";
 import { isImplementerSubagentEnabled } from "@/lib/autoSidekick";
 import { COMPLETED_PLANNING_QUESTIONNAIRE_RESULT_PREFIX } from "./tools/planning_questionnaire";
 
@@ -649,8 +652,14 @@ function isAttachmentAccessToolCall(toolName: string, input: unknown): boolean {
 export function buildImplementerOutcomeNotices(
   partialImplementerNames: string[],
   cancelledImplementerNames: string[],
+  failedImplementerDetails = "",
 ): string[] {
   const notices: string[] = [];
+  if (failedImplementerDetails) {
+    notices.push(
+      `<dyad-status title="Implementer failed" state="warning">${escapeXmlContent(`Did not finish:\n${failedImplementerDetails}\n\nIts partial edits may remain in the app. The root agent was told about the failure and remains responsible for reviewing the final diff.`)}</dyad-status>`,
+    );
+  }
   if (partialImplementerNames.length > 0) {
     notices.push(
       `<dyad-status title="Implementer step limit" state="warning">${escapeXmlContent(`Stopped after the model-step budget: ${partialImplementerNames.join(", ")}. Partial changes were preserved; the root agent remains responsible for reviewing the final diff and choosing appropriate verification.`)}</dyad-status>`,
@@ -2390,6 +2399,7 @@ export async function handleLocalAgentStream(
 
     const implementerThreadIds = ctx.spawnedImplementerThreadIds ?? [];
     const partialImplementerNames: string[] = [];
+    let failedImplementerDetails = "";
     if (abortController.signal.aborted) {
       await Promise.allSettled(
         spawnedSubagentThreadIds.map((threadId) =>
@@ -2417,10 +2427,35 @@ export async function handleLocalAgentStream(
             ...failureReport.telemetryProperties,
           });
         }
-        throw new DyadError(
-          failureReport.displayMessage,
-          DyadErrorKind.Precondition,
+        // The model already saw these results and could finish or revert the
+        // work, so ending the turn here would only discard what it did next.
+        const deliveredIds = ctx.deliveredImplementerThreadIds ?? [];
+        const canContinue = unsuccessful.every(
+          (thread) =>
+            canContinueAfterImplementer(thread.status) &&
+            deliveredIds.includes(thread.id),
         );
+        if (!canContinue) {
+          throw new DyadError(
+            failureReport.displayMessage,
+            DyadErrorKind.Precondition,
+          );
+        }
+        const failed = unsuccessful.filter(
+          (thread) => thread.status === "failed",
+        );
+        if (failed.length > 0) {
+          failedImplementerDetails =
+            buildImplementerFailureReport(failed).details;
+        }
+        for (const thread of unsuccessful) {
+          if (
+            thread.status === "cancelled" &&
+            !cancelledImplementerNames.includes(thread.taskName)
+          ) {
+            cancelledImplementerNames.push(thread.taskName);
+          }
+        }
       }
       partialImplementerNames.push(
         ...implementers
@@ -2464,6 +2499,7 @@ export async function handleLocalAgentStream(
     const implementerOutcomeNotices = buildImplementerOutcomeNotices(
       partialImplementerNames,
       cancelledImplementerNames,
+      failedImplementerDetails,
     );
     if (implementerOutcomeNotices.length > 0) {
       postTurnXmlParts.push(...implementerOutcomeNotices);

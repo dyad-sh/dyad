@@ -72,6 +72,7 @@ import {
 import { SUBAGENT_NONTERMINAL_STATUSES, subagentLifecycleState } from "./state";
 import type { SubagentLifecycleEvent } from "./transition";
 import type { ImplementerJoinSummary } from "./subagent_failure_reporting";
+import { REPORT_REQUEST, resolveImplementerReport } from "./implementer_report";
 
 export { SUBAGENT_NONTERMINAL_STATUSES } from "./state";
 
@@ -1476,7 +1477,8 @@ function assertFinalizationWaitActive(
  * Treating the same condition in a sub-agent as fatal threw away the parent's
  * entire turn — including work unrelated to the sub-agent — over a budget the
  * caller never set. Genuine failures still surface as "failed"/"cancelled" and
- * are still rejected here.
+ * are still rejected here; the root turn can continue past those only if its
+ * model was told about them (see canContinueAfterImplementer).
  */
 export function isAcceptableImplementerJoinStatus(status: string): boolean {
   return status === "completed" || status === "partial";
@@ -1793,7 +1795,7 @@ async function runModel(
   params: RunModelParams,
 ): Promise<{ text: string; hitStepLimit: boolean }> {
   assertPro(params.persona);
-  const claimedRootMessageIds = new Set<number>();
+  const claimedRootMessages = new Map<number, string>();
   const settings = await personaModelSettings(
     params.persona,
     params.chatId,
@@ -1802,7 +1804,7 @@ async function runModel(
   const modelInfo = await getModelClient(settings.selectedModel, settings);
   const history = await buildModelHistory(params.threadId, params.assignment);
   let streamError: unknown;
-  const result = streamText({
+  const modelOptions = {
     output: fastTextOutput(),
     model: modelInfo.modelClient.model,
     headers: getAiHeaders({
@@ -1822,8 +1824,15 @@ async function runModel(
       params.persona,
       params.systemPromptOverride,
     ),
-    messages: history,
     tools: params.tools,
+    onError: ({ error }: { error: unknown }) => {
+      streamError ??= error;
+    },
+    abortSignal: params.abortSignal,
+  };
+  const result = streamText({
+    ...modelOptions,
+    messages: history,
     prepareStep: async ({ messages: stepMessages }) => {
       assertPro(params.persona);
       const pending = await db.query.agentMessages.findMany({
@@ -1835,10 +1844,10 @@ async function runModel(
         orderBy: [asc(agentMessages.sequence)],
       });
       const newlyClaimed = pending.filter(
-        (message) => !claimedRootMessageIds.has(message.id),
+        (message) => !claimedRootMessages.has(message.id),
       );
       for (const message of newlyClaimed) {
-        claimedRootMessageIds.add(message.id);
+        claimedRootMessages.set(message.id, message.content);
       }
       return {
         messages: prepareSubagentStepMessages(
@@ -1847,11 +1856,7 @@ async function runModel(
         ),
       };
     },
-    onError: ({ error }) => {
-      streamError ??= error;
-    },
     stopWhen: stepCountIs(maxStepsFor(params.persona)),
-    abortSignal: params.abortSignal,
   });
   // Race aggregation against the abort signal. Actor-scoped cancellation in
   // cancelSubagent closes the exact generation and waits for its tracked
@@ -1861,11 +1866,11 @@ async function runModel(
     params.abortSignal,
   );
   if (streamError) throw streamError;
-  if (claimedRootMessageIds.size > 0) {
+  if (claimedRootMessages.size > 0) {
     await db
       .update(agentMessages)
       .set({ consumed: true })
-      .where(inArray(agentMessages.id, [...claimedRootMessageIds]));
+      .where(inArray(agentMessages.id, [...claimedRootMessages.keys()]));
   }
   await recordModelUsage(params.threadId, {
     inputTokens: usage.inputTokens ?? 0,
@@ -1875,10 +1880,39 @@ async function runModel(
       0,
     ),
   });
-  return {
-    text,
-    hitStepLimit: steps.length >= maxStepsFor(params.persona),
-  };
+  const maxSteps = maxStepsFor(params.persona);
+  if (params.persona !== "implementer") {
+    return { text, hitStepLimit: steps.length >= maxSteps };
+  }
+  return resolveImplementerReport({
+    stepTexts: steps.map((step) => step.text),
+    maxSteps,
+    requestReport: async () => {
+      assertPro(params.persona);
+      const { messages: responseMessages } = await result.response;
+      const reportResult = streamText({
+        ...modelOptions,
+        messages: prepareSubagentStepMessages(
+          [...history, ...responseMessages],
+          [...claimedRootMessages.values(), REPORT_REQUEST],
+        ),
+        // The tools stay declared because the history contains their calls.
+        toolChoice: "none",
+        stopWhen: stepCountIs(1),
+      });
+      const [report, reportUsage] = await raceWithAbort(
+        Promise.all([reportResult.text, reportResult.totalUsage]),
+        params.abortSignal,
+      );
+      if (streamError) throw streamError;
+      await recordModelUsage(params.threadId, {
+        inputTokens: reportUsage.inputTokens ?? 0,
+        outputTokens: reportUsage.outputTokens ?? 0,
+        toolCallCount: 0,
+      });
+      return report;
+    },
+  });
 }
 
 export function prepareSubagentStepMessages(

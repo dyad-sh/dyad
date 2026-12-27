@@ -428,6 +428,60 @@ describe("spawn_agent schema", () => {
     expect(ctx.spawnedImplementerThreadIds).toEqual(["implementer-1"]);
   });
 
+  it.each(["failed", "cancelled"])(
+    "returns a %s Implementer with recovery guidance and marks it delivered",
+    async (status) => {
+      subagentManagerMocks.spawnModelSubagent.mockResolvedValueOnce(
+        "implementer-1",
+      );
+      subagentManagerMocks.waitForSubagents.mockResolvedValueOnce([
+        { id: "implementer-1", status, result: null, error: "Stopped." },
+      ]);
+      const ctx = {
+        chatId: 7,
+        abortSignal: new AbortController().signal,
+        onXmlComplete: vi.fn(),
+      } as unknown as AgentContext;
+
+      const result = await spawnAgentTool.execute(
+        {
+          persona: "implementer",
+          task_name: "Update auth",
+          assignment: "Make the bounded authentication edit",
+          scope: ["src/auth.ts"],
+        },
+        ctx,
+      );
+
+      expect(JSON.parse(result)).toMatchObject({
+        status,
+        error: "Stopped.",
+        guidance: expect.stringContaining("inspect the complete diff"),
+      });
+      expect(ctx.deliveredImplementerThreadIds).toEqual(["implementer-1"]);
+    },
+  );
+
+  it("requires a follow-up's new result to be delivered again", async () => {
+    subagentManagerMocks.followupSubagent.mockResolvedValueOnce("implementer");
+    const ctx = {
+      chatId: 7,
+      deliveredImplementerThreadIds: ["implementer-1"],
+    } as unknown as AgentContext;
+
+    await followupTaskTool.execute(
+      { thread_id: "implementer-1", message: "Try again." },
+      ctx,
+    );
+    expect(ctx.deliveredImplementerThreadIds).toEqual([]);
+
+    subagentManagerMocks.waitForSubagents.mockResolvedValueOnce([
+      { id: "implementer-1", persona: "implementer", status: "failed" },
+    ]);
+    await waitAgentsTool.execute({ thread_ids: ["implementer-1"] }, ctx);
+    expect(ctx.deliveredImplementerThreadIds).toEqual(["implementer-1"]);
+  });
+
   it("keeps schema introspection safe when no spawn persona is enabled", () => {
     const schema = spawnAgentTool.getInputSchema?.({
       canUseExplorerSubagent: false,

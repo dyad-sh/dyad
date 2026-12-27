@@ -5750,6 +5750,63 @@ describe("handleLocalAgentStream", () => {
       );
     });
 
+    it.each([
+      { status: "failed", title: "Implementer failed" },
+      { status: "cancelled", title: "Implementer cancelled" },
+      // Losing Pro access still ends the turn, even if the model was told.
+      { status: "entitlement_revoked", title: null },
+    ])(
+      "handles a $status Implementer the root model was told about",
+      async ({ status, title }) => {
+        const { event, getMessagesByChannel } = createFakeEvent();
+        mockSettings = buildTestSettings({ enableDyadPro: true });
+        mockChatData = buildTestChat();
+        vi.mocked(buildAgentToolSet).mockImplementationOnce((ctx) => {
+          ctx.spawnedSubagentThreadIds?.push("implementer-1");
+          ctx.spawnedImplementerThreadIds?.push("implementer-1");
+          ctx.deliveredImplementerThreadIds = ["implementer-1"];
+          return {};
+        });
+        mockStreamResult = createFakeStream([
+          { type: "text-delta", text: "Finished it myself" },
+        ]);
+        mockSubagentManager.isAcceptableImplementerJoinStatus.mockReturnValue(
+          false,
+        );
+        mockSubagentManager.waitForOwnedSubagentsAndSealTurn.mockResolvedValue([
+          {
+            id: "implementer-1",
+            taskName: "Fix authentication",
+            status,
+            error: "Stopped early.",
+            latestActivity: null,
+          } as any,
+        ]);
+        vi.mocked(commitAllChanges).mockClear();
+
+        const succeeded = await handleLocalAgentStream(
+          event,
+          { chatId: 1, prompt: "test" },
+          new AbortController(),
+          {
+            placeholderMessageId: 10,
+            systemPrompt: "You are helpful",
+            dyadRequestId,
+          },
+        );
+
+        const errors = getMessagesByChannel("chat:response:error");
+        expect(succeeded).toBe(title !== null);
+        expect(errors).toHaveLength(title ? 0 : 1);
+        expect(commitAllChanges).toHaveBeenCalledTimes(title ? 1 : 0);
+        if (title) {
+          expect(
+            JSON.stringify(getMessagesByChannel("chat:response:chunk")),
+          ).toContain(title);
+        }
+      },
+    );
+
     it("reports a failed Implementer when no stored detail exists", async () => {
       const { event, getMessagesByChannel } = createFakeEvent();
       mockSettings = buildTestSettings({ enableDyadPro: true });

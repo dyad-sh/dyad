@@ -416,6 +416,17 @@ export const createResponsesHandler =
       if (disconnected || res.destroyed) return;
     }
 
+    if (localAgentTurn?.errorStatus) {
+      return res.status(localAgentTurn.errorStatus).json({
+        error: {
+          message: "Simulated model failure.",
+          type: "invalid_request_error",
+          param: null,
+          code: null,
+        },
+      });
+    }
+
     if (stream && localAgentTurn?.toolCalls?.length) {
       return streamResponsesToolCalls({
         res,
@@ -425,7 +436,9 @@ export const createResponsesHandler =
       });
     }
 
-    if (localAgentTurn?.text) messageContent = localAgentTurn.text;
+    if (localAgentTurn?.text !== undefined) {
+      messageContent = localAgentTurn.text;
+    }
 
     // Non-streaming response
     if (!stream) {

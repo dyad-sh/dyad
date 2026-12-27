@@ -138,8 +138,13 @@ describe("concurrent Local Agent writers (integration)", () => {
       secondIndependent,
     ]);
 
-    expect(stalledResult.event("chat:response:error")).toBeTruthy();
+    // Stopping one Implementer must not discard its root turn's own work.
+    expect(stalledResult.event("chat:response:error")).toBeUndefined();
     expect((await latestImplementer(stalledChatId))?.status).toBe("cancelled");
+    const stalledAssistant = (await assistantMessages(stalledChatId)).at(-1);
+    expect(stalledAssistant?.content).toContain(
+      'title="Implementer cancelled"',
+    );
     expect(secondIndependentResult.result).not.toBe("error");
     expect(
       secondIndependentResult.event("chat:response:error"),

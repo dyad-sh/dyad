@@ -10,7 +10,10 @@ export type ToolCall = {
 };
 
 export type Turn = {
-  /** Optional text content to output before tool calls */
+  /**
+   * Optional text content to output before tool calls. On the Responses API
+   * route, an empty string without tool calls ends the reply with no text.
+   */
   text?: string;
   /** Tool calls to execute in this turn */
   toolCalls?: ToolCall[];
@@ -21,6 +24,12 @@ export type Turn = {
    * keep a stream open long enough for tests to cancel it mid-flight.
    */
   delayMs?: number;
+  /**
+   * Fail this turn's request with this HTTP status. Only the Responses API
+   * route (used by Implementers) supports it. The AI SDK retries 429 and 5xx, so
+   * use a 4xx such as 400 to fail on the first attempt.
+   */
+  errorStatus?: number;
   /** Optional usage data to include in the final streaming chunk (for testing token-based features like compaction) */
   usage?: {
     prompt_tokens: number;

@@ -15,6 +15,7 @@ import {
   waitForSubagents,
 } from "../subagents/subagent_manager";
 import { normalizeMutationScope } from "../subagents/mutation_activity_tracker";
+import { implementerRecoveryGuidance } from "../subagents/subagent_failure_reporting";
 import {
   escapeXmlAttr,
   escapeXmlContent,
@@ -215,6 +216,14 @@ export function buildSubagentToolSet(
   );
 }
 
+/** Records that the root model has seen this Implementer's latest result. */
+function markImplementerDelivered(ctx: AgentContext, threadId: string): void {
+  ctx.deliveredImplementerThreadIds ??= [];
+  if (!ctx.deliveredImplementerThreadIds.includes(threadId)) {
+    ctx.deliveredImplementerThreadIds.push(threadId);
+  }
+}
+
 export const spawnAgentTool: ToolDefinition<
   z.infer<typeof spawnFallbackSchema>
 > = {
@@ -332,6 +341,8 @@ export const spawnAgentTool: ToolDefinition<
       if (!ctx.deliveredExplorerThreadIds.includes(threadId)) {
         ctx.deliveredExplorerThreadIds.push(threadId);
       }
+    } else {
+      markImplementerDelivered(ctx, threadId);
     }
     return JSON.stringify({
       threadId: subagent.id,
@@ -341,6 +352,11 @@ export const spawnAgentTool: ToolDefinition<
           ? subagent.result.report
           : null,
       error: subagent.error,
+      // Omitted from the JSON when the Implementer succeeded.
+      guidance:
+        args.persona === "implementer"
+          ? implementerRecoveryGuidance(subagent.status)
+          : undefined,
     });
   },
 };
@@ -382,7 +398,16 @@ export const waitAgentsTool: ToolDefinition<z.infer<typeof threadIdsSchema>> = {
       args.thread_ids,
       ctx.abortSignal,
     );
-    return JSON.stringify(summaries);
+    return JSON.stringify(
+      summaries.map((summary) => {
+        if (summary.persona !== "implementer") return summary;
+        markImplementerDelivered(ctx, summary.id);
+        return {
+          ...summary,
+          guidance: implementerRecoveryGuidance(summary.status),
+        };
+      }),
+    );
   },
 };
 
@@ -461,6 +486,11 @@ export const followupTaskTool: ToolDefinition<z.infer<typeof messageSchema>> = {
       if (!ctx.spawnedImplementerThreadIds.includes(args.thread_id)) {
         ctx.spawnedImplementerThreadIds.push(args.thread_id);
       }
+      // The follow-up produces a new result the root model has not seen yet.
+      ctx.deliveredImplementerThreadIds =
+        ctx.deliveredImplementerThreadIds?.filter(
+          (threadId) => threadId !== args.thread_id,
+        );
     }
     return "Follow-up queued durably.";
   },

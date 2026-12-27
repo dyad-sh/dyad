@@ -2390,13 +2390,9 @@ function assertPersonaEnabled(
       DyadErrorKind.Precondition,
     );
   }
-  if (
-    persona === "implementer" &&
-    !settings.enableImplementerSubagent &&
-    !implementerEnabledForTurn
-  ) {
+  if (persona === "implementer" && !implementerEnabledForTurn) {
     throw new DyadError(
-      "Implementer is disabled in Settings.",
+      "Implementer is unavailable for this turn.",
       DyadErrorKind.Precondition,
     );
   }

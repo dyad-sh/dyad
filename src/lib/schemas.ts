@@ -1,3 +1,4 @@
+import { getAutoSidekickRuntimeModel } from "./autoSidekick";
 import { z } from "zod";
 import { PagefileModeSchema } from "../shared/pagefile_telemetry";
 import {
@@ -821,6 +822,8 @@ export function migrateStoredSettings(
 
   return {
     ...activeSettings,
+    selectedModel: getAutoSidekickRuntimeModel(stored.selectedModel),
+    enableImplementerSubagent: false,
     selectedChatMode: migrateStoredChatMode(stored.selectedChatMode),
     defaultChatMode: migrateStoredChatMode(stored.defaultChatMode),
     enableChatEventNotifications:

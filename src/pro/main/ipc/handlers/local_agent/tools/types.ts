@@ -235,7 +235,7 @@ export interface AgentContext {
   onDeferredFunctionDelete?: (functionName: string) => void;
   /** Turn-scoped schema gates for root orchestration tools. */
   canUseExplorerSubagent?: boolean;
-  /** True when settings or the selected Auto Sidekick model enables it. */
+  /** Whether this turn allows a delegated writer. */
   canUseImplementerSubagent?: boolean;
   /** Whether root turns may manage and message existing child threads. */
   canUseAdvancedSubagentTools?: boolean;

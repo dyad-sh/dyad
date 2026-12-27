@@ -131,7 +131,9 @@ describe("local-agent default request (integration)", () => {
       (tool) => (tool.function?.name ?? tool.name) === "spawn_agent",
     );
     expect(JSON.stringify(spawnAgent)).toContain('"explorer"');
-    expect(JSON.stringify(spawnAgent)).toContain('"implementer"');
+    expect(JSON.stringify(spawnAgent).toLowerCase()).not.toContain(
+      "implementer",
+    );
     // Tool descriptions are masked by the harness, keeping the payload
     // snapshot-stable.
     for (const t of tools) {

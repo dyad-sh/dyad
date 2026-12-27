@@ -5,6 +5,8 @@
 // happy-dom integration setup; see rules/hybrid-testing.md.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/lib/implementer", () => ({ IMPLEMENTER_ENABLED: true }));
+
 const h = vi.hoisted(() => {
   process.env.NODE_ENV = "development";
   return { ipcHandlers: new Map() };
@@ -35,7 +37,6 @@ describe("concurrent Local Agent writers (integration)", () => {
       settings: {
         isTestMode: true,
         enableDyadPro: true,
-        enableImplementerSubagent: true,
         enableCodeExplorer: false,
         providerSettings: {
           auto: { apiKey: { value: "testdyadkey" } },

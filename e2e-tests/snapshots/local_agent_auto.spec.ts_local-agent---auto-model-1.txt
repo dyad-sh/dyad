@@ -547,7 +547,7 @@
       {
         "type": "function",
         "name": "spawn_agent",
-        "description": "Run a blocking depth-one Explorer or enabled Implementer sub-agent. The sub-agent returns its report before the tool call completes. Reviewer is user/application controlled and is never available here.",
+        "description": "Run a blocking depth-one Explorer sub-agent. The sub-agent returns its report before the tool call completes. Reviewer is user/application controlled and is never available here.",
         "parameters": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "type": "object",
@@ -566,7 +566,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 20000,
-              "description": "The assignment. For implementer tasks use the form GOAL / MUST HOLD / OUT OF SCOPE / DONE WHEN, where MUST HOLD lists every project rule the change could touch (access, scoping, invariants) or explains why none apply."
+              "description": "The exploration assignment."
             },
             "scope": {
               "default": [],

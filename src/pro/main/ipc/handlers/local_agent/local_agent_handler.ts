@@ -115,7 +115,7 @@ import {
   type MutationActivityOwner,
 } from "./subagents/mutation_activity_tracker";
 import { buildImplementerFailureReport } from "./subagents/subagent_failure_reporting";
-import { isImplementerSubagentEnabled } from "@/lib/autoSidekick";
+import { IMPLEMENTER_ENABLED } from "@/lib/implementer";
 import { COMPLETED_PLANNING_QUESTIONNAIRE_RESULT_PREFIX } from "./tools/planning_questionnaire";
 
 import type {
@@ -1197,7 +1197,7 @@ export async function handleLocalAgentStream(
       canUseImplementerSubagent:
         !buildMode &&
         isDyadProEnabled(settings) &&
-        isImplementerSubagentEnabled(settings) &&
+        IMPLEMENTER_ENABLED &&
         !readOnly &&
         !planModeOnly,
       canUseAdvancedSubagentTools:

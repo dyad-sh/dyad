@@ -114,16 +114,6 @@ export function SubagentSettings() {
         experimental
       />
       <SettingRow
-        id={SETTING_IDS.enableImplementerSubagent}
-        label="Allow Implementer sub-agent"
-        description="Allow one delegated writer to edit files within an explicit scope. Existing approvals still apply."
-        checked={!!settings.enableImplementerSubagent}
-        onCheckedChange={(checked) =>
-          updateSettings({ enableImplementerSubagent: checked })
-        }
-        experimental
-      />
-      <SettingRow
         id={SETTING_IDS.enableAdvancedSubagents}
         label="Advanced sub-agents"
         description="Let Agent list, wait for, cancel, and message existing sub-agent threads."

@@ -184,7 +184,7 @@ import {
   isTurboEditsV2Enabled,
 } from "@/lib/schemas";
 import { isFreeProModel } from "@/lib/freeProModel";
-import { isImplementerSubagentEnabled } from "@/lib/autoSidekick";
+import { IMPLEMENTER_ENABLED } from "@/lib/implementer";
 import {
   assertChatModeCompatibleWithModel,
   normalizeStoredChatMode,
@@ -2516,7 +2516,7 @@ ${componentSnippet}
         const implementerAvailable =
           selectedChatMode === "local-agent" &&
           isDyadProEnabled(settings) &&
-          isImplementerSubagentEnabled(settings);
+          IMPLEMENTER_ENABLED;
         const restartAppToolAvailable =
           settings.agentToolConsents?.["restart_app"] !== "never";
         const preCommitHookAvailable =

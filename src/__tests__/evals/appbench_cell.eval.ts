@@ -17,6 +17,13 @@ import { execSync } from "node:child_process";
 
 const RUN = process.env.APPBENCH_CELL === "1";
 
+// Keep historical writer benchmark cells reproducible outside the shipped app.
+vi.mock("@/lib/implementer", () => ({
+  IMPLEMENTER_ENABLED:
+    process.env.APPBENCH_IMPLEMENTER === "1" ||
+    process.env.APPBENCH_MODEL === "auto/auto-sidekick",
+}));
+
 const h = vi.hoisted(() => {
   process.env.NODE_ENV = "development";
   if (process.env.APPBENCH_CELL === "1") {
@@ -173,11 +180,6 @@ async function json(url: string, init?: RequestInit) {
       selectedModel: { provider: MODEL_PROVIDER, name: MODEL_NAME },
       settings: {
         enableDyadPro: true,
-        // Off by default so every other model column keeps measuring a single
-        // agent. isImplementerSubagentEnabled ORs this with isAutoSidekickModel,
-        // so auto-sidekick still gets its Implementer when this is false —
-        // setting it only ADDS the sub-agent to models that lack it.
-        enableImplementerSubagent: process.env.APPBENCH_IMPLEMENTER === "1",
         // Deep context stays ON (user decision): the electron mock's
         // utilityProcess shim forks the real worker bundle headless. Requires
         // dist/code_explorer_worker.js — run-cell.sh builds it if missing.

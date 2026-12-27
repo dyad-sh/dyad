@@ -51,7 +51,7 @@ import {
 import { hasSupabaseCredentialsForApp } from "@/supabase_admin/supabase_self_hosted_store";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import { resolveChatModeForTurn } from "./chat_mode_resolution";
-import { isImplementerSubagentEnabled } from "@/lib/autoSidekick";
+import { IMPLEMENTER_ENABLED } from "@/lib/implementer";
 import { estimateAgentToolTokens } from "@/pro/main/ipc/handlers/local_agent/tool_definitions";
 import { chatHasCompletedAppBlueprintQuestionnaire } from "@/pro/main/ipc/handlers/local_agent/local_agent_handler";
 import { getCachedMcpToolDefs } from "@/pro/main/ipc/handlers/local_agent/tools/mcp_type_defs";
@@ -135,7 +135,7 @@ export function registerTokenCountHandlers() {
         implementerAvailable:
           selectedChatMode === "local-agent" &&
           isDyadProEnabled(settings) &&
-          isImplementerSubagentEnabled(settings),
+          IMPLEMENTER_ENABLED,
         testingEnabled: !!chat.app?.testingEnabled,
         enableAppBlueprint,
         hasAppBlueprint,
@@ -254,7 +254,7 @@ export function registerTokenCountHandlers() {
         canUseImplementerSubagent:
           selectedChatMode === "local-agent" &&
           isDyadPro &&
-          isImplementerSubagentEnabled(settings),
+          IMPLEMENTER_ENABLED,
         mcpToolDefs,
         suggestablePlugins,
         canUseAdvancedSubagentTools:

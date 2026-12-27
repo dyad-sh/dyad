@@ -196,6 +196,8 @@ The Pro mode build settings (Web Access, Turbo Edits, Smart Context) are inside 
 
 Each parallel Playwright worker gets its own fake LLM server on port `FAKE_LLM_BASE_PORT + parallelIndex`. The base port constant lives in `e2e-tests/helpers/test-ports.ts` (not in `playwright.config.ts`) to avoid importing the Playwright config from test code.
 
+Use `PLAYWRIGHT_PARALLELISM=2 npm run e2e -- ...` to start two workers and both fake servers. Passing only `--workers=2` leaves the server count at one by default, so the second worker gets `ECONNREFUSED ::1:3501` during setup.
+
 When adding new test server URLs, update **both** the test fixtures (`e2e-tests/helpers/fixtures.ts`) and the Electron app source that consumes them. The app reads `process.env.FAKE_LLM_PORT` to build its `TEST_SERVER_BASE` URL — if you hardcode a port in app source, parallel workers will all hit the same server.
 
 For app features that fetch `api.dyad.sh` directly, add a test-only env override in app code and point it at the worker-specific fake server during E2E. Without that override, E2E tests cannot deterministically exercise both the remote-success and local-fallback paths.

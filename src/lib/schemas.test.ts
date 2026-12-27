@@ -127,6 +127,19 @@ describe("StoredUserSettingsSchema lastKnownPerformance", () => {
 });
 
 describe("migrateStoredSettings", () => {
+  it("retires Sidekick and disables previously enabled Implementers", () => {
+    const stored = StoredUserSettingsSchema.parse({
+      ...baseSettings,
+      selectedModel: { provider: "auto", name: "auto-sidekick" },
+      enableImplementerSubagent: true,
+      enableExplorerSubagent: true,
+    });
+    expect(migrateStoredSettings(stored)).toMatchObject({
+      selectedModel: { provider: "auto", name: "auto" },
+      enableImplementerSubagent: false,
+      enableExplorerSubagent: true,
+    });
+  });
   it("accepts and removes the deprecated native Git setting", () => {
     const stored = StoredUserSettingsSchema.parse({
       ...baseSettings,

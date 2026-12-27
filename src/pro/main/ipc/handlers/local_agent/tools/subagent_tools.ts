@@ -220,7 +220,7 @@ export const spawnAgentTool: ToolDefinition<
 > = {
   name: "spawn_agent",
   description:
-    "Run a blocking depth-one Explorer or enabled Implementer sub-agent. The sub-agent returns its report before the tool call completes. Reviewer is user/application controlled and is never available here.",
+    "Run a blocking depth-one Explorer sub-agent. The sub-agent returns its report before the tool call completes. Reviewer is user/application controlled and is never available here.",
   inputSchema: spawnFallbackSchema,
   getInputSchema: (ctx) => {
     const personas = [
@@ -239,6 +239,11 @@ export const spawnAgentTool: ToolDefinition<
               ],
             ),
       ...baseSpawnShape,
+      ...(!ctx.canUseImplementerSubagent && {
+        assignment: baseSpawnShape.assignment.describe(
+          "The exploration assignment.",
+        ),
+      }),
     });
   },
   defaultConsent: "always",

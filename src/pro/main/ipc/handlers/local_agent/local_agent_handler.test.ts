@@ -2070,11 +2070,11 @@ describe("handleLocalAgentStream", () => {
       ).toMatchObject({ updatedFiles: true });
     });
 
-    it("enables Implementer for Auto Sidekick when the experiment is off", async () => {
+    it("rejects legacy Auto Sidekick and Implementer opt-ins", async () => {
       const { event } = createFakeEvent();
       mockSettings = buildTestSettings({
         enableDyadPro: true,
-        enableImplementerSubagent: false,
+        enableImplementerSubagent: true,
         selectedModel: { provider: "auto", name: "auto-sidekick" },
       });
       mockChatData = buildTestChat();
@@ -2098,7 +2098,7 @@ describe("handleLocalAgentStream", () => {
         },
       );
 
-      expect(canUseImplementerSubagent).toBe(true);
+      expect(canUseImplementerSubagent).toBe(false);
     });
 
     it("propagates the advanced sub-agent setting to root tool context", async () => {

@@ -79,7 +79,6 @@ export { helpContracts, helpStreamContract } from "./help";
 export { capacitorContracts } from "./capacitor";
 export { contextContracts } from "./context";
 export { upgradeContracts } from "./upgrade";
-export { visualEditingContracts } from "./visual-editing";
 export { securityContracts } from "./security";
 export { miscContracts, miscEvents } from "./misc";
 export { freeAgentQuotaContracts } from "./free_agent_quota";
@@ -146,7 +145,6 @@ export { helpClient, helpStreamClient } from "./help";
 export { capacitorClient } from "./capacitor";
 export { contextClient } from "./context";
 export { upgradeClient } from "./upgrade";
-export { visualEditingClient } from "./visual-editing";
 export { securityClient } from "./security";
 export { miscClient, miscEventClient } from "./misc";
 export { freeAgentQuotaClient } from "./free_agent_quota";
@@ -443,13 +441,6 @@ export type { ContextPathResults, AppChatContext } from "./context";
 // Upgrade types
 export type { AppUpgrade } from "./upgrade";
 
-// Visual editing types
-export type {
-  VisualEditingChange,
-  ApplyVisualEditingChangesParams,
-  AnalyseComponentParams,
-} from "./visual-editing";
-
 // Security types
 export type { SecurityReviewResult } from "./security";
 
@@ -580,7 +571,6 @@ import { helpClient, helpStreamClient } from "./help";
 import { capacitorClient } from "./capacitor";
 import { contextClient } from "./context";
 import { upgradeClient } from "./upgrade";
-import { visualEditingClient } from "./visual-editing";
 import { securityClient } from "./security";
 import { miscClient, miscEventClient } from "./misc";
 import { freeAgentQuotaClient } from "./free_agent_quota";
@@ -669,7 +659,6 @@ export const ipc = {
   capacitor: capacitorClient,
   context: contextClient,
   upgrade: upgradeClient,
-  visualEditing: visualEditingClient,
   security: securityClient,
   misc: miscClient,
   freeAgentQuota: freeAgentQuotaClient,

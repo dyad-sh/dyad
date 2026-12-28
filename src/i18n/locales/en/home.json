@@ -483,25 +483,6 @@
       "editRulesDescription": "This allows you to add additional context about your project specifically for security reviews. This content is saved to the SECURITY_RULES.md file. This can help catch additional issues or avoid flagging issues that are not relevant for your app.",
       "securityRulesPlaceholder": "# SECURITY_RULES.md..."
     },
-    "visualEditing": {
-      "deselectComponent": "Deselect Component",
-      "styledDynamically": "This component is styled dynamically",
-      "margin": "Margin",
-      "horizontal": "Horizontal",
-      "vertical": "Vertical",
-      "padding": "Padding",
-      "border": "Border",
-      "width": "Width",
-      "radius": "Radius",
-      "color": "Color",
-      "backgroundColor": "Background Color",
-      "background": "Background",
-      "textStyle": "Text Style",
-      "fontSize": "Font Size",
-      "fontWeight": "Font Weight",
-      "fontFamily": "Font Family",
-      "textColor": "Text Color"
-    },
     "annotator": {
       "select": "Select",
       "draw": "Draw",

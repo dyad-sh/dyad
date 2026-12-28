@@ -1,17 +1,7 @@
-import { ComponentSelection, VisualEditingChange } from "@/ipc/types";
+import { ComponentSelection } from "@/ipc/types";
 import { atom } from "jotai";
 
 export const selectedComponentsPreviewAtom = atom<ComponentSelection[]>([]);
-
-export const visualEditingSelectedComponentAtom =
-  atom<ComponentSelection | null>(null);
-
-export const currentComponentCoordinatesAtom = atom<{
-  top: number;
-  left: number;
-  width: number;
-  height: number;
-} | null>(null);
 
 export const previewIframeRefAtom = atom<HTMLIFrameElement | null>(null);
 
@@ -20,7 +10,7 @@ export const previewIframeRefAtom = atom<HTMLIFrameElement | null>(null);
  * the iframe, or null when nothing is.
  *
  * Set only when a test run needs a page it can drive over CDP — the native view
- * cannot host component selection, the visual editor, the annotator, or console
+ * cannot host component selection, the annotator, or console
  * capture, so it is never offered as a way to browse the app. Deliberately
  * session-local rather than persisted: restarting Dyad always lands back on the
  * iframe.
@@ -55,9 +45,6 @@ export const previewNativeOverlayActiveAtom = atom(
 export const annotatorModeAtom = atom<boolean>(false);
 
 export const screenshotDataUrlAtom = atom<string | null>(null);
-export const pendingVisualChangesAtom = atom<Map<string, VisualEditingChange>>(
-  new Map(),
-);
 
 /**
  * Apps whose Neon migration banner was closed. Session-local on purpose: the

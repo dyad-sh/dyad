@@ -480,25 +480,6 @@
       "editRulesDescription": "Vous pouvez ajouter ici du contexte supplémentaire sur votre projet, spécifiquement pour les analyses de sécurité. Ce contenu est enregistré dans le fichier SECURITY_RULES.md. Cela peut aider à repérer d'autres problèmes ou à éviter de signaler des problèmes sans rapport avec votre application.",
       "securityRulesPlaceholder": "# SECURITY_RULES.md..."
     },
-    "visualEditing": {
-      "deselectComponent": "Désélectionner le composant",
-      "styledDynamically": "Ce composant est stylé dynamiquement",
-      "margin": "Marge extérieure",
-      "horizontal": "Horizontale",
-      "vertical": "Verticale",
-      "padding": "Marge intérieure",
-      "border": "Bordure",
-      "width": "Largeur",
-      "radius": "Rayon",
-      "color": "Couleur",
-      "backgroundColor": "Couleur d'arrière-plan",
-      "background": "Arrière-plan",
-      "textStyle": "Style du texte",
-      "fontSize": "Taille de police",
-      "fontWeight": "Graisse de police",
-      "fontFamily": "Famille de police",
-      "textColor": "Couleur du texte"
-    },
     "annotator": {
       "select": "Sélectionner",
       "draw": "Dessiner",

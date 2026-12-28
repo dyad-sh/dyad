@@ -198,8 +198,10 @@ http.createServer((_request, response) => response.end("sandbox"))
     );
     let runtime: Awaited<ReturnType<typeof startE2eTestRuntime>> | undefined;
     const registeredRuntimeCount = runningApps.size;
+    const output: string[] = [];
     try {
       runtime = await startE2eTestRuntime({
+        onOutput: (chunk) => output.push(chunk),
         workspacePath: root,
         installCommand: NO_OP_INSTALL_COMMAND,
         startCommand: `"${process.execPath}" server.mjs {port}`,
@@ -207,6 +209,10 @@ http.createServer((_request, response) => response.end("sandbox"))
       await expect(
         fetch(runtime.baseUrl).then((response) => response.text()),
       ).resolves.toBe("sandbox");
+      expect(output.join("")).toContain("GET /: HTTP 200");
+      expect(output.join("")).toContain(
+        `[readiness] Isolated server ready on ${runtime.baseUrl}`,
+      );
       expect(runningApps.size).toBe(registeredRuntimeCount);
     } finally {
       await runtime?.stop();

@@ -46,7 +46,7 @@ jobs:
           GITHUB_API_URL: ${{ github.api_url }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          SECURITY_ADVISORY_ALERT_EMAILS: ${{ vars.SECURITY_ADVISORY_ALERT_EMAILS }}
+          SECURITY_ADVISORY_ALERT_EMAILS: ${{ secrets.SECURITY_ADVISORY_ALERT_EMAILS }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
           MAILGUN_API_KEY: ${{ secrets.MAILGUN_API_KEY }}

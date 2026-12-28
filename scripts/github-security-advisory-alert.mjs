@@ -49,11 +49,6 @@ const getNextPageUrl = (linkHeader) => {
   return null;
 };
 
-const readResponseBody = async (response) => {
-  const text = await response.text();
-  return text.trim().slice(0, 500);
-};
-
 const fetchAdvisories = async ({ apiBaseUrl, repository, token, state }) => {
   let nextUrl = new URL(
     `${apiBaseUrl}/repos/${repository}/security-advisories`,
@@ -73,13 +68,13 @@ const fetchAdvisories = async ({ apiBaseUrl, repository, token, state }) => {
     });
 
     if (!response.ok) {
-      const body = await readResponseBody(response);
       throw new Error(
-        `Failed to list ${state} security advisories: ${response.status} ${body}`,
+        `Failed to list ${state} security advisories: ${response.status}`,
       );
     }
 
-    const advisories = await response.json();
+    // JSON parse errors can include excerpts from private advisory data.
+    const advisories = await response.json().catch(() => null);
     if (!Array.isArray(advisories)) {
       throw new Error(`Unexpected ${state} advisories response shape`);
     }
@@ -149,10 +144,7 @@ const sendMailgunEmail = async ({
   });
 
   if (!response.ok) {
-    const body = await readResponseBody(response);
-    throw new Error(
-      `Failed to send advisory email: ${response.status} ${body}`,
-    );
+    throw new Error(`Failed to send advisory email: ${response.status}`);
   }
 };
 

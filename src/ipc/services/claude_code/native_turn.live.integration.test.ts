@@ -492,26 +492,41 @@ describe.skipIf(!live)("native Claude Code turns (live CLI)", () => {
       return { done };
     }
 
-    it("stops a running Bash command when the user stops the turn", async () => {
-      const chatId = await newChat();
-      const { done } = await startTurn(
-        "Use the Bash tool to run exactly this command: sleep 6 && echo late > late.txt. Use no other tool.",
-        chatId,
-        "Bash",
-      );
-      await ipc.chat.cancelStream(chatId);
-      await done;
-      // Longer than the command would have taken.
-      await new Promise((resolve) => setTimeout(resolve, 8_000));
-      expect(fs.existsSync(path.join(harness.appDir, "late.txt"))).toBe(false);
-      expect((await lastAnswer(chatId))?.content).toContain(
-        "[Response cancelled by user]",
-      );
-      // The command's claims went with it.
-      expect(appOperationCoordinator.isBusy(harness.appId, ["provider"])).toBe(
-        false,
-      );
-    }, 180_000);
+    it.each([
+      "sleep 6 && echo late > late.txt",
+      // The script writes the file itself, so killing only the shell that
+      // started it is not enough (Git Bash on Windows).
+      "bash late.sh",
+    ])(
+      "stops a running Bash command when the user stops the turn: %s",
+      async (command) => {
+        fs.writeFileSync(
+          path.join(harness.appDir, "late.sh"),
+          "sleep 6\necho late > late.txt\n",
+        );
+        const chatId = await newChat();
+        const { done } = await startTurn(
+          `Use the Bash tool to run exactly this command: ${command}\nUse no other tool.`,
+          chatId,
+          "Bash",
+        );
+        await ipc.chat.cancelStream(chatId);
+        await done;
+        // Longer than the command would have taken.
+        await new Promise((resolve) => setTimeout(resolve, 8_000));
+        expect(fs.existsSync(path.join(harness.appDir, "late.txt"))).toBe(
+          false,
+        );
+        expect((await lastAnswer(chatId))?.content).toContain(
+          "[Response cancelled by user]",
+        );
+        // The command's claims went with it.
+        expect(
+          appOperationCoordinator.isBusy(harness.appId, ["provider"]),
+        ).toBe(false);
+      },
+      180_000,
+    );
   });
 
   describe("worktree isolation", () => {

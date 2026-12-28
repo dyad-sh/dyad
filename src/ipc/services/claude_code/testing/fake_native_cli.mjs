@@ -7,7 +7,7 @@
 // test can check that Dyad's process cleanup reaches grandchildren too.
 // It models an allowed call only: it runs the hooks and reports the
 // permission answer, but does not skip the tool when Dyad denies it.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -53,6 +53,9 @@ const request = (body) =>
 
 let hooks = {};
 let started = false;
+let interrupted = false;
+let background;
+let escapedPid;
 // Keep the process alive like a CLI waiting on a background task.
 setInterval(() => {}, 1_000);
 
@@ -104,12 +107,29 @@ async function runTurn() {
   // output and leaves its process group, so it keeps the output open after
   // the CLI exits.
   const holdsOutput = args.includes("--fake-child-holds-output");
-  const background = spawn(process.execPath, ["-e", childScript], {
+  background = spawn(process.execPath, ["-e", childScript], {
     stdio: holdsOutput ? ["ignore", "inherit", "inherit"] : "ignore",
     detached: holdsOutput,
   });
   const pidFile = flag("--fake-pid-file");
   if (pidFile) writeFileSync(pidFile, String(background.pid));
+  // --fake-escaped-pid-file: a command started through a process that exits
+  // at once, as Git Bash does, so killing the CLI's process tree misses it.
+  const escapedPidFile = flag("--fake-escaped-pid-file");
+  if (escapedPidFile) {
+    const launcher = spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });
+child.unref();
+console.log(child.pid);`,
+      ],
+      { encoding: "utf8", windowsHide: true },
+    );
+    escapedPid = Number(launcher.stdout);
+    writeFileSync(escapedPidFile, String(escapedPid));
+  }
   const input = { command: "sleep 600", run_in_background: true };
   write({
     type: "assistant",
@@ -182,7 +202,11 @@ async function runTurn() {
     setTimeout(() => process.exit(0), 50);
 }
 
-createInterface({ input: process.stdin }).on("line", (line) => {
+const input = createInterface({ input: process.stdin });
+input.on("close", () => {
+  if (interrupted) process.exit(0);
+});
+input.on("line", (line) => {
   if (!line.trim()) return;
   const event = JSON.parse(line);
   if (
@@ -215,6 +239,31 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         request_id: event.request_id,
         response: { hooks_applied: true },
       },
+    });
+    return;
+  }
+  // Like the real CLI: end the running command, report the interrupted turn,
+  // and exit once Dyad closes the input. --fake-ignore-interrupt: carry on with the turn.
+  if (
+    event.type === "control_request" &&
+    event.request?.subtype === "interrupt"
+  ) {
+    if (args.includes("--fake-ignore-interrupt")) return;
+    // --fake-hang-on-interrupt: stop doing anything, without a result.
+    if (args.includes("--fake-hang-on-interrupt")) {
+      pending.clear();
+      return;
+    }
+    interrupted = true;
+    pending.clear();
+    background?.kill();
+    if (escapedPid) process.kill(escapedPid);
+    write({
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      num_turns: 1,
+      modelUsage: {},
     });
     return;
   }

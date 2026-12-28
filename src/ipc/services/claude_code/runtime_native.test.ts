@@ -417,6 +417,89 @@ describe("native Claude Code turns", () => {
     30_000,
   );
 
+  it.each([
+    { cli: "a CLI that answers", flags: [], killed: false },
+    {
+      cli: "a CLI that carries on",
+      flags: ["--fake-ignore-interrupt"],
+      killed: true,
+    },
+    { cli: "a stuck CLI", flags: ["--fake-hang-on-interrupt"], killed: true },
+  ])(
+    "on Windows, asks the CLI to end its command before killing it: $cli",
+    async ({ flags, killed }) => {
+      const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
+      directories.push(directory);
+      const pidFile = path.join(directory, "background.pid");
+      const escapedPidFile = path.join(directory, "escaped.pid");
+      const controller = new AbortController();
+      const answers: string[] = [];
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      vi.mocked(treeKill).mockClear();
+      // tree-kill would run taskkill, which only Windows has.
+      if (process.platform !== "win32")
+        vi.mocked(treeKill).mockImplementation((pid) => {
+          process.kill(pid, "SIGKILL");
+        });
+      Object.defineProperty(process, "platform", { value: "win32" });
+      try {
+        await runClaudeTurn({
+          cwd: directory,
+          prompt: "run a script",
+          model: "sonnet",
+          sessionId: "session-interrupt",
+          resume: false,
+          signal: controller.signal,
+          mcpConfigPath: path.join(directory, "mcp.json"),
+          native,
+          command: {
+            executable: process.execPath,
+            args: [
+              fakeCli,
+              "--fake-pid-file",
+              pidFile,
+              "--fake-escaped-pid-file",
+              escapedPidFile,
+              ...flags,
+            ],
+          },
+          onEvent: async (event) => {
+            if (event.type === "user") answers.push(JSON.stringify(event));
+          },
+          onControlRequest: async (request) => {
+            // The user presses Stop while the CLI waits for this answer.
+            controller.abort();
+            return { behavior: "allow", updatedInput: request.input };
+          },
+        });
+        expect(vi.mocked(treeKill).mock.calls.length > 0).toBe(killed);
+        // Killing the process tree cannot reach the command.
+        await vi.waitFor(
+          async () =>
+            expect(
+              isAlive(Number(await readFile(escapedPidFile, "utf8"))),
+            ).toBe(killed),
+          { timeout: 5_000, interval: 100 },
+        );
+        // A stopped turn never lets a waiting tool start.
+        expect(answers.join()).not.toContain("permission: allow");
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+        vi.mocked(treeKill).mockReset();
+        for (const file of [pidFile, escapedPidFile]) {
+          const pid = Number(await readFile(file, "utf8").catch(() => ""));
+          if (!pid || !isAlive(pid)) continue;
+          process.kill(pid);
+          await vi.waitFor(() => expect(isAlive(pid)).toBe(false), {
+            timeout: 5_000,
+            interval: 100,
+          });
+        }
+      }
+    },
+    30_000,
+  );
+
   it("reads the CLI's last output while a slow handler holds it back", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
     directories.push(directory);

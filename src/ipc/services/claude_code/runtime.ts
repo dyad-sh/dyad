@@ -659,6 +659,10 @@ export interface BackendTurn {
  * Dyad stops its process group. Background Bash tasks keep the CLI alive. */
 export const NATIVE_RESULT_EXIT_GRACE_MS = 1_500;
 
+/** How long a stopped native turn's CLI gets on Windows to end its own
+ * commands and exit before Dyad kills it. */
+const WINDOWS_INTERRUPT_GRACE_MS = 3_000;
+
 export function claudeArguments(
   turn: Omit<BackendTurn, "onEvent" | "signal">,
 ): string[] {
@@ -795,9 +799,17 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
       child.stdin.write(JSON.stringify(value) + "\n");
       return true;
     };
+    const sendInterrupt = () =>
+      writeLine({
+        type: "control_request",
+        request_id: randomUUID(),
+        request: { subtype: "interrupt" },
+      });
     const initializeId = turn.native ? randomUUID() : undefined;
     let confirmationTimer: ReturnType<typeof setTimeout> | undefined;
-    const sendPrompt = () =>
+    let promptSent = false;
+    const sendPrompt = () => {
+      promptSent = true;
       writeLine({
         type: "user",
         message: {
@@ -808,6 +820,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
           ],
         },
       });
+    };
     const answerControlRequest = (event: CliEvent) => {
       const requestId = String(event.request_id ?? "");
       const request = event.request as CliControlRequest | undefined;
@@ -828,6 +841,8 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
             AbortSignal.any([controller.signal, turn.signal]),
           );
           if (controller.signal.aborted) return;
+          // A stopped CLI can still be running; it must not start a tool.
+          turn.signal.throwIfAborted();
           respond({
             subtype: "success",
             request_id: requestId,
@@ -861,14 +876,34 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
         /* already exited */
       }
     };
-    // When Dyad first had to stop the CLI while a tool could be running
-    // (Windows stops are hard kills). After a normal result none is.
-    let stopRequestedAt: number | undefined;
+    // When a tool Dyad had to stop could last have been running, for the
+    // Windows lock cleanup. After a normal result none is.
+    let stoppedAt: number | undefined;
+    // Git Bash starts programs through a process that exits at once, so on
+    // Windows killing the CLI's process tree misses scripts and `npm run`.
+    // The CLI can end them itself when asked to.
+    let interruptSent = false;
+    const interruptBeforeKill = (): boolean => {
+      if (
+        process.platform !== "win32" ||
+        !turn.native ||
+        !promptSent ||
+        resultReceived ||
+        interruptSent ||
+        interruptTimer
+      )
+        return false;
+      interruptSent = sendInterrupt();
+      return interruptSent;
+    };
     const abort = () => {
       // On Windows nothing is left that Dyad can stop.
       if (processExited && process.platform === "win32") return;
-      if (!resultReceived || interruptedWithResult)
-        stopRequestedAt ??= Date.now();
+      if (!resultReceived || interruptedWithResult) stoppedAt = Date.now();
+      if (interruptBeforeKill()) {
+        killTimer ??= setTimeout(abort, WINDOWS_INTERRUPT_GRACE_MS);
+        return;
+      }
       signalProcess("SIGINT");
       killTimer ??= setTimeout(() => signalProcess("SIGKILL"), 5000);
     };
@@ -935,6 +970,8 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
           const action = await turn.onEvent(parsed);
           if (parsed.type === "result") {
             resultReceived = true;
+            // The interrupted command has ended by now.
+            if (interruptSent) stoppedAt = Date.now();
             interruptedWithResult = interruptTimer !== undefined;
             if (interruptTimer) clearTimeout(interruptTimer);
             child.stdin.end();
@@ -949,13 +986,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
           } else if (action === "interrupt" && !interruptTimer) {
             // Protocol interruption lets the CLI flush authoritative modelUsage.
             // Operational tool admission is already closed by the adapter.
-            child.stdin.write(
-              JSON.stringify({
-                type: "control_request",
-                request_id: randomUUID(),
-                request: { subtype: "interrupt" },
-              }) + "\n",
-            );
+            sendInterrupt();
             interruptTimer = setTimeout(abort, 10_000);
           }
         })
@@ -1040,15 +1071,15 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
         // the app while Dyad reconciles and commits the turn.
         if (turn.native && process.platform !== "win32" && child.pid)
           await stopProcessGroup(child.pid);
-        // A Windows stop kills the process tree outright, which can leave a
-        // Git command's index lock behind and block every later commit.
+        // Stopping a Git command on Windows can leave its index lock behind
+        // and block every later commit.
         if (
           turn.native &&
           process.platform === "win32" &&
-          stopRequestedAt !== undefined
+          stoppedAt !== undefined
         )
           await (turn.native.withRepositoryClaim ?? ((run) => run()))(() =>
-            removeStaleGitIndexLock(turn.cwd, stopRequestedAt!, startedAt),
+            removeStaleGitIndexLock(turn.cwd, stoppedAt!, startedAt),
           ).catch(() => false);
         if (failure) return reject(failure);
         if (

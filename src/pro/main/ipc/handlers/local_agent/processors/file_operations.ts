@@ -406,10 +406,10 @@ export async function commitAllChanges(
           // the turn's edits itself. Restore needs this turn's `Dyad-*`
           // trailers on the checkpoint, so add an empty commit that has them.
           const tagged = isolatedMessage(true);
-          if (tagged && commitHash && commitHash === ctx.turnStartCommitHash) {
+          if (commitHash && commitHash === ctx.turnStartCommitHash) {
             // HEAD has not moved: the edits were undone, or were only to files
             // Git ignores. HEAD belongs to an earlier turn, and recording it
-            // for this one would make Restore roll that turn back too.
+            // for this one would make Undo or Restore roll that turn back too.
             commitHash = undefined;
           } else if (
             commitHash &&

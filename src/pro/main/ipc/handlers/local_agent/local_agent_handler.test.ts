@@ -226,6 +226,7 @@ vi.mock("@/db", () => ({
         findFirst: vi.fn(async () => mockChatData),
       },
       messages: {
+        findFirst: vi.fn(async () => undefined),
         findMany: vi.fn(async () => mockChatData?.messages ?? []),
       },
     },

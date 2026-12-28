@@ -57,7 +57,10 @@ afterAll(async () => harness?.dispose());
 let uuidCounter = 0;
 /** Simulates one native CLI turn: init, a Write tool call that really edits
  * the app, Dyad's PostToolUse hook, text and a result. */
-async function nativeTurn(turn: BackendTurn) {
+async function nativeTurn(
+  turn: BackendTurn,
+  fileName = `native-${uuidCounter}.txt`,
+) {
   const sessionId = turn.sessionId;
   await turn.onEvent({
     type: "system",
@@ -66,7 +69,7 @@ async function nativeTurn(turn: BackendTurn) {
     tools: ["Read", "Write", "Edit", "Bash", ...(turn.dyadTools ?? [])],
     mcp_servers: [{ name: "dyad", status: "connected" }],
   });
-  const filePath = path.join(turn.cwd, `native-${uuidCounter}.txt`);
+  const filePath = path.join(turn.cwd, fileName);
   const input = { file_path: filePath, content: "written natively" };
   await turn.onEvent({
     type: "assistant",
@@ -206,6 +209,25 @@ it("runs Agent turns with native tools and only Dyad-specific MCP tools", async 
     continuity: true,
     lastMessageId: assistant.id,
   });
+});
+
+it("records no commit for a turn that only changed a file Git ignores", async () => {
+  await writeFile(path.join(harness.appDir, ".gitignore"), ".env.local\n");
+  const chatId = await ipc.chat.createChat({
+    appId: harness.appId,
+    initialChatMode: "local-agent",
+  });
+  await harness.streamChat("Write a file", { chatId });
+  calls.run.mockImplementationOnce((turn: BackendTurn) =>
+    nativeTurn(turn, ".env.local"),
+  );
+  await harness.streamChat("Set a variable", { chatId });
+
+  const [first, second] = await assistantMessages(chatId);
+  expect(first.commitHash).toBeTruthy();
+  // With the first turn's commit here, Undo would revert that turn.
+  expect(second.commitHash).toBeNull();
+  expect(second.sourceCommitHash).toBe(first.commitHash);
 });
 
 it("keeps one session across turns and Agent/Ask mode switches", async () => {

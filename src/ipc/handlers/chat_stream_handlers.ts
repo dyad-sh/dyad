@@ -377,8 +377,11 @@ export function createObservedChatStreamSender(
     };
     return senderWithCrashState.isCrashed?.() ?? false;
   };
-  return new Proxy(sender, {
-    get(target, property, receiver) {
+  // The proxy's target inherits from the sender instead of being it: Electron
+  // makes `id` read-only, and a proxy may not report another value for a
+  // read-only property that its target owns.
+  return new Proxy(Object.create(sender) as WebContents, {
+    get(_target, property) {
       if (property === "id" && targetIsUnavailable()) {
         // High-volume routing treats non-integer endpoints as non-producers.
         // This prevents a real webContents that closed after route selection
@@ -396,15 +399,15 @@ export function createObservedChatStreamSender(
           observeTerminal(channel, payload);
           if (targetIsUnavailable()) return;
           try {
-            target.send(channel, payload);
+            sender.send(channel, payload);
           } catch {
             // Presentation delivery is best effort. The observer above is the
             // main-owned lifecycle authority and has already been notified.
           }
         };
       }
-      const value = Reflect.get(target, property, receiver);
-      return typeof value === "function" ? value.bind(target) : value;
+      const value = Reflect.get(sender, property);
+      return typeof value === "function" ? value.bind(sender) : value;
     },
   });
 }

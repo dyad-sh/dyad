@@ -91,11 +91,12 @@ describe("createObservedChatStreamSender", () => {
     const send = vi.fn();
     const observeTerminal = vi.fn();
     const sender = {
-      id: 42,
       isDestroyed: () => destroyed,
       isCrashed: () => false,
       send,
     } as unknown as WebContents;
+    // Read-only, as Electron defines it.
+    Object.defineProperty(sender, "id", { value: 42, enumerable: true });
     const observed = createObservedChatStreamSender(sender, observeTerminal);
 
     expect(observed.id).toBe(42);

@@ -141,6 +141,13 @@ export async function nativeSlashCommand(
 ): Promise<string | undefined> {
   const command = typedSlashCommand(prompt);
   if (!command || !(await commandNames()).has(command.name)) return undefined;
+  // `/clear` only empties the CLI's session. Dyad's chat keeps its history and
+  // sends it again with the next message, so nothing would be cleared.
+  if (command.name === "clear")
+    throw new DyadError(
+      "Claude Code's /clear doesn't work in a Dyad chat, which keeps its history. Start a new chat instead.",
+      DyadErrorKind.Precondition,
+    );
   // A fresh session on a chat that has history (after Undo, Restore, a
   // stopped or failed turn, or a settings change): the command would be folded
   // into the conversation text and never run, so say so instead of sending it.

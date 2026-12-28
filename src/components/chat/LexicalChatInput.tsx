@@ -50,7 +50,8 @@ const beautifulMentionsTheme: BeautifulMentionsTheme = {
  * The "/" menu: Dyad's skills, then Claude Code's commands. A skill wins a
  * name clash, because Dyad expands its skills before the message is sent.
  * Messages starting with "/security-review" always run Dyad's own review
- * (`chat_stream_handlers.ts`), so such commands are left out.
+ * (`chat_stream_handlers.ts`), so such commands are left out. So is
+ * `/clear`, which Dyad refuses because the chat keeps its history.
  */
 export function slashMenuItems<Skill extends { value: string | null }>(
   skillItems: Skill[],
@@ -61,6 +62,7 @@ export function slashMenuItems<Skill extends { value: string | null }>(
     .filter(
       (command) =>
         !skillNames.has(command.name) &&
+        command.name !== "clear" &&
         !command.name.startsWith("security-review"),
     )
     .map((command) => ({

@@ -135,6 +135,17 @@ describe("nativeSlashCommand", () => {
     ).toBeUndefined();
   });
 
+  it("refuses /clear, which would not clear Dyad's chat", async () => {
+    const withClear = async () => new Set([...commands, "clear"]);
+    for (const resume of [true, false])
+      await expect(
+        nativeSlashCommand([user("/clear")], resume, withClear),
+      ).rejects.toMatchObject({
+        kind: DyadErrorKind.Precondition,
+        message: expect.stringContaining("Start a new chat"),
+      });
+  });
+
   it("treats unknown names and paths as ordinary text", async () => {
     for (const text of ["/etc/hosts is broken", "/unknown", "review /src"])
       expect(

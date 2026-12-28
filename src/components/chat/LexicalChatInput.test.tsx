@@ -135,6 +135,12 @@ describe("Claude Code slash commands", () => {
     ).toEqual([]);
   });
 
+  it("leaves out /clear, since a Dyad chat keeps its history", () => {
+    expect(
+      slashMenuItems([], [{ name: "clear", description: "Start fresh" }]),
+    ).toEqual([]);
+  });
+
   it("labels a Claude Code command in the menu", () => {
     const { getByText } = render(
       <CustomMenuItem

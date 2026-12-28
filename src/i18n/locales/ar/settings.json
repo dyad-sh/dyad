@@ -40,7 +40,7 @@
     "activeRuntime": "النشطة:",
     "nodeRuntimeActiveVersion": "Node {{version}} - {{source}}",
     "nodeRuntimeSource": {
-      "managed": "تديره Dyad",
+      "managed": "يديره Dyad",
       "custom": "مسار مخصص",
       "system": "النظام"
     },
@@ -130,7 +130,7 @@
     "enableDyadPro": "تفعيل Dyad Pro",
     "toggleDyadPro": "بدّل الخيار لتفعيل Dyad Pro",
     "apiKeyEmpty": "لا يمكن أن يكون مفتاح واجهة البرمجة فارغًا.",
-    "errorTogglingPro": "خطأ أثناء تبديل Dyad Pro: {{error}}",
+    "errorTogglingPro": "خطأ أثناء تفعيل Dyad Pro أو تعطيله: {{error}}",
     "failedSaveApiKey": "فشل حفظ مفتاح واجهة البرمجة.",
     "failedDeleteApiKey": "فشل حذف مفتاح واجهة البرمجة."
   },

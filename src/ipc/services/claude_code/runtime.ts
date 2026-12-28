@@ -902,7 +902,11 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
       if (processExited && process.platform === "win32") return;
       if (!resultReceived || interruptedWithResult) stoppedAt = Date.now();
       if (interruptBeforeKill()) {
-        killTimer ??= setTimeout(abort, WINDOWS_INTERRUPT_GRACE_MS);
+        killTimer ??= setTimeout(() => {
+          // Lets abort() schedule a second kill in case the first one fails.
+          killTimer = undefined;
+          abort();
+        }, WINDOWS_INTERRUPT_GRACE_MS);
         return;
       }
       signalProcess("SIGINT");

@@ -493,7 +493,7 @@ describe.skipIf(!live)("native Claude Code turns (live CLI)", () => {
     }
 
     it.each([
-      "sleep 6 && echo late > late.txt",
+      "echo started > started.txt && sleep 6 && echo late > late.txt",
       // The script writes the file itself, so killing only the shell that
       // started it is not enough (Git Bash on Windows).
       "bash late.sh",
@@ -502,14 +502,24 @@ describe.skipIf(!live)("native Claude Code turns (live CLI)", () => {
       async (command) => {
         fs.writeFileSync(
           path.join(harness.appDir, "late.sh"),
-          "sleep 6\necho late > late.txt\n",
+          "echo started > started.txt\nsleep 6\necho late > late.txt\n",
         );
+        const started = path.join(harness.appDir, "started.txt");
+        fs.rmSync(started, { force: true });
         const chatId = await newChat();
         const { done } = await startTurn(
           `Use the Bash tool to run exactly this command: ${command}\nUse no other tool.`,
           chatId,
           "Bash",
         );
+        // Dyad's hook allows the call before the command itself runs.
+        await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true), {
+          timeout: 15_000,
+          interval: 100,
+        });
+        expect(
+          recorder.turns[0].calls.find((c) => c.name === "Bash")?.input.command,
+        ).toBe(command);
         await ipc.chat.cancelStream(chatId);
         await done;
         // Longer than the command would have taken.

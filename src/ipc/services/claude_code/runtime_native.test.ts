@@ -425,9 +425,15 @@ describe("native Claude Code turns", () => {
       killed: true,
     },
     { cli: "a stuck CLI", flags: ["--fake-hang-on-interrupt"], killed: true },
+    {
+      cli: "a stuck CLI that survives the first kill",
+      flags: ["--fake-hang-on-interrupt"],
+      killed: true,
+      firstKillFails: true,
+    },
   ])(
     "on Windows, asks the CLI to end its command before killing it: $cli",
-    async ({ flags, killed }) => {
+    async ({ flags, killed, firstKillFails }) => {
       const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
       directories.push(directory);
       const pidFile = path.join(directory, "background.pid");
@@ -441,6 +447,7 @@ describe("native Claude Code turns", () => {
         vi.mocked(treeKill).mockImplementation((pid) => {
           process.kill(pid, "SIGKILL");
         });
+      if (firstKillFails) vi.mocked(treeKill).mockImplementationOnce(() => {});
       Object.defineProperty(process, "platform", { value: "win32" });
       try {
         await runClaudeTurn({

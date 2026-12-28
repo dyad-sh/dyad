@@ -1323,17 +1323,34 @@ async function handleRemoveCollaborator(
   }
 }
 
-/** The conflicted files, and whose remote the app is linked to; see handleGetGitState. */
+/**
+ * The conflicted files, whether a merge still has to be committed, and whose
+ * remote the app is linked to; see handleGetGitState.
+ */
 export async function handleGetMergeConflicts(
   event: IpcMainInvokeEvent,
   { appId }: { appId: number },
-): Promise<{ files: string[]; provider: GitRemoteProvider | null }> {
+): Promise<{
+  files: string[];
+  mergePending: boolean;
+  provider: GitRemoteProvider | null;
+}> {
   const app = await db.query.apps.findFirst({ where: eq(apps.id, appId) });
   if (!app) throw new Error("App not found");
   const appPath = getDyadAppPath(app.path);
 
   const files = await gitGetMergeConflicts({ path: appPath });
-  return { files, provider: resolveAppGitRemote(app)?.provider ?? null };
+  // Read after the conflicts, so an empty list is never paired with a merge
+  // state from before it. A rebase that recreates a merge (`--rebase-merges`)
+  // leaves MERGE_HEAD too, but `git rebase --continue` commits that one.
+  const mergePending =
+    isGitMergeInProgress({ path: appPath }) &&
+    !isGitRebaseInProgress({ path: appPath });
+  return {
+    files,
+    mergePending,
+    provider: resolveAppGitRemote(app)?.provider ?? null,
+  };
 }
 
 export async function handleDisconnectGithubRepo(

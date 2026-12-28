@@ -61,6 +61,9 @@ async function checkStagedChanges(
       "--cached",
       "--name-only",
       "--no-renames",
+      // `diff.ignoreSubmodules` or a `.gitmodules` `ignore` setting would
+      // otherwise hide a staged submodule update that the commit includes.
+      "--ignore-submodules=none",
       "-z",
       baseline.exitCode === 0 ? baseline.stdout.trim() : "HEAD",
       "--",
@@ -76,6 +79,36 @@ async function checkStagedChanges(
       DyadErrorKind.Conflict,
     );
   }
+}
+
+/**
+ * Accepts conflicts that were already staged during the repair, as
+ * `delete_file` does with `git rm`. Only the working files are checked for
+ * markers, so what is staged must match them.
+ */
+async function checkStagedResolutions(root: string, files: readonly string[]) {
+  if (!files.length) return;
+  const unstaged = await execGit(
+    [
+      "--literal-pathspecs",
+      "--no-optional-locks",
+      "diff-files",
+      "--name-only",
+      "--ignore-submodules=none",
+      "-z",
+      "--",
+      ...files,
+    ],
+    root,
+  );
+  if (unstaged.exitCode !== 0 || unstaged.stdout) repairChanged();
+  // `diff-files` lists only paths in the index, so it can't see a file that
+  // was written again after its deletion was staged.
+  const untracked = await execGit(
+    ["--literal-pathspecs", "ls-files", "--others", "-z", "--", ...files],
+    root,
+  );
+  if (untracked.exitCode !== 0 || untracked.stdout) repairChanged();
 }
 
 /** Capture the operation before the agent edits, then recheck it under the
@@ -108,19 +141,15 @@ export async function prepareGithubConflictRepair({
     if (!root) repairChanged();
     return root;
   }
-  async function verifyConflicts(root: string) {
+  async function readOwnConflicts(root: string) {
     const unmerged = await readMergeConflicts(root);
-    if (
-      !unmerged.length ||
-      unmerged.length !== conflicts.size ||
-      unmerged.some((file) => !conflicts.has(file))
-    ) {
-      repairChanged();
-    }
+    if (unmerged.some((file) => !conflicts.has(file))) repairChanged();
+    return unmerged;
   }
   const initial = await appOperationCoordinator.run(claim, async () => {
     const root = await checkout();
-    await verifyConflicts(root);
+    const unmerged = await readOwnConflicts(root);
+    if (!unmerged.length || unmerged.length !== conflicts.size) repairChanged();
     const operation = await readOperation(root);
     // Keep the agent's metadata local without editing a tracked .gitignore
     // in the middle of the merge, even when chat isolation is turned off.
@@ -142,9 +171,11 @@ export async function prepareGithubConflictRepair({
         ) {
           repairChanged();
         }
-        // If another process staged a resolution, its index content can
-        // differ from the working file we are about to verify.
-        await verifyConflicts(root);
+        const unmerged = await readOwnConflicts(root);
+        await checkStagedResolutions(
+          root,
+          repair.files.filter((file) => !unmerged.includes(file)),
+        );
         const marked = await findFilesWithConflictMarkers(root, repair.files);
         const untouched = await listUntouchedConflictsWithoutMarkers(root);
         if (marked.length || untouched.length) {
@@ -155,7 +186,8 @@ export async function prepareGithubConflictRepair({
         }
         if (!current.rebase) await checkStagedChanges(root, conflicts);
         checkOwner();
-        await stagePaths(root, repair.files);
+        // Git refuses a path whose deletion is already staged.
+        await stagePaths(root, unmerged);
         if ((await readMergeConflicts(root)).length) repairChanged();
         // The GitHub flow offers Continue Rebase separately. A normal commit
         // here would create a detached commit in the middle of the rebase.

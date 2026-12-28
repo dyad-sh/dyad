@@ -38,6 +38,7 @@ const service = vi.hoisted(() => ({
     vi.fn<
       () => Promise<{
         files: string[];
+        mergePending?: boolean;
         provider: "github" | "gitlab" | null;
       }>
     >(),
@@ -351,9 +352,9 @@ describe("main-hosted github_ops actor", () => {
     expect(operations.getConflictResolution(7, 43)).toBeUndefined();
     const repair = operations.getConflictResolution(7, 42);
     expect(repair?.files).toEqual(["src/conflicted.ts"]);
-    service.getGitState.mockResolvedValueOnce({
-      mergeInProgress: true,
-      rebaseInProgress: false,
+    service.getConflicts.mockResolvedValueOnce({
+      files: [],
+      mergePending: true,
       provider: "github",
     });
     // An empty index conflict list doesn't mean the merge commit succeeded.

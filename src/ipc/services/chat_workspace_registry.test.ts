@@ -9,6 +9,7 @@ function reserve(
   options: {
     existingWorkspaceId?: number | null;
     isolationEnabled?: boolean;
+    exclusiveOriginal?: boolean;
   } = {},
 ) {
   return registry.reserveWritableTurn({
@@ -16,6 +17,7 @@ function reserve(
     chatId,
     existingWorkspaceId: options.existingWorkspaceId ?? null,
     isolationEnabled: options.isolationEnabled ?? true,
+    exclusiveOriginal: options.exclusiveOriginal,
   });
 }
 
@@ -89,6 +91,27 @@ describe("ChatWorkspaceRegistry", () => {
     expect(reserve(registry, 20, { isolationEnabled: false }).kind).toBe(
       "original",
     );
+  });
+
+  it("gives a Git conflict repair the original folder to itself", () => {
+    const registry = new ChatWorkspaceRegistry();
+    const shared = { isolationEnabled: false };
+    const repair = { isolationEnabled: false, exclusiveOriginal: true };
+    const busy = { kind: "wait", reason: "original-busy" };
+
+    // The repair waits for a turn already writing there.
+    const writer = reserve(registry, 10, shared);
+    if (writer.kind !== "original") throw new Error("expected original");
+    expect(reserve(registry, 20, repair)).toEqual(busy);
+    registry.release(writer.reservation);
+
+    // Later turns there wait for the repair; isolated ones don't.
+    const repairing = reserve(registry, 20, repair);
+    if (repairing.kind !== "original") throw new Error("expected original");
+    expect(reserve(registry, 10, shared)).toEqual(busy);
+    expect(reserve(registry, 30).kind).toBe("new-workspace");
+    registry.release(repairing.reservation);
+    expect(reserve(registry, 10, shared).kind).toBe("original");
   });
 
   it("keeps an existing workspace even after isolation is disabled", () => {

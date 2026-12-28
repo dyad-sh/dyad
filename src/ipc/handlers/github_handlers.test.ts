@@ -53,6 +53,7 @@ import {
   gitFetch,
   gitGetMergeConflicts,
   gitListBranches,
+  isGitMergeInProgress,
   isGitRebaseInProgress,
   isGitStatusClean,
   execGit,
@@ -482,6 +483,7 @@ describe("probing git for the sync state machine", () => {
   // about, so the probes are where its provider comes from.
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(isGitMergeInProgress).mockReturnValue(false);
     vi.mocked(isGitRebaseInProgress).mockReturnValue(true);
     vi.mocked(gitGetMergeConflicts).mockResolvedValue(["src/conflicted.ts"]);
   });
@@ -500,8 +502,37 @@ describe("probing git for the sync state machine", () => {
     ).resolves.toMatchObject({ rebaseInProgress: true, provider: "gitlab" });
     await expect(
       handleGetMergeConflicts({} as never, { appId: 1 }),
-    ).resolves.toEqual({ files: ["src/conflicted.ts"], provider: "gitlab" });
+    ).resolves.toEqual({
+      files: ["src/conflicted.ts"],
+      mergePending: false,
+      provider: "gitlab",
+    });
   });
+
+  it.each([
+    { rebaseInProgress: false, mergePending: true },
+    // `git rebase --rebase-merges` leaves MERGE_HEAD as well, and
+    // `git rebase --continue` commits it.
+    { rebaseInProgress: true, mergePending: false },
+  ])(
+    "reports a pending merge with rebase in progress $rebaseInProgress as $mergePending",
+    async ({ rebaseInProgress, mergePending }) => {
+      vi.mocked(db.query.apps.findFirst).mockResolvedValue({
+        id: 1,
+        path: "test-app",
+      } as never);
+      // The merge starts while the conflicts are being read.
+      vi.mocked(isGitMergeInProgress).mockReturnValue(false);
+      vi.mocked(isGitRebaseInProgress).mockReturnValue(rebaseInProgress);
+      vi.mocked(gitGetMergeConflicts).mockImplementationOnce(async () => {
+        vi.mocked(isGitMergeInProgress).mockReturnValue(true);
+        return [];
+      });
+      await expect(
+        handleGetMergeConflicts({} as never, { appId: 1 }),
+      ).resolves.toMatchObject({ files: [], mergePending });
+    },
+  );
 
   it("reports GitHub for an app linked to a GitHub repo", async () => {
     vi.mocked(db.query.apps.findFirst).mockResolvedValue({
@@ -524,7 +555,11 @@ describe("probing git for the sync state machine", () => {
 
     await expect(
       handleGetMergeConflicts({} as never, { appId: 1 }),
-    ).resolves.toEqual({ files: ["src/conflicted.ts"], provider: null });
+    ).resolves.toEqual({
+      files: ["src/conflicted.ts"],
+      mergePending: false,
+      provider: null,
+    });
   });
 });
 

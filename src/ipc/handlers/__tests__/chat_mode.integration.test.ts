@@ -12,7 +12,15 @@
 //     ChatModeSelector dropdown (it lives in ChatInput -> ChatInputControls);
 //     the payload then omits the codebase-priming user turn and nothing is
 //     committed.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -26,6 +34,8 @@ import {
 import { h } from "@/testing/hybrid.setup";
 import { chats, messages } from "@/db/schema";
 import { readSettings, writeSettings } from "@/main/settings";
+import { chatWorkspaceService } from "@/ipc/services/chat_workspace_service";
+import { githubOpsActorService } from "@/ipc/services/github_ops_actor_service";
 import { FREE_AGENT_QUOTA_LIMIT } from "@/lib/free_agent_quota_limit";
 import { withChatQueueLock } from "@/chat_stream/queue_lock";
 import {
@@ -52,9 +62,24 @@ describe("chat mode (integration)", () => {
     });
   }, 60_000);
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   afterAll(async () => {
     await harness?.dispose();
   });
+
+  /** Gives every chat an active Resolve with AI claim; returns its release. */
+  function claimGithubRepair() {
+    const finish = vi.fn();
+    vi.spyOn(githubOpsActorService, "getConflictResolution").mockReturnValue({
+      files: ["conflict.txt"],
+      isCurrent: () => true,
+      finish,
+    });
+    return finish;
+  }
 
   it("default build mode sends the curated agentic request", async () => {
     const originalSettings = readSettings();
@@ -226,6 +251,7 @@ describe("chat mode (integration)", () => {
       content: "already accepted",
       userInputRequestId,
     });
+    const finishRepair = claimGithubRepair();
 
     const result = await harness.streamChat("already accepted", {
       chatId: replayChatId,
@@ -243,6 +269,25 @@ describe("chat mode (integration)", () => {
       where: eq(messages.chatId, replayChatId),
     });
     expect(replayMessages).toHaveLength(1);
+    // The handler that accepted the turn may still be repairing conflicts.
+    expect(finishRepair).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it("releases a Git conflict repair without giving a read-only turn the app checkout", async () => {
+    const chatId = await harness.createChat();
+    const finishRepair = claimGithubRepair();
+    const prepare = vi.spyOn(chatWorkspaceService, "prepareTurnWorkspace");
+
+    const result = await harness.streamChat("[dump] ask during a repair", {
+      chatId,
+      requestedChatMode: "ask",
+    });
+
+    expect(result.eventsFor("chat:response:error")).toEqual([]);
+    expect(prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ writable: false, githubRepair: undefined }),
+    );
+    expect(finishRepair).toHaveBeenCalledOnce();
   }, 60_000);
 
   it("honors a requested per-turn mode without replacing the stored mode", async () => {
@@ -408,6 +453,8 @@ describe("chat mode (integration)", () => {
       defaultChatMode: "local-agent",
     });
 
+    const finishRepair = claimGithubRepair();
+
     try {
       const mediaDir = path.join(harness.appDir, ".dyad", "media");
       const mediaFilesBefore = await fs
@@ -432,6 +479,8 @@ describe("chat mode (integration)", () => {
       expect(errorEvents[0].payload).toMatchObject({
         error: expect.stringContaining("FREE_AGENT_QUOTA_EXCEEDED"),
       });
+      // No repair will run, so the GitHub panel must offer it again.
+      expect(finishRepair).toHaveBeenCalledOnce();
       expect(
         result
           .eventsFor("chat:response:chunk")

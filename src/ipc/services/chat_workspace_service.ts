@@ -831,6 +831,7 @@ class ChatWorkspaceService {
             !input.githubRepair &&
             isWorktreeIsolationEnabled() &&
             input.allowIsolation,
+          exclusiveOriginal: input.githubRepair !== undefined,
         });
         if (decision.kind !== "wait") {
           // The app's folder may have moved while this waited.
@@ -844,7 +845,11 @@ class ChatWorkspaceService {
             setWaiting(
               decision.reason === "original-integrating"
                 ? "Waiting for Dyad to finish merging another chat's work…"
-                : "Waiting for Dyad to finish checking this chat's combined changes…",
+                : decision.reason === "original-busy"
+                  ? input.githubRepair
+                    ? "Waiting for another chat to finish working in the app's folder…"
+                    : "Waiting for another chat to finish resolving Git conflicts in the app's folder…"
+                  : "Waiting for Dyad to finish checking this chat's combined changes…",
             );
             await chatWorkspaceRegistry.waitForChange(signal);
             continue;

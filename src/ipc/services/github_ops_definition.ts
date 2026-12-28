@@ -315,12 +315,14 @@ function createCommandRunner(
             context.ids.next(`${GITHUB_OPS_INVOCATION_KIND}:recovery`),
           );
         void githubOpsService.getConflicts(appId).then(
-          ({ files, provider }) => {
+          ({ files, provider, mergePending }) => {
             if (generation === conflictProbeGeneration) {
               githubOpsPresentationService.dismissError(appId, "conflicts");
+              // An empty conflict list alone can't confirm the merge was
+              // committed.
               if (
                 command.verificationAttempt !== undefined &&
-                command.mergeInProgress &&
+                mergePending &&
                 files.length === 0
               ) {
                 emit({

@@ -248,8 +248,6 @@ export type GithubOpsCommand =
   | {
       type: "probe-conflicts";
       settleOnError?: boolean;
-      /** An empty conflict list alone cannot confirm the merge was committed. */
-      mergeInProgress?: boolean;
       verificationAttempt?: number;
     }
   | { type: "invalidate-branches" }

@@ -47,7 +47,6 @@ export async function executeCopyFile({
   appId,
   workspace,
   isSharedModulesChanged,
-  allowDeploySideEffects,
   signal,
 }: {
   from: string;
@@ -64,7 +63,6 @@ export async function executeCopyFile({
     coordinationKey: number;
   };
   isSharedModulesChanged?: boolean;
-  allowDeploySideEffects?: boolean;
   signal?: AbortSignal;
 }): Promise<CopyFileResult> {
   const normalizedSource = from.replaceAll("\\", "/");
@@ -203,10 +201,7 @@ export async function executeCopyFile({
       let skippedFunctionDeploy: string | undefined;
       if (supabaseProjectId && isServerFunction(operationPath)) {
         const functionName = extractFunctionNameFromPath(operationPath);
-        if (
-          !effectiveSharedModulesChanged &&
-          allowDeploySideEffects !== false
-        ) {
+        if (!effectiveSharedModulesChanged) {
           deployRequest = {
             appId,
             supabaseProjectId,

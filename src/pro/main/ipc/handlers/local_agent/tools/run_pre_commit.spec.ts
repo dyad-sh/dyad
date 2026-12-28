@@ -378,8 +378,7 @@ describe("runPreCommitTool", () => {
       processResult({ code: 1, stderr: "formatted files" }),
       processResult(),
     );
-    const onWorkspaceMutation = vi.fn();
-    const ctx = context(repo, { onWorkspaceMutation });
+    const ctx = context(repo);
 
     await runPreCommitTool.execute({}, ctx);
     const second = await runPreCommitTool.execute({}, ctx);
@@ -387,7 +386,6 @@ describe("runPreCommitTool", () => {
     expect(ctx.fileMutationCount).toBe(3);
     expect(ctx.mutationCount).toBe(2);
     expect(ctx.workspaceMutated).toBe(true);
-    expect(onWorkspaceMutation).toHaveBeenCalledWith(true);
     expect(second).toContain("passed, but the hook changed files");
     expect(hookRuns).toBe(2);
     expect(mocks.cloudSync).toHaveBeenCalledWith({

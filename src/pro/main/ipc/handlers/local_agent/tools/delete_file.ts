@@ -68,7 +68,6 @@ export const deleteFileTool: ToolDefinition<z.infer<typeof deleteFileSchema>> =
             if (inApp && isSharedServerModule(operationPath)) {
               ctx.isSharedModulesChanged = true;
               ctx.sharedServerModulePaths.push(operationPath);
-              ctx.onSharedServerModuleChange?.(operationPath);
             }
 
             if (currentStat.isDirectory()) {
@@ -100,11 +99,7 @@ export const deleteFileTool: ToolDefinition<z.infer<typeof deleteFileSchema>> =
               isServerFunction(operationPath)
             ) {
               const functionName = extractFunctionNameFromPath(operationPath);
-              if (ctx.allowDeploySideEffects === false) {
-                ctx.onDeferredFunctionDelete?.(functionName);
-              } else {
-                functionToReconcile = functionName;
-              }
+              functionToReconcile = functionName;
             }
           } else {
             logger.warn(`File to delete does not exist: ${fullFilePath}`);

@@ -49,7 +49,7 @@ export type UserInputDescriptor =
       metadata?: unknown;
       subagent?: {
         threadId: string;
-        persona: "explorer" | "implementer";
+        persona: "explorer";
         taskName: string;
       };
       classifier: "none";

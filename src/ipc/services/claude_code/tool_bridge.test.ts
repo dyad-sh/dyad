@@ -109,7 +109,6 @@ it("uses the same availability rules for Build, Ask, Plan, provider and feature 
     supabaseProjectId: null,
     neonProjectId: null,
     canUseExplorerSubagent: true,
-    canUseImplementerSubagent: true,
     testingEnabled: true,
     preCommitHookAvailable: true,
   } as unknown as AgentContext;

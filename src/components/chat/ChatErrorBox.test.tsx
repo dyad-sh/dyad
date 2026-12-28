@@ -87,7 +87,7 @@ describe("ChatErrorBox error presentation", () => {
   it("bounds long string errors in a scrollable region", () => {
     render(
       <ChatErrorBox
-        error={`Implementer failures:\n${"Detailed failure line\n".repeat(200)}`}
+        error={`Agent failures:\n${"Detailed failure line\n".repeat(200)}`}
         isDyadProEnabled
         onDismiss={vi.fn()}
       />,

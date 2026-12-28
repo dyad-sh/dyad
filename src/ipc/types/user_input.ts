@@ -57,7 +57,7 @@ export const UserInputDescriptorSchema = z.discriminatedUnion("kind", [
     subagent: z
       .object({
         threadId: z.string(),
-        persona: z.enum(["explorer", "implementer"]),
+        persona: z.literal("explorer"),
         taskName: z.string(),
       })
       .optional(),

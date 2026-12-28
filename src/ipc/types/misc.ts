@@ -136,7 +136,6 @@ export const DebugSettingsSchema = z.object({
   blockUnsafeNpmPackages: z.boolean().nullable(),
   enableCodeExplorer: z.boolean().nullable(),
   enableExplorerSubagent: z.boolean().nullable(),
-  enableImplementerSubagent: z.boolean().nullable(),
   enableAdvancedSubagents: z.boolean().nullable(),
   enableAutoReview: z.boolean().nullable(),
   enableReviewButton: z.boolean().nullable(),

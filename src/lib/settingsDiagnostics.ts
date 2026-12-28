@@ -21,7 +21,6 @@ export function getSharedSettingsDiagnostics(settings: UserSettings) {
     blockUnsafeNpmPackages: settings.blockUnsafeNpmPackages ?? null,
     enableCodeExplorer: settings.enableCodeExplorer ?? null,
     enableExplorerSubagent: settings.enableExplorerSubagent ?? null,
-    enableImplementerSubagent: settings.enableImplementerSubagent ?? null,
     enableAdvancedSubagents: settings.enableAdvancedSubagents ?? null,
     enableAutoReview: settings.enableAutoReview ?? null,
     enableReviewButton: settings.enableReviewButton ?? null,

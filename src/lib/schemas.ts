@@ -697,7 +697,6 @@ const BaseUserSettingsFields = {
   enableExplorerSubagent: z.boolean().optional(),
   enableAutoReview: z.boolean().optional(),
   enableReviewButton: z.boolean().optional(),
-  enableImplementerSubagent: z.boolean().optional(),
   enableAdvancedSubagents: z.boolean().optional(),
   autoFixReviewIssues: z.boolean().optional(),
   // Deploying to a server the user runs themselves, through Coolify. Off
@@ -809,6 +808,7 @@ export function migrateStoredSettings(
     activeSettings.maxToolCallSteps = 500;
   }
   delete activeSettings.enableNativeGit;
+  delete activeSettings.enableImplementerSubagent;
   delete activeSettings.enableAutoFixProblems;
   delete activeSettings.thinkingBudget;
   if (stored.agentToolConsents) {
@@ -827,7 +827,6 @@ export function migrateStoredSettings(
   return {
     ...activeSettings,
     selectedModel: getAutoSidekickRuntimeModel(stored.selectedModel),
-    enableImplementerSubagent: false,
     selectedChatMode: migrateStoredChatMode(stored.selectedChatMode),
     defaultChatMode: migrateStoredChatMode(stored.defaultChatMode),
     enableChatEventNotifications:

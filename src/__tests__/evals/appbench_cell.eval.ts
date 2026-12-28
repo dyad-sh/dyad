@@ -17,13 +17,6 @@ import { execSync } from "node:child_process";
 
 const RUN = process.env.APPBENCH_CELL === "1";
 
-// Keep historical writer benchmark cells reproducible outside the shipped app.
-vi.mock("@/lib/implementer", () => ({
-  IMPLEMENTER_ENABLED:
-    process.env.APPBENCH_IMPLEMENTER === "1" ||
-    process.env.APPBENCH_MODEL === "auto/auto-sidekick",
-}));
-
 const h = vi.hoisted(() => {
   process.env.NODE_ENV = "development";
   if (process.env.APPBENCH_CELL === "1") {
@@ -192,7 +185,7 @@ async function json(url: string, init?: RequestInit) {
         // benchmark decision 2026-07-28); the same policy must apply to the
         // phase-2 CLI harnesses for cross-harness fairness.
         // Must cover every tool whose defaultConsent is "ask" and that the
-        // agent (or its Implementer) can reach, or the run stalls 300s and then
+        // agent can reach, or the run stalls 300s and then
         // denies. Enumerate with:
         //   grep -rn 'defaultConsent: "ask"' src/pro/main/ipc/handlers/local_agent/tools/
         // `rebuild_app` was renamed `reinstall_and_restart_app`; the old key is
@@ -378,14 +371,6 @@ async function json(url: string, init?: RequestInit) {
           // system prompt is not captured in the message logs, so a prompt A/B
           // could otherwise only be verified by inference — and an env var that
           // silently failed to propagate would produce look-alike numbers.
-          // Label only: the V1/V2/V3 guidance A/B flag was retired after the delegation
-          // experiment; the product prompt ships one guidance text.
-          implementerGuidance:
-            process.env.DYAD_IMPLEMENTER_GUIDANCE ?? "product",
-          // Same reasoning: whether this cell had an Implementer at all is
-          // otherwise only inferable from spawn counts, which are zero both
-          // when the model chose not to delegate and when it could not.
-          implementerForced: process.env.APPBENCH_IMPLEMENTER === "1",
           devServerLiveBefore: liveBefore.ok,
           devServerLiveAfter: harness.devServerUrl() != null,
           // Recorded so a cell can be audited for whether the agent could

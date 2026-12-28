@@ -49,16 +49,10 @@ import { runExploreCodeSubagent } from "../tools/explore_code_subagent";
 import { buildReviewTarget, type ReviewTarget } from "./review_target";
 import {
   closeAndDisposeTurnsForChat,
-  closeMutationActor,
-  createMutationActivityOwner,
   describeTurnActivity,
   normalizeMutationScope,
-  reserveSubagentRun,
   tryBeginTurnFinalization,
-  validateMutationScope,
   waitForMutationActorDrain,
-  type ActivityHandle,
-  type MutationActivityOwner,
 } from "./mutation_activity_tracker";
 import {
   parseReviewResult,
@@ -71,14 +65,12 @@ import {
 } from "./controller";
 import { SUBAGENT_NONTERMINAL_STATUSES, subagentLifecycleState } from "./state";
 import type { SubagentLifecycleEvent } from "./transition";
-import type { ImplementerJoinSummary } from "./subagent_failure_reporting";
 
 export { SUBAGENT_NONTERMINAL_STATUSES } from "./state";
 
 const MODELS = {
   explorer: { provider: "openai", name: SMALL_MODEL_NAME, effort: "high" },
   reviewer: { provider: "openai", name: "gpt-5.6-sol", effort: "medium" },
-  implementer: { provider: "openai", name: SMALL_MODEL_NAME, effort: "high" },
 } as const;
 const MAX_DURABLE_REPORT_CHARS = 100_000;
 const MAX_ACTIVITY_XML_CHARS = 200_000;
@@ -87,115 +79,34 @@ const MAX_MODEL_HISTORY_CHARS = 100_000;
 const AUTO_REVIEW_BARRIER_MAX_WAIT_MS = 10 * 60 * 1000;
 const ROOT_FINALIZATION_MAX_WAIT_MS = 20 * 60 * 1000;
 const SAFE_ABORT_DRAIN_MAX_WAIT_MS = 30 * 1000;
-const SAFE_ABORT_BARRIER_MAX_WAIT_MS = 31 * 1000;
 const SUBAGENT_MAX_STEPS = 50;
-/**
- * The Implementer is the only persona that both writes code and verifies it —
- * it can run type checks, restart the app and read its logs, and fix what it
- * finds. Each of those is a model step, so a verify/fix/re-verify loop costs
- * several steps a read-only Explorer or Reviewer never spends. 50 was sized for a
- * sub-agent that could only edit files; keeping it there caps the Implementer
- * mid-verification, which is the one place a partial result is most misleading.
- */
-const IMPLEMENTER_MAX_STEPS = 100;
 
-async function waitForSafeAbortDrain(
-  waitForSafeAbort?: () => Promise<void>,
-): Promise<void> {
-  if (!waitForSafeAbort) return;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      waitForSafeAbort(),
-      new Promise<void>((resolve) => {
-        timeout = setTimeout(resolve, SAFE_ABORT_BARRIER_MAX_WAIT_MS);
-      }),
-    ]);
-  } finally {
-    if (timeout) clearTimeout(timeout);
-  }
-}
-
-export async function withFinalizationAdmission<T>(params: {
-  abortSignal?: AbortSignal;
-  deadlineAt: number;
-  operation: () => Promise<T>;
-}): Promise<T> {
-  assertFinalizationWaitActive(params.abortSignal, params.deadlineAt);
-  return params.operation();
-}
-
-function maxStepsFor(persona: SubagentPersona): number {
-  return persona === "implementer" ? IMPLEMENTER_MAX_STEPS : SUBAGENT_MAX_STEPS;
-}
-
-/**
- * Resolve with `promise`, or reject after `signal` aborts and the optional
- * safety barrier settles. The barrier lets a writable caller drain an atomic
- * mutation before cancellation unwinds its lease. The listener is removed on
- * settle so the signal does not retain the promise.
- */
-export function raceWithAbort<T>(
+export async function raceWithAbort<T>(
   promise: Promise<T>,
   signal: AbortSignal | undefined,
-  waitForSafeAbort?: () => Promise<void>,
 ): Promise<T> {
   if (!signal) return promise;
-  const drain = () => waitForSafeAbortDrain(waitForSafeAbort);
+  const cancelled = () =>
+    new DyadError("Sub-agent run aborted.", DyadErrorKind.UserCancelled);
   if (signal.aborted) {
-    // The caller is no longer awaiting the original promise, so attach a
-    // rejection handler before returning the cancellation result.
     void promise.catch(() => {});
-    return drain().then(() => {
-      throw new DyadError(
-        "Sub-agent run aborted.",
-        DyadErrorKind.UserCancelled,
-      );
-    });
+    throw cancelled();
   }
-  return new Promise<T>((resolve, reject) => {
-    let aborted = false;
-    let settled = false;
-    const finish = (complete: () => void) => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener("abort", onAbort);
-      complete();
-    };
-    const onAbort = () => {
-      aborted = true;
-      void drain().then(
-        () => {
-          finish(() =>
-            reject(
-              new DyadError(
-                "Sub-agent run aborted.",
-                DyadErrorKind.UserCancelled,
-              ),
-            ),
-          );
-        },
-        (error) => finish(() => reject(error)),
-      );
-    };
+  let onAbort: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(cancelled());
     signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        if (!aborted) finish(() => resolve(value));
-      },
-      (error) => {
-        if (!aborted) finish(() => reject(error));
-      },
-    );
   });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort!);
+  }
 }
 
 const logger = log.scope("subagent_manager");
 
-const abortControllers = new Map<
-  string,
-  { controller: AbortController; actorRunId?: string }
->();
+const abortControllers = new Map<string, { controller: AbortController }>();
 const cancelledThreadIds = new Set<string>();
 const autoFixOwnerByThread = new Map<string, number>();
 const followupRunners = new Map<string, (assignment: string) => void>();
@@ -207,7 +118,6 @@ const pendingRuns: Array<{
   chatId: number;
   source: "model" | "review_button" | "auto_review" | "followup";
   run: () => Promise<void>;
-  activity?: ActivityHandle;
 }> = [];
 const eventTargets = new Set<WebContents>();
 
@@ -247,7 +157,7 @@ export async function settleSubagentsForChatDeletion(
 
     for (let index = pendingRuns.length - 1; index >= 0; index--) {
       if (pendingRuns[index].chatId === chatId) {
-        pendingRuns.splice(index, 1)[0].activity?.settle();
+        pendingRuns.splice(index, 1);
       }
     }
     for (const { id } of threads) {
@@ -454,66 +364,37 @@ export async function updateSubagentActivity(params: {
 
 export async function spawnModelSubagent(params: {
   ctx: AgentContext;
-  persona: "explorer" | "implementer";
+  persona: "explorer";
   taskName: string;
   assignment: string;
   scope: string[];
   buildTools: (params: {
     ctx: AgentContext;
-    contextOverrides?: Partial<AgentContext>;
     threadId: string;
-    persona: "explorer" | "implementer";
+    persona: "explorer";
     taskName: string;
-    scope: string[];
     abortSignal: AbortSignal;
-    mutationActivityOwner?: MutationActivityOwner;
   }) => ToolSet;
 }): Promise<string> {
   assertPro(params.persona);
-  assertPersonaEnabled(
-    params.persona,
-    params.ctx.canUseImplementerSubagent === true,
-  );
-  if (params.persona === "implementer" && params.scope.length === 0) {
-    throw new DyadError(
-      "Implementer requires an explicit path scope.",
-      DyadErrorKind.Validation,
-    );
-  }
+  assertPersonaEnabled(params.persona);
   await preflightPersonaModel(
     params.persona,
     params.ctx.chatId,
     params.ctx.inferenceSettings,
   );
 
-  const normalizedScope =
-    params.persona === "implementer"
-      ? validateMutationScope(params.scope)
-      : params.scope.map(normalizeMutationScope);
-  const initialAssignment = buildSubagentAssignment(
-    params.persona,
-    params.assignment,
-    normalizedScope,
-  );
+  const normalizedScope = params.scope.map(normalizeMutationScope);
   const threadId = crypto.randomUUID();
   const thread = await subagentDisposalRegistry.withAdmission(
     params.ctx.chatId,
     async () => {
-      if (
-        params.persona === "implementer" &&
-        !params.ctx.mutationActivityOwner
-      ) {
-        throw new DyadError(
-          "Writable sub-agent is missing its owning root turn.",
-          DyadErrorKind.Precondition,
-        );
-      }
       const thread = await createThread({
         id: threadId,
         chatId: params.ctx.chatId,
         persona: params.persona,
         taskName: params.taskName,
-        assignment: initialAssignment,
+        assignment: params.assignment,
         invocationSource: "model",
         contextJson: {
           scope: normalizedScope,
@@ -521,48 +402,23 @@ export async function spawnModelSubagent(params: {
         },
       });
       const run = (assignment: string) => {
-        let owner: MutationActivityOwner | undefined;
-        let activity: ActivityHandle | undefined;
-        if (params.persona === "implementer") {
-          const rootOwner = params.ctx.mutationActivityOwner!;
-          owner = createMutationActivityOwner({
-            appId: rootOwner.appId,
-            turnId: rootOwner.turnId,
-            chatId: rootOwner.chatId,
-            threadId: thread.id,
-            persona: "implementer",
-          });
-          activity = reserveSubagentRun(owner);
-        }
         enqueueRun({
           threadId: thread.id,
           chatId: params.ctx.chatId,
           source: "model",
-          activity,
           run: () =>
-            runThread(
+            runExplorerThread(
               thread.id,
-              params.ctx.appId,
-              buildSubagentAssignment(
-                params.persona,
-                assignment,
-                normalizedScope,
-              ),
+              assignment,
               params.ctx,
-              (abortSignal, contextOverrides) =>
+              (abortSignal) =>
                 params.buildTools({
                   ctx: params.ctx,
-                  contextOverrides,
                   threadId: thread.id,
                   persona: params.persona,
                   taskName: params.taskName,
-                  scope: normalizedScope,
                   abortSignal,
-                  mutationActivityOwner: owner,
                 }),
-              normalizedScope,
-              owner,
-              activity,
             ),
         });
       };
@@ -709,32 +565,8 @@ export async function cancelSubagent(
   );
   const schedulerStillOwnsRun =
     activeRunsByChat.get(chatId)?.has(threadId) === true;
-  if (pendingIndex >= 0)
-    pendingRuns.splice(pendingIndex, 1)[0].activity?.settle();
+  if (pendingIndex >= 0) pendingRuns.splice(pendingIndex, 1);
   await applyThreadLifecycle(thread, { type: "REQUEST_STOP" });
-  // An active writer keeps its exact activity tokens until its current tool
-  // invocation unwinds. Pending runs are safe to settle because the
-  // cancellation tombstone prevents startup.
-  if (thread.persona === "implementer" && activeRun?.actorRunId) {
-    closeMutationActor(activeRun.actorRunId);
-    const drained = await waitForMutationActorDrain(
-      activeRun.actorRunId,
-      SAFE_ABORT_DRAIN_MAX_WAIT_MS,
-    );
-    if (!drained) {
-      void waitForMutationActorDrain(activeRun.actorRunId)
-        .then(() =>
-          finishThread(threadId, "cancelled", null, "Cancelled by user."),
-        )
-        .catch((error) =>
-          logger.error(
-            "Failed to settle delayed sub-agent cancellation",
-            error,
-          ),
-        );
-      return;
-    }
-  }
   await finishThread(threadId, "cancelled", null, "Cancelled by user.");
   if (pendingIndex >= 0 || (!activeRun && !schedulerStillOwnsRun)) {
     cancelledThreadIds.delete(threadId);
@@ -1161,13 +993,10 @@ export async function followupSubagent(
     ctx: AgentContext;
     buildTools: (params: {
       ctx: AgentContext;
-      contextOverrides?: Partial<AgentContext>;
       threadId: string;
-      persona: "explorer" | "implementer";
+      persona: "explorer";
       taskName: string;
-      scope: string[];
       abortSignal: AbortSignal;
-      mutationActivityOwner?: MutationActivityOwner;
     }) => ToolSet;
   },
 ): Promise<SubagentPersona> {
@@ -1185,30 +1014,18 @@ async function followupSubagentAdmitted(
     ctx: AgentContext;
     buildTools: (params: {
       ctx: AgentContext;
-      contextOverrides?: Partial<AgentContext>;
       threadId: string;
-      persona: "explorer" | "implementer";
+      persona: "explorer";
       taskName: string;
-      scope: string[];
       abortSignal: AbortSignal;
-      mutationActivityOwner?: MutationActivityOwner;
     }) => ToolSet;
   },
 ): Promise<SubagentPersona> {
   const thread = await getOwnedThread(chatId, threadId);
   assertSubagentFollowupAllowed(thread.status);
-  assertPersonaEnabled(
-    thread.persona,
-    currentTurn?.ctx.canUseImplementerSubagent === true,
-  );
-  if (thread.persona === "implementer" && !currentTurn) {
-    throw new DyadError(
-      "Implementer follow-ups must run through an active root Agent turn so their changes are verified, deployed, and committed.",
-      DyadErrorKind.Precondition,
-    );
-  }
+  assertPersonaEnabled(thread.persona);
   let run = followupRunners.get(threadId);
-  if (currentTurn && thread.persona !== "reviewer") {
+  if (currentTurn && thread.persona === "explorer") {
     const persona = thread.persona;
     if (currentTurn.ctx.chatId !== chatId) {
       throw new DyadError(
@@ -1216,56 +1033,24 @@ async function followupSubagentAdmitted(
         DyadErrorKind.Validation,
       );
     }
-    const scope = Array.isArray(thread.contextJson?.scope)
-      ? thread.contextJson.scope.filter(
-          (value): value is string => typeof value === "string",
-        )
-      : [];
     run = (nextAssignment: string) => {
-      let owner: MutationActivityOwner | undefined;
-      let activity: ActivityHandle | undefined;
-      if (persona === "implementer") {
-        const rootOwner = currentTurn.ctx.mutationActivityOwner;
-        if (!rootOwner) {
-          throw new DyadError(
-            "Writable follow-up is missing its owning root turn.",
-            DyadErrorKind.Precondition,
-          );
-        }
-        owner = createMutationActivityOwner({
-          appId: rootOwner.appId,
-          turnId: rootOwner.turnId,
-          chatId: rootOwner.chatId,
-          threadId: thread.id,
-          persona: "implementer",
-        });
-        activity = reserveSubagentRun(owner);
-      }
       enqueueRun({
         threadId: thread.id,
         chatId,
         source: "followup",
-        activity,
         run: () =>
-          runThread(
+          runExplorerThread(
             thread.id,
-            currentTurn.ctx.appId,
             nextAssignment,
             currentTurn.ctx,
-            (abortSignal, contextOverrides) =>
+            (abortSignal) =>
               currentTurn.buildTools({
                 ctx: currentTurn.ctx,
-                contextOverrides,
                 threadId: thread.id,
                 persona,
                 taskName: thread.taskName,
-                scope,
                 abortSignal,
-                mutationActivityOwner: owner,
               }),
-            scope,
-            owner,
-            activity,
           ),
       });
     };
@@ -1369,74 +1154,14 @@ export async function waitForSubagents(
   }
 }
 
-export async function waitForOwnedSubagentsAndSealTurn(
-  chatId: number,
-  threadIds: string[],
+export async function sealMutationTurn(
   turnId: string,
   abortSignal?: AbortSignal,
-): Promise<ImplementerJoinSummary[]> {
+): Promise<void> {
   const deadlineAt = Date.now() + ROOT_FINALIZATION_MAX_WAIT_MS;
   while (true) {
     assertFinalizationWaitActive(abortSignal, deadlineAt, turnId);
-    const summaries =
-      threadIds.length > 0
-        ? await waitForSubagents(
-            chatId,
-            threadIds,
-            abortSignal,
-            Math.max(1, deadlineAt - Date.now()),
-          )
-        : [];
-    const finalized = await withFinalizationAdmission({
-      abortSignal,
-      deadlineAt,
-      operation: async () => {
-        assertFinalizationWaitActive(abortSignal, deadlineAt, turnId);
-        const pending =
-          threadIds.length === 0
-            ? []
-            : await db.query.agentMessages.findMany({
-                where: and(
-                  inArray(agentMessages.threadId, [...new Set(threadIds)]),
-                  eq(agentMessages.consumed, false),
-                  eq(agentMessages.role, "root"),
-                ),
-              });
-        const pendingIds = new Set(pending.map((message) => message.threadId));
-        const rows = await Promise.all(
-          [...new Set(threadIds)].map((id) => getOwnedThread(chatId, id)),
-        );
-        if (
-          !rows.every((row) =>
-            isSubagentJoinReady(
-              row.status,
-              pendingIds.has(row.id),
-              followupRunners.has(row.id),
-            ),
-          )
-        ) {
-          return false;
-        }
-        return tryBeginTurnFinalization(turnId);
-      },
-    });
-    if (finalized) {
-      return Promise.all(
-        summaries.map(async (summary) => {
-          if (isAcceptableImplementerJoinStatus(summary.status)) {
-            return { ...summary, latestActivity: null };
-          }
-          const activity = await db.query.agentActivities.findFirst({
-            where: eq(agentActivities.threadId, summary.id),
-            orderBy: [desc(agentActivities.sequence)],
-          });
-          return {
-            ...summary,
-            latestActivity: activity ? toActivitySummary(activity) : null,
-          };
-        }),
-      );
-    }
+    if (tryBeginTurnFinalization(turnId)) return;
     await waitForAbortableDelay(250, abortSignal);
   }
 }
@@ -1444,7 +1169,7 @@ export async function waitForOwnedSubagentsAndSealTurn(
 function assertFinalizationWaitActive(
   abortSignal: AbortSignal | undefined,
   deadlineAt: number,
-  turnId?: string,
+  turnId: string,
 ): void {
   if (abortSignal?.aborted) {
     throw new DyadError(
@@ -1454,7 +1179,7 @@ function assertFinalizationWaitActive(
   }
   if (Date.now() >= deadlineAt) {
     // Name only this turn's blocking actor/activity; unrelated chats continue.
-    const blocker = turnId ? describeTurnActivity(turnId) : null;
+    const blocker = describeTurnActivity(turnId);
     throw new DyadError(
       `Timed out waiting to finalize this turn's app changes. ${
         blocker ??
@@ -1465,107 +1190,11 @@ function assertFinalizationWaitActive(
   }
 }
 
-/**
- * "partial" means the sub-agent ran out of model steps (or an Explorer fell back
- * to a deterministic report) — it is a budget outcome, not a failure. The work it
- * did is kept: `appendAssistantMessage` writes the report before `finishThread`
- * records the status, so the root agent has something to act on either way.
- *
- * The root agent already handles its OWN step limit this way: it appends a
- * `<dyad-step-limit>` notice and finishes the turn (see local_agent_handler).
- * Treating the same condition in a sub-agent as fatal threw away the parent's
- * entire turn — including work unrelated to the sub-agent — over a budget the
- * caller never set. Genuine failures still surface as "failed"/"cancelled" and
- * are still rejected here.
- */
-export function isAcceptableImplementerJoinStatus(status: string): boolean {
-  return status === "completed" || status === "partial";
-}
-
-type RootImplementerProviderContext = Partial<
-  Pick<
-    AgentContext,
-    | "supabaseProjectId"
-    | "supabaseOrganizationSlug"
-    | "neonProjectId"
-    | "neonActiveBranchId"
-    | "supabaseProviderToolsAvailable"
-    | "neonProviderToolsAvailable"
-    | "frameworkType"
-  >
->;
-
-export async function prepareImplementerRunContext(
-  rootCtx: AgentContext,
-): Promise<{
-  systemPrompt?: string;
-  contextOverrides?: Partial<AgentContext>;
-  rootContextOverrides?: RootImplementerProviderContext;
-}> {
-  if (!rootCtx.refreshImplementerContext) {
-    return {
-      systemPrompt: rootCtx.implementerFallbackSystemPrompt,
-      contextOverrides: {
-        supabaseProviderToolsAvailable: false,
-        neonProviderToolsAvailable: false,
-      },
-    };
-  }
-  try {
-    const { systemPrompt, ...contextOverrides } =
-      await rootCtx.refreshImplementerContext();
-    return {
-      systemPrompt,
-      contextOverrides,
-      rootContextOverrides: {
-        supabaseProjectId: contextOverrides.supabaseProjectId,
-        supabaseOrganizationSlug: contextOverrides.supabaseOrganizationSlug,
-        neonProjectId: contextOverrides.neonProjectId,
-        neonActiveBranchId: contextOverrides.neonActiveBranchId,
-        supabaseProviderToolsAvailable:
-          contextOverrides.supabaseProviderToolsAvailable,
-        neonProviderToolsAvailable: contextOverrides.neonProviderToolsAvailable,
-        frameworkType: contextOverrides.frameworkType,
-      },
-    };
-  } catch (error) {
-    logger.warn(
-      "Failed to refresh Implementer provider context; using the capability-aware fallback prompt",
-      error,
-    );
-    return {
-      systemPrompt: rootCtx.implementerFallbackSystemPrompt,
-      contextOverrides: {
-        supabaseProviderToolsAvailable: false,
-        neonProviderToolsAvailable: false,
-      },
-    };
-  }
-}
-
-export function syncRootImplementerProviderContext(
-  rootCtx: AgentContext,
-  rootContextOverrides: RootImplementerProviderContext | undefined,
-): void {
-  if (!rootContextOverrides) return;
-  // Root-owned finalization (notably deferred provider deployments) must use
-  // the same provider identity and availability that the child just refreshed.
-  // Mutation bookkeeping remains owned by rootCtx.
-  Object.assign(rootCtx, rootContextOverrides);
-}
-
-async function runThread(
+async function runExplorerThread(
   threadId: string,
-  appId: number,
   assignment: string,
   rootCtx: AgentContext,
-  buildTools: (
-    abortSignal: AbortSignal,
-    contextOverrides?: Partial<AgentContext>,
-  ) => ToolSet,
-  scope: string[],
-  mutationOwner?: MutationActivityOwner,
-  runActivity?: ActivityHandle,
+  buildTools: (abortSignal: AbortSignal) => ToolSet,
 ): Promise<void> {
   const thread = await getThread(threadId);
   if (cancelledThreadIds.delete(threadId)) return;
@@ -1573,84 +1202,50 @@ async function runThread(
   let shouldContinue = false;
   abortControllers.set(threadId, {
     controller,
-    actorRunId: mutationOwner?.actorRunId,
   });
   const entitlementWatcher = watchEntitlement(threadId, controller);
   const claimedExplorerMessageIds = new Set<number>();
   try {
-    assertPersonaEnabled(
-      thread.persona,
-      rootCtx.canUseImplementerSubagent === true,
-    );
+    assertPersonaEnabled(thread.persona);
     if (controller.signal.aborted || cancelledThreadIds.has(threadId)) return;
     if (!(await updateStatus(threadId, "running"))) return;
-    const implementerRunContext =
-      thread.persona === "implementer"
-        ? await prepareImplementerRunContext(rootCtx)
-        : {};
-    syncRootImplementerProviderContext(
-      rootCtx,
-      implementerRunContext.rootContextOverrides,
-    );
-    const tools = buildTools(
-      controller.signal,
-      implementerRunContext.contextOverrides,
-    );
+    const tools = buildTools(controller.signal);
     let usedExplorerFallback = false;
-    let explorerAssignment = assignment;
-    if (thread.persona === "explorer") {
-      const messages = await db.query.agentMessages.findMany({
-        where: eq(agentMessages.threadId, threadId),
-        orderBy: [asc(agentMessages.sequence)],
-      });
-      const pendingRootMessages = messages.filter(
-        (message) => message.role === "root" && !message.consumed,
-      );
-      for (const message of pendingRootMessages) {
-        claimedExplorerMessageIds.add(message.id);
-      }
-      explorerAssignment = buildExplorerFollowupAssignment({
-        originalAssignment: thread.assignment,
-        currentAssignment: assignment,
-        priorReport: messages
-          .slice()
-          .reverse()
-          .find((message) => message.role === "assistant")?.content,
-        rootMessages: pendingRootMessages.map((message) => message.content),
-      });
+    const messages = await db.query.agentMessages.findMany({
+      where: eq(agentMessages.threadId, threadId),
+      orderBy: [asc(agentMessages.sequence)],
+    });
+    const pendingRootMessages = messages.filter(
+      (message) => message.role === "root" && !message.consumed,
+    );
+    for (const message of pendingRootMessages) {
+      claimedExplorerMessageIds.add(message.id);
     }
-    const result =
-      thread.persona === "explorer"
-        ? {
-            text: await runExploreCodeSubagent({
-              args: { query: explorerAssignment, intent: "explain" },
-              ctx: {
-                ...rootCtx,
-                mutationActivityOwner: mutationOwner,
-                subagentThreadId: threadId,
-                subagentPersona: "explorer",
-                abortSignal: controller.signal,
-              },
-              tools,
-              onUsage: (usage) => recordModelUsage(threadId, usage),
-              onFinalized: ({ usedFallback }) => {
-                usedExplorerFallback = usedFallback;
-              },
-            }),
-            hitStepLimit: false,
-          }
-        : await runModel({
-            threadId,
-            chatId: rootCtx.chatId,
-            inferenceSettings: rootCtx.inferenceSettings,
-            appId,
-            persona: thread.persona,
-            assignment,
-            tools,
-            abortSignal: controller.signal,
-            systemPromptOverride: implementerRunContext.systemPrompt,
-          });
-    const durableResult = boundDurableReport(result.text).trim();
+    const explorerAssignment = buildExplorerFollowupAssignment({
+      originalAssignment: thread.assignment,
+      currentAssignment: assignment,
+      priorReport: messages
+        .slice()
+        .reverse()
+        .find((message) => message.role === "assistant")?.content,
+      rootMessages: pendingRootMessages.map((message) => message.content),
+    });
+    const report = await runExploreCodeSubagent({
+      args: { query: explorerAssignment, intent: "explain" },
+      ctx: {
+        ...rootCtx,
+        mutationActivityOwner: undefined,
+        subagentThreadId: threadId,
+        subagentPersona: "explorer",
+        abortSignal: controller.signal,
+      },
+      tools,
+      onUsage: (usage) => recordModelUsage(threadId, usage),
+      onFinalized: ({ usedFallback }) => {
+        usedExplorerFallback = usedFallback;
+      },
+    });
+    const durableResult = boundDurableReport(report).trim();
     if (!durableResult) {
       throw new Error("Sub-agent finished without a report.");
     }
@@ -1663,13 +1258,11 @@ async function runThread(
     await appendAssistantMessage(threadId, durableResult);
     await finishThread(
       threadId,
-      result.hitStepLimit || usedExplorerFallback ? "partial" : "completed",
+      usedExplorerFallback ? "partial" : "completed",
       { report: durableResult },
-      result.hitStepLimit
-        ? `Sub-agent stopped after ${maxStepsFor(thread.persona)} model steps.`
-        : usedExplorerFallback
-          ? "Explorer returned a deterministic report from observed evidence."
-          : null,
+      usedExplorerFallback
+        ? "Explorer returned a deterministic report from observed evidence."
+        : null,
     );
     shouldContinue = true;
   } catch (error) {
@@ -1684,12 +1277,7 @@ async function runThread(
     clearInterval(entitlementWatcher);
     abortControllers.delete(threadId);
     cancelledThreadIds.delete(threadId);
-    try {
-      if (shouldContinue) await schedulePendingFollowup(threadId);
-    } finally {
-      if (mutationOwner) closeMutationActor(mutationOwner.actorRunId);
-      runActivity?.settle();
-    }
+    if (shouldContinue) await schedulePendingFollowup(threadId);
   }
 }
 
@@ -1727,7 +1315,7 @@ async function runReview(
   const entitlementWatcher = watchEntitlement(threadId, controller);
   try {
     if (!(await updateStatus(threadId, "running"))) return;
-    const reviewResult = await runModel({
+    const report = await runReviewModel({
       threadId,
       chatId: thread.chatId,
       appId,
@@ -1736,7 +1324,6 @@ async function runReview(
       tools: {},
       abortSignal: controller.signal,
     });
-    const report = reviewResult.text;
     const parsed = parseReviewResult(report, target.files);
     const { target: currentTarget } = await buildCoordinatedReviewTarget({
       chatId: thread.chatId,
@@ -1782,16 +1369,13 @@ type RunModelParams = {
   chatId: number;
   inferenceSettings?: UserSettings;
   appId: number;
-  persona: SubagentPersona;
+  persona: "reviewer";
   assignment: string;
   tools: ToolSet;
   abortSignal: AbortSignal;
-  systemPromptOverride?: string;
 };
 
-async function runModel(
-  params: RunModelParams,
-): Promise<{ text: string; hitStepLimit: boolean }> {
+async function runReviewModel(params: RunModelParams): Promise<string> {
   assertPro(params.persona);
   const claimedRootMessageIds = new Set<number>();
   const settings = await personaModelSettings(
@@ -1818,10 +1402,8 @@ async function runModel(
         modelInfo.modelClient.reasoningEffortProviderId,
       modelSelection: settings.selectedModel,
     }),
-    system: resolveSubagentSystemPrompt(
-      params.persona,
-      params.systemPromptOverride,
-    ),
+    system:
+      "You are Dyad Reviewer. Be independent, concise, evidence-based, and read-only.",
     messages: history,
     tools: params.tools,
     prepareStep: async ({ messages: stepMessages }) => {
@@ -1850,12 +1432,9 @@ async function runModel(
     onError: ({ error }) => {
       streamError ??= error;
     },
-    stopWhen: stepCountIs(maxStepsFor(params.persona)),
+    stopWhen: stepCountIs(SUBAGENT_MAX_STEPS),
     abortSignal: params.abortSignal,
   });
-  // Race aggregation against the abort signal. Actor-scoped cancellation in
-  // cancelSubagent closes the exact generation and waits for its tracked
-  // mutation tokens without blocking unrelated turns.
   const [text, usage, steps] = await raceWithAbort(
     Promise.all([result.text, result.totalUsage, result.steps]),
     params.abortSignal,
@@ -1875,10 +1454,7 @@ async function runModel(
       0,
     ),
   });
-  return {
-    text,
-    hitStepLimit: steps.length >= maxStepsFor(params.persona),
-  };
+  return text;
 }
 
 export function prepareSubagentStepMessages(
@@ -1918,7 +1494,7 @@ async function recordModelUsage(
 }
 
 async function personaModelSettings(
-  persona: SubagentPersona,
+  persona: keyof typeof MODELS,
   chatId: number,
   acceptedSettings?: UserSettings,
 ) {
@@ -1936,7 +1512,7 @@ async function personaModelSettings(
 }
 
 async function preflightPersonaModel(
-  persona: SubagentPersona,
+  persona: keyof typeof MODELS,
   chatId: number,
   acceptedSettings?: UserSettings,
 ): Promise<void> {
@@ -2027,42 +1603,10 @@ export function buildBoundedModelHistory(params: {
   return history;
 }
 
-export function buildSubagentAssignment(
-  persona: SubagentPersona,
-  assignment: string,
-  scope: string[],
-): string {
-  if (persona !== "implementer" || scope.length === 0) return assignment;
-  return `${assignment}\n\nEXPECTED FILE FOCUS (advisory; cross it when correctness requires):\n${scope
-    .map((path) => `- ${path}`)
-    .join("\n")}`;
-}
-
-export function shouldDrainMutationOnAbort(persona: SubagentPersona): boolean {
-  return persona === "implementer";
-}
-
-function systemPrompt(persona: SubagentPersona): string {
-  if (persona === "reviewer")
-    return "You are Dyad Reviewer. Be independent, concise, evidence-based, and read-only.";
-  if (persona === "implementer")
-    return "You are Dyad Implementer. Complete the focused assignment using only provided tools. Treat assigned paths as the expected focus, but cross them when correctness requires it and report every changed file and unresolved issue.";
-  return "You are Dyad Explorer. Investigate read-only, cite files and evidence, and return a concise report with confidence and recommended next action.";
-}
-
-export function resolveSubagentSystemPrompt(
-  persona: SubagentPersona,
-  implementerPrompt?: string,
-): string {
-  return persona === "implementer" && implementerPrompt
-    ? implementerPrompt
-    : systemPrompt(persona);
-}
-
 async function createThread(params: {
   id?: string;
   chatId: number;
-  persona: SubagentPersona;
+  persona: keyof typeof MODELS;
   taskName: string;
   assignment: string;
   invocationSource: "model" | "review_button" | "auto_review" | "followup";
@@ -2379,10 +1923,7 @@ async function markReviewOutdated(
   await applyThreadLifecycle(thread, { type: "MARK_REVIEW_OUTDATED", error });
 }
 
-function assertPersonaEnabled(
-  persona: SubagentPersona,
-  implementerEnabledForTurn = false,
-): void {
+function assertPersonaEnabled(persona: SubagentPersona): void {
   const settings = readSettings();
   if (persona === "explorer" && !settings.enableExplorerSubagent) {
     throw new DyadError(
@@ -2390,12 +1931,11 @@ function assertPersonaEnabled(
       DyadErrorKind.Precondition,
     );
   }
-  if (persona === "implementer" && !implementerEnabledForTurn) {
+  if (persona === "implementer")
     throw new DyadError(
-      "Implementer is unavailable for this turn.",
+      "This sub-agent has been retired.",
       DyadErrorKind.Precondition,
     );
-  }
 }
 
 function assertPro(persona?: SubagentPersona): void {
@@ -2677,7 +2217,6 @@ async function schedulePendingFollowup(threadId: string): Promise<void> {
 
 function enqueueRun(item: (typeof pendingRuns)[number]): void {
   if (subagentDisposalRegistry.isAdmissionClosed(item.chatId)) {
-    item.activity?.settle();
     followupRunners.delete(item.threadId);
     void finishThread(
       item.threadId,
@@ -2691,7 +2230,7 @@ function enqueueRun(item: (typeof pendingRuns)[number]): void {
     for (let index = pendingRuns.length - 1; index >= 0; index--) {
       const pending = pendingRuns[index];
       if (pending.chatId === item.chatId && pending.source === "auto_review") {
-        pendingRuns.splice(index, 1)[0].activity?.settle();
+        pendingRuns.splice(index, 1);
         void finishThread(
           pending.threadId,
           "cancelled",
@@ -2729,7 +2268,6 @@ function drainRuns(chatId: number): void {
         logger.error(`Sub-agent run ${item.threadId} rejected`, error),
       )
       .finally(() => {
-        item.activity?.settle();
         active.delete(item.threadId);
         if (
           active.size === 0 &&

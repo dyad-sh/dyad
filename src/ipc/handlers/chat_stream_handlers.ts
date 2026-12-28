@@ -40,7 +40,7 @@ import {
 } from "ai";
 
 import { db } from "../../db";
-import { apps, chats, messages } from "../../db/schema";
+import { chats, messages } from "../../db/schema";
 import { scheduleChatSearchIndexing } from "../../pro/main/ipc/handlers/local_agent/chat_search_indexer";
 import { and, eq, isNull } from "drizzle-orm";
 import { type SmartContextMode } from "../../lib/schemas";
@@ -49,10 +49,6 @@ import {
   constructSystemPrompt,
   readAiRules,
 } from "../../prompts/system_prompt";
-import {
-  constructImplementerPrompt,
-  resolveImplementerProvider,
-} from "../../prompts/local_agent_prompt";
 import { detectFrameworkType } from "../utils/framework_utils";
 import { getThemePromptById } from "../utils/theme_utils";
 import {
@@ -61,10 +57,7 @@ import {
   SUPABASE_NOT_AVAILABLE_SYSTEM_PROMPT,
 } from "../../prompts/supabase_prompt";
 import { registerTrustedIpcHandler } from "./trusted_handle";
-import {
-  buildNeonPromptForApp,
-  getNeonEmailVerificationEnabled,
-} from "../../neon_admin/neon_prompt_context";
+import { buildNeonPromptForApp } from "../../neon_admin/neon_prompt_context";
 import { NEON_DISCONNECTED_SYSTEM_PROMPT } from "../../prompts/neon_prompt";
 import { getDyadAppPath } from "../../paths/paths";
 import { buildDyadMediaUrl } from "../../lib/dyadMediaUrl";
@@ -184,7 +177,6 @@ import {
   isTurboEditsV2Enabled,
 } from "@/lib/schemas";
 import { isFreeProModel } from "@/lib/freeProModel";
-import { IMPLEMENTER_ENABLED } from "@/lib/implementer";
 import {
   assertChatModeCompatibleWithModel,
   normalizeStoredChatMode,
@@ -257,58 +249,6 @@ function createEmptyTextStream(): AsyncIterableStream<TextStreamPart<ToolSet>> {
 }
 
 const logger = log.scope("chat_stream_handlers");
-
-type ImplementerCapabilityApp = Pick<
-  typeof apps.$inferSelect,
-  | "supabaseProjectId"
-  | "supabaseOrganizationSlug"
-  | "neonProjectId"
-  | "neonActiveBranchId"
-  | "neonDevelopmentBranchId"
->;
-
-export function resolveImplementerCapabilityState(
-  app: ImplementerCapabilityApp,
-  settings: ReturnType<typeof readSettings>,
-) {
-  const supabaseConnected = hasSupabaseCredentialsForApp(settings, app);
-  const neonConnected = Boolean(settings.neon?.accessToken?.value);
-  const neonBranchId = app.neonActiveBranchId ?? app.neonDevelopmentBranchId;
-  const neonToolsAvailable = Boolean(
-    neonConnected && app.neonProjectId && neonBranchId,
-  );
-  const provider = resolveImplementerProvider({
-    hasSupabaseProject: Boolean(app.supabaseProjectId),
-    hasNeonProject: Boolean(app.neonProjectId),
-  });
-  const providerAvailable =
-    provider === "supabase"
-      ? supabaseConnected
-      : provider === "neon"
-        ? neonToolsAvailable
-        : false;
-  const providerMetadataToolName =
-    provider === "supabase"
-      ? "get_supabase_project_info"
-      : provider === "neon"
-        ? "get_neon_project_info"
-        : undefined;
-
-  return {
-    provider,
-    supabaseConnected,
-    neonToolsAvailable,
-    neonBranchId,
-    providerMetadataReadAvailable:
-      providerAvailable &&
-      providerMetadataToolName !== undefined &&
-      settings.agentToolConsents?.[providerMetadataToolName] !== "never",
-    databaseSchemaReadAvailable:
-      providerAvailable &&
-      settings.agentToolConsents?.["get_database_table_schema"] !== "never",
-    readGuideAvailable: settings.agentToolConsents?.["read_guide"] !== "never",
-  };
-}
 
 export interface ChatStreamExecutionObserver {
   intent: SerializableChatTurnIntent;
@@ -2513,10 +2453,6 @@ ${componentSnippet}
         const historyExplorerAvailable =
           isDyadProEnabled(settings) &&
           settings.agentToolConsents?.["explore_chat_history"] !== "never";
-        const implementerAvailable =
-          selectedChatMode === "local-agent" &&
-          isDyadProEnabled(settings) &&
-          IMPLEMENTER_ENABLED;
         const restartAppToolAvailable =
           settings.agentToolConsents?.["restart_app"] !== "never";
         const preCommitHookAvailable =
@@ -2545,86 +2481,6 @@ ${componentSnippet}
           (updatedChat.app.neonActiveBranchId ??
             updatedChat.app.neonDevelopmentBranchId),
         );
-        const implementerFallbackSystemPrompt = constructImplementerPrompt(
-          aiRules,
-          {
-            provider: resolveImplementerProvider({
-              hasSupabaseProject: Boolean(updatedChat.app.supabaseProjectId),
-              hasNeonProject: Boolean(updatedChat.app.neonProjectId),
-            }),
-            frameworkType,
-            testingEnabled: Boolean(updatedChat.app.testingEnabled),
-            runTestsAvailable:
-              settings.agentToolConsents?.["run_tests"] !== "never",
-            // Refresh failure disables every provider tool for the child, so
-            // the fallback prompt must not advertise live provider reads.
-            supabaseConnected: false,
-            neonToolsAvailable: false,
-            neonEmailVerificationEnabled: undefined,
-            providerMetadataReadAvailable: false,
-            databaseSchemaReadAvailable: false,
-            readGuideAvailable:
-              settings.agentToolConsents?.["read_guide"] !== "never",
-          },
-        );
-        const refreshImplementerContext = async () => {
-          const refreshedApp =
-            (await db.query.apps.findFirst({
-              where: eq(apps.id, updatedChat.app.id),
-            })) ?? updatedChat.app;
-          const latestSettings = readSettings();
-          const capabilityState = resolveImplementerCapabilityState(
-            refreshedApp,
-            latestSettings,
-          );
-          const {
-            provider,
-            supabaseConnected,
-            neonToolsAvailable,
-            neonBranchId,
-            providerMetadataReadAvailable,
-            databaseSchemaReadAvailable,
-            readGuideAvailable,
-          } = capabilityState;
-          // The turn keeps its workspace even if the app row changes.
-          const refreshedFrameworkType = detectFrameworkType(turnAppPath);
-          const neonEmailVerificationEnabled =
-            provider === "neon" &&
-            neonToolsAvailable &&
-            refreshedApp.neonProjectId
-              ? await getNeonEmailVerificationEnabled(
-                  refreshedApp.neonProjectId,
-                  neonBranchId,
-                )
-              : provider === "neon"
-                ? undefined
-                : false;
-          return {
-            systemPrompt: constructImplementerPrompt(aiRules, {
-              provider,
-              frameworkType: refreshedFrameworkType,
-              testingEnabled: Boolean(refreshedApp.testingEnabled),
-              runTestsAvailable:
-                latestSettings.agentToolConsents?.["run_tests"] !== "never",
-              supabaseConnected,
-              neonToolsAvailable,
-              neonEmailVerificationEnabled,
-              providerMetadataReadAvailable,
-              databaseSchemaReadAvailable,
-              readGuideAvailable,
-            }),
-            supabaseProjectId: refreshedApp.supabaseProjectId,
-            supabaseOrganizationSlug: refreshedApp.supabaseOrganizationSlug,
-            neonProjectId: refreshedApp.neonProjectId,
-            neonActiveBranchId: neonBranchId,
-            supabaseProviderToolsAvailable: Boolean(
-              supabaseConnected && refreshedApp.supabaseProjectId,
-            ),
-            neonProviderToolsAvailable: neonToolsAvailable,
-            frameworkType: refreshedFrameworkType,
-            testingEnabled: Boolean(refreshedApp.testingEnabled),
-          };
-        };
 
         // Migration on read converts "agent" to "build", so no need to check for it here
         let systemPrompt = constructSystemPrompt({
@@ -2644,7 +2500,6 @@ ${componentSnippet}
           appBlueprint,
           codeExplorerAvailable,
           historyExplorerAvailable,
-          implementerAvailable,
           testingEnabled: !!updatedChat.app?.testingEnabled,
           preCommitHookAvailable,
           restartAppToolAvailable,
@@ -3242,8 +3097,6 @@ This conversation includes one or more image attachments. When the user uploads 
               externalModelAdmission,
               freeModelMode,
               preCommitHookAvailable,
-              refreshImplementerContext,
-              implementerFallbackSystemPrompt,
               supabaseProviderToolsAvailable:
                 initialSupabaseProviderToolsAvailable,
               neonProviderToolsAvailable: initialNeonProviderToolsAvailable,

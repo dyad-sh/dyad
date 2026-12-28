@@ -41,7 +41,6 @@ describe("local-agent ask mode (integration)", () => {
       settings: {
         isTestMode: true,
         enableDyadPro: true,
-        enableImplementerSubagent: true,
         providerSettings: { auto: { apiKey: { value: "testdyadkey" } } },
         enableCodeExplorer: false,
       },

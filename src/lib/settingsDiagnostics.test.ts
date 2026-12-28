@@ -125,7 +125,6 @@ describe("getSessionDebugSettings", () => {
         "enableDyadPro",
         "enableExplorerSubagent",
         "enableGitlabPublishing",
-        "enableImplementerSubagent",
         "enableMcpToolSearch",
         "enableMultiWindow",
         "enableOwnServerDeployment",

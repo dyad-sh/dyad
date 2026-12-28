@@ -359,30 +359,16 @@ This only applies to Vite apps. Next.js apps have built-in API routes, so handle
  * to verify it. The `emitInstruction` argument is the bullet describing how to
  * emit the spec file.
  */
-const buildTestWritingGuidance = (
-  emitInstruction: string,
-  audience: "root" | "implementer" = "root",
-) => {
+const buildTestWritingGuidance = (emitInstruction: string) => {
   const dependencyInstruction =
-    audience === "root"
-      ? "Make sure `@playwright/test` is installed as a dev dependency. If it isn't already in `package.json`, install it (Playwright is required to run the test)."
-      : "If `@playwright/test` is missing from `package.json`, report the required dev dependency to the root Agent for installation.";
-  const missingAuthInstruction =
-    audience === "root"
-      ? "say so and ask the user before building auth"
-      : "report the missing auth prerequisite to the root Agent";
+    "Make sure `@playwright/test` is installed as a dev dependency. If it isn't already in `package.json`, install it (Playwright is required to run the test).";
+  const missingAuthInstruction = "say so and ask the user before building auth";
   const missingSignupInstruction =
-    audience === "root"
-      ? "build one (or an equivalent way to create a user) first. Say so clearly if you add it"
-      : "report the missing signup prerequisite to the root Agent";
+    "build one (or an equivalent way to create a user) first. Say so clearly if you add it";
   const missingLoginInstruction =
-    audience === "root"
-      ? "build one before writing the auth-gated test"
-      : "report the missing login prerequisite to the root Agent before writing the auth-gated test";
+    "build one before writing the auth-gated test";
   const inspectSupabaseAuthInstruction =
-    audience === "root"
-      ? "Use `get_database_table_schema` for the public schema and read-only catalog queries through `execute_sql` when needed to inspect the triggers on `auth.users` and their function definitions; the public-table schema alone may omit auth triggers."
-      : "Use `get_database_table_schema` when available and read existing schema/migration files. If the trigger definitions or other live-schema details are missing, ask the root Agent to obtain them with read-only catalog queries before implementing setup; do not guess.";
+    "Use `get_database_table_schema` for the public schema and read-only catalog queries through `execute_sql` when needed to inspect the triggers on `auth.users` and their function definitions; the public-table schema alone may omit auth triggers.";
   return `# Writing end-to-end tests
 
 When writing an end-to-end (e2e) test for a feature or flow, write a Playwright test.
@@ -448,17 +434,11 @@ If a single default user satisfies those requirements, use the built-in auth fix
  * Guidance for running tests and iterating on failures with the `run_tests`
  * tool. Appended to the agent test-writing guidance.
  */
-const buildAgentRunTestsGuidance = (
-  audience: "root" | "implementer" = "root",
-) => {
+const buildAgentRunTestsGuidance = () => {
   const serverUnavailableInstruction =
-    audience === "root"
-      ? "ask the user to start it with the Run button in the preview panel"
-      : "report to the root Agent that the dev server must be started with the Run button";
+    "ask the user to start it with the Run button in the preview panel";
   const attemptLimitInstruction =
-    audience === "root"
-      ? "summarize for the user what the test covers, what still fails, what you tried, and what you recommend"
-      : "report to the root Agent what the test covers, what still fails, what you tried, and what you recommend";
+    "summarize for the user what the test covers, what still fails, what you tried, and what you recommend";
   return `## Running tests and fixing failures
 
 After you write or edit specs, VERIFY them with the \`run_tests\` tool — never claim a test works without running it. Batch the affected specs with \`testFiles\` (e.g. \`run_tests({ testFiles: ["e2e-tests/signup.spec.ts", "e2e-tests/checkout.spec.ts"] })\`). Omit \`testFiles\` only when you deliberately need the whole suite. An empty list is invalid; the old \`testFile\` argument is no longer supported. By default each whole file runs. Managed Neon and Supabase apps get a unique default account per case and retry, including across files. Seed each case independently and scope its data to that account. Separate runs can overlap when the user enables parallel runs and resource admission permits it.
@@ -492,18 +472,10 @@ const AGENT_RUN_TESTS_GUIDANCE = buildAgentRunTestsGuidance();
  * app has opted into testing, so the agent keeps the e2e suite in sync with
  * feature work by default — without waiting to be asked.
  */
-const buildAgentProactiveTestsGuidance = (
-  audience: "root" | "implementer" = "root",
-  runTestsAvailable = true,
-) => {
+const buildAgentProactiveTestsGuidance = () => {
   const completionInstruction =
-    audience === "root"
-      ? "Briefly tell the user which flow you added or updated a test for"
-      : "Briefly report to the root Agent which flow you added or updated a test for";
-  const skipInstruction =
-    audience === "root"
-      ? "skip it (and say so) for trivial changes"
-      : "skip it for trivial changes and report that decision to the root Agent";
+    "Briefly tell the user which flow you added or updated a test for";
+  const skipInstruction = "skip it (and say so) for trivial changes";
   return `# Keeping end-to-end tests up to date
 
 This app has end-to-end testing enabled, so treat test coverage as PART OF THE WORK, not a separate favor to wait for. Whenever you finish implementing or changing app behavior, keep the \`e2e-tests/\` suite in sync in the SAME turn:
@@ -520,11 +492,7 @@ Use judgment about what DESERVES a test — don't test everything:
 - SKIP purely cosmetic or non-behavioral changes: styling/layout tweaks, copy/text edits, refactors that don't change behavior, config changes, and internal-only code. Don't add a test for these.
 - Keep it proportionate: ONE focused happy-path spec per feature/flow is usually enough. Don't bloat the suite with redundant or trivial tests.
 
-${
-  runTestsAvailable
-    ? `After writing or updating a spec, VERIFY it with \`run_tests\` and fix any failures (see below) before you consider the task done. ${completionInstruction}.`
-    : `After writing or updating a spec, report the required verification to the root Agent because \`run_tests\` is unavailable for this assignment. ${completionInstruction}.`
-}
+After writing or updating a spec, VERIFY it with \`run_tests\` and fix any failures (see below) before you consider the task done. ${completionInstruction}.
 
 If you're genuinely unsure whether a change warrants a test, lean toward covering real user-facing behavior; ${skipInstruction}.`;
 };
@@ -562,24 +530,6 @@ ${buildTestWritingGuidance(
 ${AGENT_RECORDED_TEST_GUIDANCE}
 
 ${AGENT_RUN_TESTS_GUIDANCE}`;
-
-/** Test-writing guidance adapted to child tools and the root-only channel. */
-export function getImplementerTestWritingGuidance(
-  runTestsAvailable: boolean,
-): string {
-  return `${buildAgentProactiveTestsGuidance("implementer", runTestsAvailable)}
-
-${buildTestWritingGuidance(
-  `- Write it with the \`write_file\` tool to a path ending in \`.spec.ts\` under \`e2e-tests/\` (e.g. \`e2e-tests/signup.spec.ts\`). Dyad detects \`.spec.ts\` spec files and surfaces them in the Tests panel where the user can run them.`,
-  "implementer",
-)}
-
-${
-  runTestsAvailable
-    ? buildAgentRunTestsGuidance("implementer")
-    : "The `run_tests` tool is unavailable for this assignment. Report the required verification to the root Agent; do not attempt to call the unavailable tool."
-}`;
-}
 
 const BUILD_SYSTEM_PROMPT_BASE = `${BUILD_SYSTEM_PREFIX}
 
@@ -772,7 +722,6 @@ export const constructSystemPrompt = ({
   appBlueprint,
   codeExplorerAvailable,
   historyExplorerAvailable,
-  implementerAvailable,
   testingEnabled,
   preCommitHookAvailable,
   restartAppToolAvailable,
@@ -824,7 +773,6 @@ export const constructSystemPrompt = ({
    */
   historyExplorerAvailable?: boolean;
   /** If true, include root-Agent guidance for delegating scoped edits. */
-  implementerAvailable?: boolean;
   /**
    * Whether the app has opted into E2E testing. Gates the local-agent
    * test-writing and `run_tests` guidance (see `constructLocalAgentPrompt`).
@@ -856,7 +804,6 @@ export const constructSystemPrompt = ({
       appBlueprint,
       codeExplorerAvailable,
       historyExplorerAvailable,
-      implementerAvailable,
       testingEnabled,
       preCommitHookAvailable,
       restartAppToolAvailable,

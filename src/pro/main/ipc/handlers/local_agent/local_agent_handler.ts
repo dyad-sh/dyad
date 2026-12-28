@@ -103,9 +103,8 @@ import {
 } from "@/ipc/utils/model_effort";
 import {
   cancelSubagent,
-  isAcceptableImplementerJoinStatus,
   waitForSubagents,
-  waitForOwnedSubagentsAndSealTurn,
+  sealMutationTurn,
 } from "./subagents/subagent_manager";
 import {
   closeMutationActor,
@@ -114,8 +113,6 @@ import {
   withTrackedMutation,
   type MutationActivityOwner,
 } from "./subagents/mutation_activity_tracker";
-import { buildImplementerFailureReport } from "./subagents/subagent_failure_reporting";
-import { IMPLEMENTER_ENABLED } from "@/lib/implementer";
 import { COMPLETED_PLANNING_QUESTIONNAIRE_RESULT_PREFIX } from "./tools/planning_questionnaire";
 
 import type {
@@ -646,24 +643,6 @@ function isAttachmentAccessToolCall(toolName: string, input: unknown): boolean {
 /**
  * Handle a chat stream in local-agent mode
  */
-export function buildImplementerOutcomeNotices(
-  partialImplementerNames: string[],
-  cancelledImplementerNames: string[],
-): string[] {
-  const notices: string[] = [];
-  if (partialImplementerNames.length > 0) {
-    notices.push(
-      `<dyad-status title="Implementer step limit" state="warning">${escapeXmlContent(`Stopped after the model-step budget: ${partialImplementerNames.join(", ")}. Partial changes were preserved; the root agent remains responsible for reviewing the final diff and choosing appropriate verification.`)}</dyad-status>`,
-    );
-  }
-  if (cancelledImplementerNames.length > 0) {
-    notices.push(
-      `<dyad-status title="Implementer cancelled" state="warning">${escapeXmlContent(`Cancelled before completion: ${cancelledImplementerNames.join(", ")}. Partial changes may have been preserved; the root agent remains responsible for reviewing the final diff and choosing appropriate verification.`)}</dyad-status>`,
-    );
-  }
-  return notices;
-}
-
 export async function handleLocalAgentStream(
   event: IpcMainInvokeEvent,
   req: ChatStreamParams,
@@ -684,8 +663,6 @@ export async function handleLocalAgentStream(
     preCommitHookAvailable = false,
     referencedApps = [],
     currentTurnHasOnDiskAttachment,
-    refreshImplementerContext,
-    implementerFallbackSystemPrompt,
     supabaseProviderToolsAvailable,
     neonProviderToolsAvailable,
     workspace,
@@ -727,10 +704,6 @@ export async function handleLocalAgentStream(
       appPath: string;
     }[];
     currentTurnHasOnDiskAttachment?: boolean;
-    /** Lazily refreshed provider context and prompt for writable Implementers. */
-    refreshImplementerContext?: AgentContext["refreshImplementerContext"];
-    /** Provider-less capability-aware prompt used if refresh fails. */
-    implementerFallbackSystemPrompt?: string;
     /** Whether the root and read-only children can authenticate Supabase reads. */
     supabaseProviderToolsAvailable: boolean;
     /** Whether the root and read-only children can authenticate Neon reads. */
@@ -1053,8 +1026,6 @@ export async function handleLocalAgentStream(
   // the cancellation handler in `catch` can roll back to this pre-turn state.
   let persistedTodos: Todo[] = [];
   const spawnedSubagentThreadIds: string[] = [];
-  const spawnedImplementerThreadIds: string[] = [];
-  const cancelledImplementerNames: string[] = [];
   const deliveredExplorerThreadIds: string[] = [];
   const synthesizedExplorerThreadIds = new Set<string>();
   const mutationTurnId = `local-agent-turn:${placeholderMessageId}`;
@@ -1173,14 +1144,10 @@ export async function handleLocalAgentStream(
       pendingFunctionDeletes: [],
       skipPruneEdgeFunctions: settings.skipPruneEdgeFunctions ?? false,
       spawnedSubagentThreadIds,
-      spawnedImplementerThreadIds,
-      cancelledImplementerNames,
       deliveredExplorerThreadIds,
       todos: persistedTodos,
       dyadRequestId,
       fileEditTracker,
-      refreshImplementerContext,
-      implementerFallbackSystemPrompt,
       supabaseProviderToolsAvailable,
       neonProviderToolsAvailable,
       preCommitHookAvailable,
@@ -1194,12 +1161,6 @@ export async function handleLocalAgentStream(
         isDyadProEnabled(settings) &&
         settings.enableExplorerSubagent !== false &&
         settings.agentToolConsents?.spawn_agent !== "never",
-      canUseImplementerSubagent:
-        !buildMode &&
-        isDyadProEnabled(settings) &&
-        IMPLEMENTER_ENABLED &&
-        !readOnly &&
-        !planModeOnly,
       canUseAdvancedSubagentTools:
         !buildMode &&
         isDyadProEnabled(settings) &&
@@ -1242,7 +1203,7 @@ export async function handleLocalAgentStream(
         abortSignal?: AbortSignal;
         subagent?: {
           threadId: string;
-          persona: "explorer" | "implementer";
+          persona: "explorer";
           taskName: string;
         };
       }) => {
@@ -2320,7 +2281,6 @@ export async function handleLocalAgentStream(
 
       const unsynthesizedThreadIds = spawnedSubagentThreadIds.filter(
         (threadId) =>
-          !spawnedImplementerThreadIds.includes(threadId) &&
           !deliveredExplorerThreadIds.includes(threadId) &&
           !synthesizedExplorerThreadIds.has(threadId),
       );
@@ -2391,8 +2351,6 @@ export async function handleLocalAgentStream(
       );
     }
 
-    const implementerThreadIds = ctx.spawnedImplementerThreadIds ?? [];
-    const partialImplementerNames: string[] = [];
     if (abortController.signal.aborted) {
       await Promise.allSettled(
         spawnedSubagentThreadIds.map((threadId) =>
@@ -2404,32 +2362,7 @@ export async function handleLocalAgentStream(
         ),
       );
     } else if (!readOnly && !planModeOnly) {
-      const implementers = await waitForOwnedSubagentsAndSealTurn(
-        ctx.chatId,
-        implementerThreadIds,
-        mutationTurnId,
-        abortController.signal,
-      );
-      const unsuccessful = implementers.filter(
-        (thread) => !isAcceptableImplementerJoinStatus(thread.status),
-      );
-      if (unsuccessful.length > 0) {
-        const failureReport = buildImplementerFailureReport(unsuccessful);
-        if (failureReport.telemetryProperties) {
-          sendTelemetryEvent("local_agent:implementer_failed", {
-            ...failureReport.telemetryProperties,
-          });
-        }
-        throw new DyadError(
-          failureReport.displayMessage,
-          DyadErrorKind.Precondition,
-        );
-      }
-      partialImplementerNames.push(
-        ...implementers
-          .filter((thread) => thread.status === "partial")
-          .map((thread) => thread.taskName),
-      );
+      await sealMutationTurn(mutationTurnId, abortController.signal);
     }
 
     // Handle cancellation paths where stream processing exits cleanly after abort.
@@ -2463,17 +2396,6 @@ export async function handleLocalAgentStream(
     // the message's `content` column, so anything appended only to fullResponse
     // would be invisible to subsequent agent turns.
     const postTurnXmlParts: string[] = [];
-
-    const implementerOutcomeNotices = buildImplementerOutcomeNotices(
-      partialImplementerNames,
-      cancelledImplementerNames,
-    );
-    if (implementerOutcomeNotices.length > 0) {
-      postTurnXmlParts.push(...implementerOutcomeNotices);
-      fullResponse += `\n\n${implementerOutcomeNotices.join("\n\n")}`;
-      await updateResponseInDb(placeholderMessageId, fullResponse);
-      sendChunk(fullResponse);
-    }
 
     // Check if we hit the step limit and append a notice to the response.
     // Claude Code enforces the limit itself and reports whether it stopped
@@ -2665,8 +2587,7 @@ export async function handleLocalAgentStream(
     }
 
     // A terminal root failure must not leave child work running after the UI
-    // reports that the owning turn has ended. This is especially important for
-    // Implementers, which may still have tracked mutation activity and edit files.
+    // reports that the owning turn has ended.
     await Promise.allSettled(
       spawnedSubagentThreadIds.map((threadId) =>
         cancelSubagent(

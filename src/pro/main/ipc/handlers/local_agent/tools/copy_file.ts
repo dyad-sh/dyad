@@ -53,22 +53,16 @@ export const copyFileTool: ToolDefinition<z.infer<typeof copyFileSchema>> = {
             }
           : undefined,
       isSharedModulesChanged: ctx.isSharedModulesChanged,
-      allowDeploySideEffects: ctx.allowDeploySideEffects,
       signal: ctx.abortSignal,
     });
 
     if (result.sharedModuleChanged) {
       ctx.isSharedModulesChanged = true;
       ctx.sharedServerModulePaths.push(args.to);
-      ctx.onSharedServerModuleChange?.(args.to);
     }
 
     if (result.skippedFunctionDeploy) {
-      if (ctx.allowDeploySideEffects === false) {
-        ctx.onDeferredFunctionDeploy?.(result.skippedFunctionDeploy);
-      } else {
-        ctx.pendingFunctionDeploys.push(result.skippedFunctionDeploy);
-      }
+      ctx.pendingFunctionDeploys.push(result.skippedFunctionDeploy);
     }
 
     queueCloudSandboxSnapshotSync({

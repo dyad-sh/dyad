@@ -7,7 +7,6 @@ import { IpcMainInvokeEvent } from "electron";
 import { jsonrepair } from "jsonrepair";
 import { AgentToolConsent, type UserSettings } from "@/lib/schemas";
 import { AgentTodo } from "@/ipc/types";
-import type { SubagentPersona } from "@/ipc/types";
 import type { AppFrameworkType } from "@/lib/framework_constants";
 import { resolveLinkedDatabaseProvider } from "@/shared/database_provider";
 import type { SqlConsentMetadata } from "@/shared/sqlConsentMetadata";
@@ -163,20 +162,6 @@ export interface AgentContext {
    * Drives `suggest_plugin`'s availability and description.
    */
   suggestablePlugins?: SuggestablePlugin[];
-  /** Lazily refreshes provider context and prompt for writable Implementers. */
-  refreshImplementerContext?: () => Promise<{
-    systemPrompt: string;
-    supabaseProjectId: string | null;
-    supabaseOrganizationSlug: string | null;
-    neonProjectId: string | null;
-    neonActiveBranchId: string | null;
-    supabaseProviderToolsAvailable: boolean;
-    neonProviderToolsAvailable: boolean;
-    frameworkType: AppFrameworkType | null;
-    testingEnabled: boolean;
-  }>;
-  /** Capability-aware provider-less prompt used if context refresh fails. */
-  implementerFallbackSystemPrompt?: string;
   /** Whether Supabase metadata/schema reads are currently authenticated. */
   supabaseProviderToolsAvailable?: boolean;
   /** Whether Neon metadata/schema reads are currently authenticated. */
@@ -191,8 +176,6 @@ export interface AgentContext {
    * through ANY mutating tool — not just write_file/search_replace.
    */
   mutationCount?: number;
-  /** Propagates successful child-tool mutations to the owning root turn. */
-  onWorkspaceMutation?: (didMutateFile?: boolean) => void;
   /** Whether Git had an executable pre-commit hook when this turn started. */
   preCommitHookAvailable?: boolean;
   /** Actual pre-commit hook processes started during this turn. */
@@ -211,32 +194,13 @@ export interface AgentContext {
   /** The durable child thread currently executing this tool, if any. */
   subagentThreadId?: string;
   /** Persona for a child tool invocation. Root turns leave this undefined. */
-  subagentPersona?: "explorer" | "reviewer" | "implementer";
-  /** Advisory path focus projected into an Implementer's assignment; not enforced at runtime. */
-  subagentPathScope?: string[];
+  subagentPersona?: "explorer" | "reviewer";
   /** Child threads spawned by this root turn, joined before deploy/commit. */
   spawnedSubagentThreadIds?: string[];
-  /** Implementer children that must finish before root deploy/commit. */
-  spawnedImplementerThreadIds?: string[];
-  /** Successfully cancelled Implementers whose preserved edits need a warning. */
-  cancelledImplementerNames?: string[];
   /** Explorer reports already returned directly to the root as tool results. */
   deliveredExplorerThreadIds?: string[];
-  /**
-   * Whether file tools may deploy server functions immediately. Implementer
-   * children disable this so deployment stays owned by the root turn.
-   */
-  allowDeploySideEffects?: boolean;
-  /** Propagates child shared-module edits to the root turn's deploy tracker. */
-  onSharedServerModuleChange?: (relativePath: string) => void;
-  /** Propagates child function deploy work to the root turn. */
-  onDeferredFunctionDeploy?: (functionName: string) => void;
-  /** Propagates child function deletion work to the root turn. */
-  onDeferredFunctionDelete?: (functionName: string) => void;
   /** Turn-scoped schema gates for root orchestration tools. */
   canUseExplorerSubagent?: boolean;
-  /** Whether this turn allows a delegated writer. */
-  canUseImplementerSubagent?: boolean;
   /** Whether root turns may manage and message existing child threads. */
   canUseAdvancedSubagentTools?: boolean;
   /** Whether run_type_checks accepts no paths and reports the whole project. */
@@ -287,7 +251,7 @@ export interface AgentContext {
     abortSignal?: AbortSignal;
     subagent?: {
       threadId: string;
-      persona: Extract<SubagentPersona, "explorer" | "implementer">;
+      persona: "explorer";
       taskName: string;
     };
   }) => Promise<boolean>;

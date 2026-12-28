@@ -37,7 +37,6 @@ describe("local-agent default request (integration)", () => {
       settings: {
         isTestMode: true,
         enableDyadPro: true,
-        enableImplementerSubagent: true,
         providerSettings: { auto: { apiKey: { value: "testdyadkey" } } },
         // Compiler exploration is disabled, but the root still delegates
         // discovery to the Explorer sub-agent rather than exposing code_search.

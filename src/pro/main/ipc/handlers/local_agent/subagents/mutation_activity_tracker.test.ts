@@ -7,7 +7,6 @@ import {
   endTurnFinalization,
   reserveMutationActivity,
   tryBeginTurnFinalization,
-  validateMutationScope,
   waitForMutationActorDrain,
   withTrackedMutation,
 } from "./mutation_activity_tracker";
@@ -103,13 +102,6 @@ describe("mutation activity tracker", () => {
     successor.settle();
     expect(tryBeginTurnFinalization("turn")).toBe(true);
   });
-
-  it.each(["C:\\outside", "C:outside", "D:/outside"])(
-    "rejects Windows drive scope %s on every host OS",
-    (scope) => {
-      expect(() => validateMutationScope([scope])).toThrow(/relative paths/);
-    },
-  );
 
   it("rejects a missing writable owner outside the legacy test-fixture path", async () => {
     vi.stubEnv("NODE_ENV", "production");

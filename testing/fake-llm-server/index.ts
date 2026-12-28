@@ -418,12 +418,12 @@ export function createFakeLlmApp(getPort: () => number) {
           {
             apiName: "gpt-6-luna",
             displayName: "GPT 6 Luna",
-            description: "Sub-agent Explorer and Implementer model",
+            description: "Sub-agent Explorer model",
           },
           {
             apiName: "gpt-5.6-luna",
             displayName: "GPT 5.6 Luna",
-            description: "Sub-agent Explorer and Implementer model",
+            description: "Sub-agent Explorer model",
           },
           {
             apiName: "gpt-5.6-sol",

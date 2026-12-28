@@ -16,7 +16,6 @@ import type { AppFrameworkType } from "@/lib/framework_constants";
 const normalizeGuideNewlines = (guide: string) => guide.replace(/\r\n/g, "\n");
 
 export {
-  NEON_IMPLEMENTER_NO_MANUAL_MIGRATIONS_RULE,
   NEON_NO_BROWSER_DATABASE_URL_RULE,
   NEON_NO_BROWSER_SERVERLESS_RULE,
   NEON_NO_CUSTOM_AUTH_RULE,

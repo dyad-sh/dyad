@@ -17,18 +17,18 @@ vi.mock("react-i18next", () => ({
 }));
 
 describe("AgentConsentBanner", () => {
-  it("attributes Implementer consent to the child task", () => {
+  it("attributes Explorer consent to the child task", () => {
     render(
       <AgentConsentBanner
         consent={{
           kind: "agent",
           requestId: "request",
           chatId: 1,
-          toolName: "write_file",
+          toolName: "read_file",
           subagent: {
             threadId: "thread-1",
-            persona: "implementer",
-            taskName: "Update auth flow",
+            persona: "explorer",
+            taskName: "Trace auth flow",
           },
         }}
         onDecision={vi.fn()}
@@ -36,8 +36,8 @@ describe("AgentConsentBanner", () => {
       />,
     );
 
-    expect(screen.getByText(/Requested by implementer/)).toBeTruthy();
-    expect(screen.getByText("Update auth flow")).toBeTruthy();
+    expect(screen.getByText(/Requested by explorer/)).toBeTruthy();
+    expect(screen.getByText("Trace auth flow")).toBeTruthy();
   });
 
   it("shows schema mutation metadata when present", () => {

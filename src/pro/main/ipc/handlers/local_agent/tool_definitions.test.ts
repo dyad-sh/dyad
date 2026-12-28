@@ -255,7 +255,7 @@ describe("shell tool registration", () => {
           chatId: 1,
           turnId: "turn",
           actorRunId: "child",
-          persona: "implementer",
+          persona: "explorer",
         },
       }),
     ).toBe(false);

@@ -213,7 +213,6 @@ describe("local-agent Git tool definitions", () => {
       sharedServerModulePaths: [],
       pendingFunctionDeploys: [],
       onXmlComplete: vi.fn(),
-      onSharedServerModuleChange: vi.fn(),
     } as unknown as AgentContext;
     try {
       const result = await gitRestoreFileTool.execute(
@@ -228,7 +227,7 @@ describe("local-agent Git tool definitions", () => {
       expect(ctx.workspaceMutated).toBe(true);
       expect(mockRestoreAgentGitFile).toHaveBeenCalled();
       expect(mockDeploySupabaseFunction).not.toHaveBeenCalled();
-      expect(ctx.onSharedServerModuleChange).toHaveBeenCalledWith(
+      expect(ctx.sharedServerModulePaths).toContain(
         "supabase/functions/_shared/file.ts",
       );
       expect(ctx.onXmlComplete).toHaveBeenCalledWith(

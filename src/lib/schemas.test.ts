@@ -127,16 +127,17 @@ describe("StoredUserSettingsSchema lastKnownPerformance", () => {
 });
 
 describe("migrateStoredSettings", () => {
-  it("retires Sidekick and disables previously enabled Implementers", () => {
+  it("retires Sidekick and drops the retired Implementer setting", () => {
     const stored = StoredUserSettingsSchema.parse({
       ...baseSettings,
       selectedModel: { provider: "auto", name: "auto-sidekick" },
       enableImplementerSubagent: true,
       enableExplorerSubagent: true,
     });
-    expect(migrateStoredSettings(stored)).toMatchObject({
+    const migrated = migrateStoredSettings(stored);
+    expect(migrated).not.toHaveProperty("enableImplementerSubagent");
+    expect(migrated).toMatchObject({
       selectedModel: { provider: "auto", name: "auto" },
-      enableImplementerSubagent: false,
       enableExplorerSubagent: true,
     });
   });

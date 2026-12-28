@@ -14,7 +14,6 @@ import {
   updateSubagentActivity,
   waitForSubagents,
 } from "../subagents/subagent_manager";
-import { normalizeMutationScope } from "../subagents/mutation_activity_tracker";
 import {
   escapeXmlAttr,
   escapeXmlContent,
@@ -39,11 +38,11 @@ const baseSpawnShape = {
     .min(1)
     .max(100)
     .describe("A stable short name for this task"),
-  assignment: z.string().min(1).max(20_000).describe(
-    // Restating the form here puts the reminder at the moment the call is
-    // composed, which is where assignments lose their MUST HOLD content.
-    "The assignment. For implementer tasks use the form GOAL / MUST HOLD / OUT OF SCOPE / DONE WHEN, where MUST HOLD lists every project rule the change could touch (access, scoping, invariants) or explains why none apply.",
-  ),
+  assignment: z
+    .string()
+    .min(1)
+    .max(20_000)
+    .describe("The exploration assignment."),
   scope: z
     .array(z.string().min(1).max(500))
     .max(100)
@@ -53,77 +52,36 @@ const baseSpawnShape = {
     ),
 };
 
-const spawnFallbackSchema = z.object({
-  persona: z.enum(["explorer", "implementer"]),
+const spawnSchema = z.object({
+  persona: z.literal("explorer"),
   ...baseSpawnShape,
 });
 
 interface SubagentToolContextParams {
   ctx: AgentContext;
-  contextOverrides?: Partial<AgentContext>;
   threadId: string;
-  persona: "explorer" | "implementer";
+  persona: "explorer";
   taskName: string;
-  scope: string[];
   abortSignal: AbortSignal;
-  mutationActivityOwner?: AgentContext["mutationActivityOwner"];
 }
 
 export function buildSubagentContext(
   params: SubagentToolContextParams,
 ): AgentContext {
-  const {
-    ctx,
-    threadId,
-    persona,
-    taskName,
-    scope,
-    abortSignal,
-    mutationActivityOwner,
-    contextOverrides,
-  } = params;
+  const { ctx, threadId, persona, taskName, abortSignal } = params;
   return {
     ...ctx,
-    ...contextOverrides,
     subagentThreadId: threadId,
     subagentPersona: persona,
-    subagentPathScope: scope.map(normalizeMutationScope),
-    mutationActivityOwner,
+    mutationActivityOwner: undefined,
     abortSignal,
-    onWorkspaceMutation: (didMutateFile) => {
-      ctx.mutationCount = (ctx.mutationCount ?? 0) + 1;
-      if (didMutateFile) {
-        ctx.fileMutationCount = (ctx.fileMutationCount ?? 0) + 1;
-      }
-      ctx.workspaceMutated = true;
-      ctx.onWorkspaceMutation?.(didMutateFile);
-    },
     requireConsent: (consent) =>
       ctx.requireConsent({
         ...consent,
         abortSignal,
         subagent: { threadId, persona, taskName },
       }),
-    allowDeploySideEffects: false,
-    onSharedServerModuleChange: (relativePath) => {
-      ctx.isSharedModulesChanged = true;
-      if (!ctx.sharedServerModulePaths.includes(relativePath)) {
-        ctx.sharedServerModulePaths.push(relativePath);
-      }
-    },
-    onDeferredFunctionDeploy: (functionName) => {
-      if (!ctx.pendingFunctionDeploys.includes(functionName)) {
-        ctx.pendingFunctionDeploys.push(functionName);
-      }
-    },
-    onDeferredFunctionDelete: (functionName) => {
-      ctx.pendingFunctionDeletes ??= [];
-      if (!ctx.pendingFunctionDeletes.includes(functionName)) {
-        ctx.pendingFunctionDeletes.push(functionName);
-      }
-    },
     canUseExplorerSubagent: false,
-    canUseImplementerSubagent: false,
     canUseAdvancedSubagentTools: false,
     referencedApps: new Map(ctx.referencedApps),
     todos: [],
@@ -153,17 +111,11 @@ const SUBAGENT_ALLOWED_TOOL_NAMES = [
   "search_chats",
   "read_chat",
   "explore_code",
-  "write_file",
-  "search_replace",
-  "copy_file",
-  "delete_file",
-  "rename_file",
   "git_status",
   "git_diff",
   "git_log",
   "git_show_commit",
   "git_show_file",
-  "git_restore_file",
   "get_supabase_project_info",
   "get_neon_project_info",
   "get_database_table_schema",
@@ -201,10 +153,10 @@ export function buildSubagentToolSet(
     SUBAGENT_ALLOWED_TOOL_NAMES,
     TOOL_DEFINITIONS,
   );
-  const { ctx, persona } = params;
+  const { ctx } = params;
   const childCtx = buildSubagentContext(params);
   const allTools = buildAgentToolSet(childCtx, {
-    readOnly: persona === "explorer",
+    readOnly: true,
     enableAppBlueprint: ctx.enableAppBlueprint,
     freeModelMode: ctx.freeModelMode,
   });
@@ -215,51 +167,22 @@ export function buildSubagentToolSet(
   );
 }
 
-export const spawnAgentTool: ToolDefinition<
-  z.infer<typeof spawnFallbackSchema>
-> = {
+export const spawnAgentTool: ToolDefinition<z.infer<typeof spawnSchema>> = {
   name: "spawn_agent",
   description:
     "Run a blocking depth-one Explorer sub-agent. The sub-agent returns its report before the tool call completes. Reviewer is user/application controlled and is never available here.",
-  inputSchema: spawnFallbackSchema,
-  getInputSchema: (ctx) => {
-    const personas = [
-      ...(ctx.canUseExplorerSubagent ? ["explorer" as const] : []),
-      ...(ctx.canUseImplementerSubagent ? ["implementer" as const] : []),
-    ];
-    if (personas.length === 0) return spawnFallbackSchema;
-    return z.object({
-      persona:
-        personas.length === 1
-          ? z.literal(personas[0])
-          : z.enum(
-              personas as [
-                "explorer" | "implementer",
-                ...("explorer" | "implementer")[],
-              ],
-            ),
-      ...baseSpawnShape,
-      ...(!ctx.canUseImplementerSubagent && {
-        assignment: baseSpawnShape.assignment.describe(
-          "The exploration assignment.",
-        ),
-      }),
-    });
-  },
+  inputSchema: spawnSchema,
   defaultConsent: "always",
   modifiesState: true,
-  // Explorer only reads the app, so Ask and Plan may create its durable
-  // orchestration record when the turn-scoped schema excludes Implementer.
-  allowInReadOnlyModes: (ctx) => ctx.canUseImplementerSubagent !== true,
+  // Explorer only reads the app. Ask and Plan may create its orchestration record.
+  allowInReadOnlyModes: true,
   subagentOnly: true,
   mutationTracking: "none",
   requiresBlueprintApproval: false,
   usesEngineEndpoint: true,
   isEnabled: (ctx) =>
     Boolean(
-      ctx.isDyadPro &&
-      (ctx.canUseExplorerSubagent || ctx.canUseImplementerSubagent) &&
-      !ctx.subagentThreadId,
+      ctx.isDyadPro && ctx.canUseExplorerSubagent && !ctx.subagentThreadId,
     ),
   execute: async (args, ctx) => {
     const threadId = await spawnModelSubagent({
@@ -268,19 +191,10 @@ export const spawnAgentTool: ToolDefinition<
       taskName: args.task_name,
       assignment: args.assignment,
       scope: args.scope,
-      buildTools: ({ ctx: childCtx, contextOverrides, ...child }) =>
-        buildSubagentToolSet({
-          ctx: childCtx,
-          contextOverrides,
-          ...child,
-        }),
+      buildTools: buildSubagentToolSet,
     });
     ctx.spawnedSubagentThreadIds ??= [];
     ctx.spawnedSubagentThreadIds.push(threadId);
-    if (args.persona === "implementer") {
-      ctx.spawnedImplementerThreadIds ??= [];
-      ctx.spawnedImplementerThreadIds.push(threadId);
-    }
     ctx.onXmlComplete(
       `<dyad-subagent chat-id="${escapeXmlAttr(String(ctx.chatId))}" thread-id="${escapeXmlAttr(threadId)}" persona="${escapeXmlAttr(args.persona)}" task-name="${escapeXmlAttr(args.task_name)}"></dyad-subagent>`,
     );
@@ -307,24 +221,6 @@ export const spawnAgentTool: ToolDefinition<
           { cause: new AggregateError([error, cancellationError]) },
         );
       }
-      // This tool has now taken responsibility for the thread: it cancelled it
-      // and is about to report the failure to the model, which can retry or work
-      // around it. Leaving the id in spawnedImplementerThreadIds would hand the
-      // end-of-turn join barrier a thread that is permanently "cancelled", and
-      // that barrier treats any non-completed Implementer as fatal — so a
-      // transient wait failure here would kill the whole turn at the very end,
-      // discarding milestones the agent had already finished by other means.
-      const implementers = ctx.spawnedImplementerThreadIds;
-      if (args.persona === "implementer") {
-        ctx.cancelledImplementerNames ??= [];
-        if (!ctx.cancelledImplementerNames.includes(args.task_name)) {
-          ctx.cancelledImplementerNames.push(args.task_name);
-        }
-      }
-      if (implementers) {
-        const at = implementers.indexOf(threadId);
-        if (at >= 0) implementers.splice(at, 1);
-      }
       const spawned = ctx.spawnedSubagentThreadIds;
       if (spawned) {
         const at = spawned.indexOf(threadId);
@@ -332,11 +228,9 @@ export const spawnAgentTool: ToolDefinition<
       }
       throw error;
     }
-    if (args.persona === "explorer") {
-      ctx.deliveredExplorerThreadIds ??= [];
-      if (!ctx.deliveredExplorerThreadIds.includes(threadId)) {
-        ctx.deliveredExplorerThreadIds.push(threadId);
-      }
+    ctx.deliveredExplorerThreadIds ??= [];
+    if (!ctx.deliveredExplorerThreadIds.includes(threadId)) {
+      ctx.deliveredExplorerThreadIds.push(threadId);
     }
     return JSON.stringify({
       threadId: subagent.id,
@@ -443,29 +337,13 @@ export const followupTaskTool: ToolDefinition<z.infer<typeof messageSchema>> = {
   requiresBlueprintApproval: false,
   usesEngineEndpoint: true,
   execute: async (args, ctx) => {
-    const persona = await followupSubagent(
-      ctx.chatId,
-      args.thread_id,
-      args.message,
-      {
-        ctx,
-        buildTools: ({ ctx: childCtx, contextOverrides, ...child }) =>
-          buildSubagentToolSet({
-            ctx: childCtx,
-            contextOverrides,
-            ...child,
-          }),
-      },
-    );
+    await followupSubagent(ctx.chatId, args.thread_id, args.message, {
+      ctx,
+      buildTools: buildSubagentToolSet,
+    });
     ctx.spawnedSubagentThreadIds ??= [];
     if (!ctx.spawnedSubagentThreadIds.includes(args.thread_id)) {
       ctx.spawnedSubagentThreadIds.push(args.thread_id);
-    }
-    if (persona === "implementer") {
-      ctx.spawnedImplementerThreadIds ??= [];
-      if (!ctx.spawnedImplementerThreadIds.includes(args.thread_id)) {
-        ctx.spawnedImplementerThreadIds.push(args.thread_id);
-      }
     }
     return "Follow-up queued durably.";
   },

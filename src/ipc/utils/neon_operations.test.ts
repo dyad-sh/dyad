@@ -47,12 +47,12 @@ describe("waitForNeonOperations", () => {
       ],
     });
 
-    expect(getProjectOperation.mock.calls).toEqual([
-      ["project", "restore"],
-      ["project", "restore"],
-      ["project", "compute"],
-      ["project", "compute"],
-      ["project", "compute"],
+    expect(getProjectOperation.mock.calls.map(([, id]) => id)).toEqual([
+      "restore",
+      "restore",
+      "compute",
+      "compute",
+      "compute",
     ]);
   });
 
@@ -85,5 +85,44 @@ describe("waitForNeonOperations", () => {
         operations: [operation("restore", "running")],
       }),
     ).rejects.toThrow(/did not finish updating the database/);
+  });
+
+  // Without the deadline, `retryOnLocked` alone backs off for about a minute.
+  it("gives up at the deadline while retrying a locked lookup", async () => {
+    operationWait.timeoutMs = 20;
+    const getProjectOperation = vi.fn(async () => {
+      throw Object.assign(new Error("locked"), { response: { status: 423 } });
+    });
+
+    await expect(
+      waitForNeonOperations({
+        neonClient: { getProjectOperation } as unknown as Api<unknown>,
+        projectId: "project",
+        operations: [operation("restore", "running")],
+      }),
+    ).rejects.toThrow(/did not finish updating the database/);
+    expect(getProjectOperation).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up at the deadline on a lookup that never answers, and cancels it", async () => {
+    operationWait.timeoutMs = 20;
+    let signal: AbortSignal | undefined;
+    const getProjectOperation = (
+      _projectId: string,
+      _id: string,
+      params?: { signal?: AbortSignal },
+    ) => {
+      signal = params?.signal;
+      return new Promise(() => {});
+    };
+
+    await expect(
+      waitForNeonOperations({
+        neonClient: { getProjectOperation } as unknown as Api<unknown>,
+        projectId: "project",
+        operations: [operation("restore", "running")],
+      }),
+    ).rejects.toThrow(/did not finish updating the database/);
+    expect(signal?.aborted).toBe(true);
   });
 });

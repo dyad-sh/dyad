@@ -5,6 +5,7 @@ import {
 } from "@neondatabase/api-client";
 
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
+import { abortable, abortableDelay } from "./abortable";
 import { retryOnLocked } from "./retryOnLocked";
 
 /** How long to wait for Neon to finish operations. Tests shorten it. */
@@ -27,22 +28,54 @@ export async function waitForNeonOperations({
   projectId: string;
   operations: Operation[];
 }): Promise<void> {
-  const deadline = Date.now() + operationWait.timeoutMs;
+  const { timeoutMs } = operationWait;
+  const deadline = new AbortController();
+  const timer = setTimeout(
+    () =>
+      deadline.abort(
+        new DyadError(
+          `Neon did not finish updating the database within ${timeoutMs / 1000} seconds. Please try again.`,
+          DyadErrorKind.External,
+        ),
+      ),
+    timeoutMs,
+  );
+  try {
+    // The signal cancels delays, retries, and requests. `abortable` also stops
+    // waiting for work that ignores it, such as the client's token refresh.
+    await abortable(
+      pollUntilFinished({
+        neonClient,
+        projectId,
+        operations,
+        signal: deadline.signal,
+      }),
+      deadline.signal,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function pollUntilFinished({
+  neonClient,
+  projectId,
+  operations,
+  signal,
+}: {
+  neonClient: Api<unknown>;
+  projectId: string;
+  operations: Operation[];
+  signal: AbortSignal;
+}): Promise<void> {
   for (let operation of operations) {
     while (!isFinished(operation)) {
-      if (Date.now() >= deadline) {
-        throw new DyadError(
-          `Neon did not finish updating the database within ${operationWait.timeoutMs / 1000} seconds. Please try again.`,
-          DyadErrorKind.External,
-        );
-      }
-      await new Promise((resolve) =>
-        setTimeout(resolve, operationWait.pollIntervalMs),
-      );
+      await abortableDelay(operationWait.pollIntervalMs, signal);
       const { id } = operation;
       const { data } = await retryOnLocked(
-        () => neonClient.getProjectOperation(projectId, id),
+        () => neonClient.getProjectOperation(projectId, id, { signal }),
         `Get operation ${id}`,
+        { signal },
       );
       operation = data.operation;
     }

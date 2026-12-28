@@ -14,6 +14,7 @@ import type {
   JSONValue,
 } from "@ai-sdk/provider";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { DEFAULT_MAX_TOOL_CALL_STEPS } from "@/constants/settings_constants";
 import { db } from "@/db";
 import { chats, messages } from "@/db/schema";
 import type { AgentContext } from "@/pro/main/ipc/handlers/local_agent/tools/types";
@@ -369,7 +370,9 @@ export class ClaudeCodeModel implements LanguageModelV3 {
         signal: runSignal,
         mcpConfigPath: bridge.configPath,
         dyadTools: bridge.names,
-        maxTurns: ctx.inferenceSettings?.maxToolCallSteps ?? 25,
+        maxTurns:
+          ctx.inferenceSettings?.maxToolCallSteps ??
+          DEFAULT_MAX_TOOL_CALL_STEPS,
         systemPromptPath: path.join(directory, "system.txt"),
         onEvent: async (event) => {
           logClaudeUsageDiagnostics(

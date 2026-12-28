@@ -205,6 +205,19 @@ it("disabling the experiment preserves existing chat history and blocks CLI disp
     writeSettings({ enableClaudeCodeSubscription: true });
   }
 });
+it("uses the migrated High limit and restores the Agent default after reset", async () => {
+  const chatId = await ipc.chat.createChat({ appId: harness.appId });
+  writeSettings({ maxToolCallSteps: 200 });
+  try {
+    await harness.streamChat("Use High", { chatId });
+    expect(calls.run.mock.calls[0][0].maxTurns).toBe(500);
+  } finally {
+    writeSettings({ maxToolCallSteps: undefined });
+  }
+  await harness.streamChat("Use Default", { chatId });
+  expect(calls.run.mock.calls[1][0].maxTurns).toBe(200);
+});
+
 it("creates Claude chats from defaults, expands summaries, and persists attribution/title", async () => {
   const source = await ipc.chat.createChat({ appId: harness.appId });
   await harness.db.insert(messages).values({

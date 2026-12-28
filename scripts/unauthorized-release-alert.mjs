@@ -35,11 +35,6 @@ const escapeHtml = (value) =>
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
 
-const readResponseBody = async (response) => {
-  const text = await response.text();
-  return text.trim().slice(0, 500);
-};
-
 const appendStepSummary = async (summary) => {
   const path = process.env.GITHUB_STEP_SUMMARY;
   if (!path) {
@@ -73,9 +68,8 @@ const sendMailgunEmail = async ({
   });
 
   if (!response.ok) {
-    const body = await readResponseBody(response);
     throw new Error(
-      `Failed to send unauthorized release email: ${response.status} ${body}`,
+      `Failed to send unauthorized release email: ${response.status}`,
     );
   }
 };

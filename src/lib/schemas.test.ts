@@ -127,6 +127,23 @@ describe("StoredUserSettingsSchema lastKnownPerformance", () => {
 });
 
 describe("migrateStoredSettings", () => {
+  it.each([undefined, 25, 50, 100, 200, 500, 123])(
+    "migrates only the old High tool call preset (saved limit %s)",
+    (maxToolCallSteps) => {
+      const stored = StoredUserSettingsSchema.parse({
+        ...baseSettings,
+        maxToolCallSteps,
+      });
+      const migrated = migrateStoredSettings(stored);
+      expect(migrated.maxToolCallSteps).toBe(
+        maxToolCallSteps === 200 ? 500 : maxToolCallSteps,
+      );
+      expect(migrateStoredSettings(migrated).maxToolCallSteps).toBe(
+        migrated.maxToolCallSteps,
+      );
+    },
+  );
+
   it("accepts and removes the deprecated native Git setting", () => {
     const stored = StoredUserSettingsSchema.parse({
       ...baseSettings,

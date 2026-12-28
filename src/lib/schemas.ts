@@ -804,6 +804,10 @@ export function migrateStoredSettings(
   stored: StoredUserSettings,
 ): UserSettings {
   const activeSettings = { ...stored };
+  // Default is stored as unset. A saved 200 was the previous High preset.
+  if (stored.maxToolCallSteps === 200) {
+    activeSettings.maxToolCallSteps = 500;
+  }
   delete activeSettings.enableNativeGit;
   delete activeSettings.enableAutoFixProblems;
   delete activeSettings.thinkingBudget;

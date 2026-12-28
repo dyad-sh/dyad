@@ -35,6 +35,7 @@ For experiments that may later become enabled by default:
 
 For schema-validated settings:
 
+- Keep the Agent tool call Default unset on disk. A stored `maxToolCallSteps: 200` identifies the old High preset and migrates to 500. Use `DEFAULT_MAX_TOOL_CALL_STEPS` at the point of use, including Claude Code's turn limit.
 - Assume `UserSettings` and other parsed schema types have already normalized field types. Prefer idiomatic boolean checks like `settings?.flag && !settings.hidden` over defensive literal comparisons like `settings?.flag === true && settings.hidden !== true`, unless you are intentionally handling raw unvalidated persisted data before schema parsing.
 - Do not put strict constraints (`.int().min(1).max(128)`) on a stored field without a fallback. One out-of-range or hand-edited value fails the whole `StoredUserSettingsSchema` parse, and `readSettings` then returns `DEFAULT_SETTINGS` for every setting. Override the field in `StoredUserSettingsSchema` only, with `.catch(undefined)` (Zod 4), so only the invalid field becomes `undefined`; readers must then apply the default with `??`, as `maxConcurrentTestRuns` does in `test_run_queue_service.ts`. Keep the strict field in `BaseUserSettingsFields`: `setUserSettings` validates its input with `UserSettingsSchema.partial()`, and a `.catch` there would silently clear the saved value instead of rejecting an invalid update.
 - For default-on features that start background work, wait for settings to load

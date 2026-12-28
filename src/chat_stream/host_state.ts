@@ -70,6 +70,8 @@ export interface ChatStreamHostState {
     /** Whether the review barrier, rather than the user, paused the queue. */
     readonly resumeQueueOnRelease: boolean;
   };
+  /** Number of the newest review. Reviews of different turns can overlap. */
+  readonly latestReviewRun: number;
 }
 
 export type ChatStreamHostCommand =
@@ -115,6 +117,7 @@ export type ChatStreamHostCommand =
     }
   | {
       readonly type: "run-review-barrier";
+      readonly reviewRun: number;
       readonly verification: boolean;
       readonly autoFixPolicy?: "queued-override" | "user-setting";
     }

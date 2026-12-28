@@ -3194,6 +3194,7 @@ async function executeAppTestsWithIsolation(
           try {
             testRuntime = await measureTestRunStep(timing, "server_start", () =>
               startE2eTestRuntime({
+                context: { appId, runId },
                 workspacePath: workspace!.workspacePath,
                 packageManager: workspace!.packageManager,
                 installCommand: app.installCommand,

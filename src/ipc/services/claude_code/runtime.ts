@@ -786,6 +786,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     let interruptedWithResult = false;
     let resultReceived = false;
     let resultStopTimer: ReturnType<typeof setTimeout> | undefined;
+    let hitTurnLimit = false;
     let cliError: string | undefined;
     let stderr = "";
     // Control requests run beside the ordered event chain: a permission
@@ -972,6 +973,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
             resultReceived = true;
             // The interrupted command has ended by now.
             if (interruptSent) stoppedAt = Date.now();
+            hitTurnLimit = parsed.subtype === "error_max_turns";
             interruptedWithResult = interruptTimer !== undefined;
             if (interruptTimer) clearTimeout(interruptTimer);
             child.stdin.end();
@@ -1082,12 +1084,15 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
             removeStaleGitIndexLock(turn.cwd, stoppedAt!, startedAt),
           ).catch(() => false);
         if (failure) return reject(failure);
+        // The CLI exits with code 1 when it stops at --max-turns. That is a
+        // pause the caller reports from the result event, not a failure.
         if (
           code === 0 ||
           turn.signal.aborted ||
           interruptedWithResult ||
           // Native turns stop the CLI themselves once the result arrives.
-          (turn.native && resultReceived)
+          (turn.native && resultReceived) ||
+          hitTurnLimit
         )
           return resolve();
         const diagnostic = safeClaudeDiagnostic(cliError ?? stderr);

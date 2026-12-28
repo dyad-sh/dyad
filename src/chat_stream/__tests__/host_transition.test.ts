@@ -450,6 +450,140 @@ describe("main-hosted chat stream terminal projection", () => {
     });
   });
 
+  it("still releases the queue when another turn ends during a review", () => {
+    const reviewing: ChatStreamHostState = {
+      ...streamingState(),
+      queuePaused: true,
+      reviewBarrier: {
+        phase: "reviewing",
+        threadId: null,
+        resumeQueueOnRelease: true,
+      },
+    };
+    const ended = appliedState(reviewing, {
+      type: "STREAM_ENDED",
+      intentId: intent.intentId,
+      invocationRef,
+      targetAppId: 3,
+      response: {
+        chatId: 7,
+        invocationRef,
+        updatedFiles: true,
+        pausePromptQueue: true,
+        reviewBarrierRequested: true,
+      },
+    });
+    const finalized = appliedState(ended, {
+      type: "QUEUE_MUTATED",
+      queueRevision: 2,
+      paused: true,
+      entries: [],
+    });
+
+    expect(
+      transitionChatStreamHost(finalized, {
+        type: "REVIEW_BARRIER_RESULT",
+        outcome: "released",
+      }),
+    ).toMatchObject({ commands: [{ type: "resume-after-review" }] });
+  });
+
+  it.each([
+    { type: "REVIEW_BARRIER_RESULT", reviewRun: 1, outcome: "released" },
+    { type: "REVIEW_BARRIER_RESULT", reviewRun: 1, outcome: "skipped" },
+    { type: "REVIEW_BARRIER_RESULT", reviewRun: 1, outcome: "waiting" },
+    { type: "REVIEW_BARRIER_FAILED", reviewRun: 1, error: "failed" },
+  ] as const)(
+    "holds the queue for the newest review when an older one ends: %o",
+    (olderReviewEnds) => {
+      const newestReviewing: ChatStreamHostState = {
+        ...initialChatStreamHostState(),
+        queuePaused: true,
+        latestReviewRun: 2,
+        reviewBarrier: {
+          phase: "reviewing",
+          threadId: null,
+          resumeQueueOnRelease: true,
+        },
+      };
+
+      expect(
+        transitionChatStreamHost(newestReviewing, olderReviewEnds),
+      ).toMatchObject({
+        kind: "ignored",
+        reason: "stale-review",
+        state: newestReviewing,
+      });
+      expect(
+        transitionChatStreamHost(newestReviewing, {
+          ...olderReviewEnds,
+          reviewRun: 2,
+        }),
+      ).toMatchObject({ commands: [{ type: "resume-after-review" }] });
+    },
+  );
+
+  it.each([
+    { when: "while the next turn is running", nextTurnEnds: false },
+    { when: "after the next turn requests a review", nextTurnEnds: true },
+  ])(
+    "keeps a pause the user set during a review when it releases $when",
+    ({ nextTurnEnds }) => {
+      let state: ChatStreamHostState = {
+        ...streamingState(),
+        reviewBarrier: {
+          phase: "reviewing",
+          threadId: null,
+          resumeQueueOnRelease: true,
+        },
+      };
+      state = appliedState(state, {
+        type: "PAUSE_QUEUE",
+        mutationId: "user-pause",
+        expectedQueueRevision: state.queueRevision,
+      });
+      state = appliedState(state, {
+        type: "QUEUE_MUTATED",
+        mutationId: "user-pause",
+        queueRevision: 1,
+        paused: true,
+        entries: [],
+      });
+      if (nextTurnEnds) {
+        state = appliedState(state, {
+          type: "STREAM_ENDED",
+          intentId: intent.intentId,
+          invocationRef,
+          targetAppId: 3,
+          response: {
+            chatId: 7,
+            invocationRef,
+            updatedFiles: true,
+            pausePromptQueue: true,
+            reviewBarrierRequested: true,
+          },
+        });
+        state = appliedState(state, {
+          type: "QUEUE_MUTATED",
+          queueRevision: 2,
+          paused: true,
+          entries: [],
+        });
+      }
+
+      expect(
+        transitionChatStreamHost(state, {
+          type: "REVIEW_BARRIER_RESULT",
+          outcome: "released",
+        }),
+      ).toMatchObject({
+        kind: "applied",
+        state: { queuePaused: true, reviewBarrier: { phase: "idle" } },
+        commands: [],
+      });
+    },
+  );
+
   it("preserves a user-paused queue when a review barrier releases", () => {
     const alreadyPaused = {
       ...streamingState(),

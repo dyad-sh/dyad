@@ -1,3 +1,7 @@
+import {
+  readinessFailure,
+  startReadinessDiagnostics,
+} from "./e2e_readiness_diagnostics";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fsPromises from "node:fs/promises";
@@ -395,6 +399,7 @@ async function waitForReady({
   spawnError,
   portHint,
   timeoutMs,
+  diagnostics,
   awaitInstallMarker,
   ownershipNonce,
   ownershipNonceFile,
@@ -406,6 +411,7 @@ async function waitForReady({
   spawnError: () => Error | undefined;
   portHint: string;
   timeoutMs: number;
+  diagnostics: ReturnType<typeof startReadinessDiagnostics>;
   /** Whether the spawned command installs before it serves. */
   awaitInstallMarker: () => boolean;
   /** Run-scoped secret the sandbox serves, or null when it couldn't be written. */
@@ -470,6 +476,8 @@ async function waitForReady({
       const timeout = AbortSignal.timeout(SERVER_RESPONSE_TIMEOUT_MS);
       return signal ? AbortSignal.any([signal, timeout]) : timeout;
     };
+    const started = Date.now();
+    const host = new URL(candidateUrl).host;
     try {
       // ANY HTTP response means something is bound and speaking HTTP, 5xx
       // included. Treating 5xx as "not ready" fails a server whose root route
@@ -478,8 +486,10 @@ async function waitForReady({
       // readiness budget, even though the specs target routes that work. Only a
       // transport failure means nothing is listening yet, and identifying the
       // responder is the nonce's job below, not the status code's.
-      await fetch(candidateUrl, { signal: requestSignal() });
-    } catch {
+      const response = await fetch(candidateUrl, { signal: requestSignal() });
+      diagnostics.record(host, `HTTP ${response.status}`, Date.now() - started);
+    } catch (error) {
+      diagnostics.record(host, readinessFailure(error), Date.now() - started);
       return "down"; // Not bound yet, or no response in time.
     }
     if (!ownershipNonce) return "unknown";
@@ -540,10 +550,13 @@ async function waitForReady({
     }
     await delay(SERVER_READY_POLL_MS, signal);
   }
+  const summary = diagnostics.timeout(
+    child.exitCode === null && child.signalCode === null,
+  );
   throw new DyadError(
     `The isolated test server did not become ready within ${Math.round(
       timeoutMs / 60_000,
-    )} minutes.${portHint}\n${outputTail()}`,
+    )} minutes.${portHint}\n${outputTail()}\n${summary}`,
     DyadErrorKind.Precondition,
   );
 }
@@ -555,6 +568,7 @@ async function startE2eTestRuntimeOnce({
   startCommand,
   signal,
   onOutput,
+  context,
   excludePorts,
 }: {
   workspacePath: string;
@@ -563,6 +577,7 @@ async function startE2eTestRuntimeOnce({
   startCommand?: string | null;
   signal?: AbortSignal;
   onOutput?: (chunk: string) => void;
+  context?: { appId: number; runId: number };
   excludePorts?: ReadonlySet<number>;
 }): Promise<E2eTestRuntime> {
   if (signal?.aborted) throw testRunStoppedError(signal);
@@ -590,6 +605,7 @@ async function startE2eTestRuntimeOnce({
       startCommand,
       signal,
       onOutput,
+      context,
       onSpawned: () => {
         releasedByServer = true;
       },
@@ -608,6 +624,7 @@ async function startServerOnPort({
   startCommand,
   signal,
   onOutput,
+  context,
   onSpawned,
   releasePort,
 }: {
@@ -618,6 +635,7 @@ async function startServerOnPort({
   startCommand?: string | null;
   signal?: AbortSignal;
   onOutput?: (chunk: string) => void;
+  context?: { appId: number; runId: number };
   /** From here on, releasing the port is this server's `stop()`'s job. */
   onSpawned: () => void;
   releasePort: () => void;
@@ -753,8 +771,29 @@ async function startServerOnPort({
   };
   signal?.addEventListener("abort", stopAfterAbort, { once: true });
 
+  const diagnostics = startReadinessDiagnostics({
+    port,
+    pid: child.pid,
+    signal,
+    installComplete: () => installComplete,
+    nonce: ownershipNonce,
+    nonceFile: ownershipNonceFile,
+    report(level, message) {
+      const prefix = context
+        ? `app ${context.appId}, run ${context.runId}, `
+        : "";
+      logger[level](`[${prefix}port ${port}] ${message}`);
+      try {
+        onOutput?.(`[readiness] ${message}\n`);
+      } catch {
+        // A closed output consumer must not affect startup or its cleanup.
+        logger.warn("Could not stream readiness diagnostics");
+      }
+    },
+  });
   try {
     const baseUrl = await waitForReady({
+      diagnostics,
       port,
       process: child,
       signal,
@@ -765,8 +804,8 @@ async function startServerOnPort({
       awaitInstallMarker: () => !installComplete,
       ownershipNonce,
       ownershipNonceFile,
-    });
-    logger.info(`Isolated E2E server ready on ${baseUrl}`);
+    }).finally(() => diagnostics.dispose());
+    diagnostics.ready(baseUrl);
     return {
       baseUrl,
       process: child,

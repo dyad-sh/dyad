@@ -45,6 +45,8 @@ describe("local agent step limit (integration)", () => {
       chatMode: "local-agent",
       settings: {
         isTestMode: true,
+        // Match the fixture length independently of the default preset.
+        maxToolCallSteps: 100,
         enableDyadPro: true,
         providerSettings: {
           auto: { apiKey: { value: "testdyadkey" } },

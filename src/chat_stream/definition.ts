@@ -86,6 +86,7 @@ function projectSnapshot(
     queueRevision: state.queueRevision,
     queuePaused: state.queuePaused,
     queuePauseReason: state.queuePauseReason,
+    reviewBarrierActive: state.reviewBarrier.phase !== "idle",
     queue: [...state.queue],
     stopPolicyVersion: state.stopPolicyVersion,
     capabilities: {
@@ -530,18 +531,21 @@ function createCommandRunner(
           if (result.outcome === "waiting") {
             emit({
               type: "REVIEW_BARRIER_FAILED",
+              reviewRun: command.reviewRun,
               error: "Automatic review timed out.",
             });
             return;
           }
           emit({
             type: "REVIEW_BARRIER_RESULT",
+            reviewRun: command.reviewRun,
             ...result,
             autoFixPolicy: command.autoFixPolicy,
           });
         } catch (error) {
           emit({
             type: "REVIEW_BARRIER_FAILED",
+            reviewRun: command.reviewRun,
             error: error instanceof Error ? error.message : String(error),
           });
         }

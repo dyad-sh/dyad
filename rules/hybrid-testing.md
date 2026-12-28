@@ -366,6 +366,13 @@ database foreign-key constraint before the behavior under test can run.
   test registration); and a branch's `updated_at` does not change when SQL
   writes to its database.
 
+- Neon answers a branch restore once it is accepted, not once it is done. Until
+  the response's `operations` finish, the branch can serve its old data or fail
+  with `Couldn't connect to compute node`. App code that uses the branch next
+  must call `waitForNeonOperations` (`src/ipc/utils/neon_operations.ts`). Don't
+  fix such a live-suite flake by adding `waitForOperations` to the test: that
+  hides the app's race.
+
 ## Headless real-engine runs (benchmarks, evals through the chat-flow harness)
 
 - `src/testing/headless_proxy_server.ts` re-implements `startProxy` with its own

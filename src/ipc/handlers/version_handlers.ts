@@ -86,6 +86,7 @@ import {
   updateDbPushEnvVar,
 } from "../utils/app_env_var_utils";
 import { storeDbTimestampAtCurrentVersion } from "../utils/neon_timestamp_utils";
+import { waitForNeonOperations } from "../utils/neon_operations";
 import { retryOnLocked } from "../utils/retryOnLocked";
 import { sendTelemetryEvent } from "../utils/telemetry";
 import {
@@ -588,6 +589,11 @@ async function upsertVersionMetadata({
   };
 }
 
+/**
+ * Restores the preview branch to a version's point in time, and waits until
+ * Neon has finished: the app is switched to the branch right after, and must
+ * not read the previously viewed version's data.
+ */
 async function restoreBranchForPreview({
   appId,
   dbTimestamp,
@@ -602,7 +608,7 @@ async function restoreBranchForPreview({
   developmentBranchId: string;
 }): Promise<void> {
   const neonClient = await getNeonClient();
-  await retryOnLocked(
+  const { data } = await retryOnLocked(
     () =>
       neonClient.restoreProjectBranch(neonProjectId, previewBranchId, {
         source_branch_id: developmentBranchId,
@@ -610,6 +616,11 @@ async function restoreBranchForPreview({
       }),
     `Restore preview branch ${previewBranchId} for app ${appId}`,
   );
+  await waitForNeonOperations({
+    neonClient,
+    projectId: neonProjectId,
+    operations: data.operations,
+  });
 }
 
 /**

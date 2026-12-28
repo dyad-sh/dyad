@@ -97,6 +97,7 @@ import {
   versionPreviewHandlerService,
 } from "@/ipc/handlers/version_handlers";
 import { detachWait } from "@/ipc/utils/neon_dev_branch";
+import { operationWait } from "@/ipc/utils/neon_operations";
 import {
   setupHybridChatHarness,
   type HybridChatHarness,
@@ -127,6 +128,8 @@ describe("Neon database revert (integration)", { timeout: 30_000 }, () => {
     vi.clearAllMocks();
     detachWait.pollIntervalMs = 10;
     detachWait.timeoutMs = 5_000;
+    operationWait.pollIntervalMs = 10;
+    operationWait.timeoutMs = 5_000;
   });
 
   afterAll(async () => {
@@ -282,6 +285,56 @@ describe("Neon database revert (integration)", { timeout: 30_000 }, () => {
     // The backup was deleted on the first try, after the detach.
     expect(fakeNeon.methodCalls("deleteProjectBranch")).toHaveLength(1);
     expect((await appRow(appId)).neonDevelopmentBranchId).toBe(development.id);
+  });
+
+  it("switches the app to the preview branch only once Neon has finished restoring it", async () => {
+    rootLayout();
+    fakeNeon.restoreOperationPolls = 2;
+    const { appId, appDir, versionA, development, preview } =
+      await connectApp();
+    const readEnv = () =>
+      fs.readFileSync(path.join(appDir, ".env.local"), "utf8");
+    const envWhileRestoring: string[] = [];
+    fakeNeon.failures.getProjectOperation = () => {
+      envWhileRestoring.push(readEnv());
+    };
+
+    const viewed = await versionPreviewHandlerService.checkoutVersion({
+      purpose: "preview",
+      appId,
+      versionId: versionA,
+    });
+
+    expect(viewed.notification).toBeNull();
+    expect(envWhileRestoring).toHaveLength(3);
+    for (const env of envWhileRestoring) {
+      expect(env).toContain(fakeNeon.connectionUri(development.id));
+      expect(env).not.toContain(fakeNeon.connectionUri(preview.id));
+    }
+    expect(readEnv()).toContain(fakeNeon.connectionUri(preview.id));
+  });
+
+  it("keeps the app on development, with a warning, when Neon never finishes restoring the preview branch", async () => {
+    rootLayout();
+    fakeNeon.restoreOperationPolls = Infinity;
+    operationWait.timeoutMs = 50;
+    const { appId, appDir, versionA, development, preview } =
+      await connectApp();
+
+    const viewed = await versionPreviewHandlerService.checkoutVersion({
+      purpose: "preview",
+      appId,
+      versionId: versionA,
+    });
+
+    expect(viewed.notification).toMatchObject({
+      kind: "warning",
+      message: expect.stringContaining("did not finish updating the database"),
+    });
+    const env = fs.readFileSync(path.join(appDir, ".env.local"), "utf8");
+    expect(env).toContain(fakeNeon.connectionUri(development.id));
+    expect(env).not.toContain(fakeNeon.connectionUri(preview.id));
+    expect(git(appDir, "rev-parse", "HEAD")).toBe(versionA);
   });
 
   it("deletes a backup an earlier revert could not clean up", async () => {

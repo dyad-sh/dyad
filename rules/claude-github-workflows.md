@@ -55,6 +55,7 @@ This has two consequences that bite in CI:
        }
      }
    ```
+   Keep `Read` denied even when `--tools` already removes every file tool: Claude Code attaches files mentioned as `@/path` in the prompt without a tool call, and only the deny rule stops that. Untrusted text in the prompt can contain such a mention.
 4. **For untrusted-input jobs, combine all three.** `closed-issue-comment.yml` is the reference example: no checkout, defensive `rm` tripwire (in case checkout gets re-added), and an inline deny-all `settings:`.
 
 **Verify before merging a new claude-code-action workflow:** mentally compute the effective allowlist as `project .claude/settings.json` ∪ `allowed_tools input` ∪ `inline settings allow`, minus any `deny`. If that union is wider than the job actually needs — especially if the job handles untrusted input or checks out a fork — apply the mitigations above.

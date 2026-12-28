@@ -152,6 +152,20 @@ describe("native workspace rules", () => {
     expect(reason).not.toContain("secret");
   });
 
+  it("refuses a .env file too large to redact without showing any of it", async () => {
+    await writeFile(
+      path.join(workspace.appPath, ".env"),
+      `TOKEN=secret\n#${"x".repeat(1024 * 1024)}\n`,
+    );
+    for (const reason of [
+      await refusal("Read", { file_path: ".env" }),
+      await refusal("Grep", { pattern: "TOKEN" }),
+    ]) {
+      expect(reason).toMatch(/too large for Dyad to show/);
+      expect(reason).not.toMatch(/TOKEN|secret|xxx/);
+    }
+  });
+
   it("refuses changes while the app is being recorded", async () => {
     activeRecordings.set(1, {} as never);
     expect(await refusal("Edit", { file_path: "src/App.tsx" })).toMatch(

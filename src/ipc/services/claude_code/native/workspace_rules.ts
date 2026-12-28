@@ -70,6 +70,8 @@ export interface NativeWorkspaceContext {
 }
 
 const MAX_REDACTED_DOTENV_CHARS = 8_000;
+/** Redaction runs on the main process, and one Grep can match many files. */
+const MAX_DOTENV_BYTES = 1024 * 1024;
 
 /** Path functions for `platform` (tests simulate other platforms). */
 function pathsFor(platform: NodeJS.Platform) {
@@ -165,6 +167,8 @@ async function redactedDotenv(file: string): Promise<string | undefined> {
   try {
     const info = await stat(file);
     if (!info.isFile()) return undefined;
+    if (info.size > MAX_DOTENV_BYTES)
+      return "(This file is over 1 MB, too large for Dyad to show.)";
     const content = await readFile(file, "utf8");
     return redactDotenvValues(content).slice(0, MAX_REDACTED_DOTENV_CHARS);
   } catch {

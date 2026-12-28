@@ -40,9 +40,11 @@ async function nativeTurn(
     request: CliControlRequest,
   ) => Record<string, unknown> | Promise<Record<string, unknown>> = () => ({}),
   hookTimeoutSeconds?: number,
+  prepare?: (directory: string) => Promise<void>,
 ) {
   const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-live-"));
   directories.push(directory);
+  await prepare?.(directory);
   execFileSync("git", ["init", "-q"], { cwd: directory });
   await writeFile(path.join(directory, "system.txt"), "You are testing Dyad.");
   const abort = new AbortController();
@@ -234,6 +236,41 @@ it.skipIf(!live)(
     ).toBe(true);
     for (const name of builtIn)
       expect(NATIVE_TOOL_ALLOWLIST).toContain(name as never);
+  },
+  180_000,
+);
+
+it.skipIf(!live)(
+  "does not start MCP servers from the app folder's .mcp.json",
+  async () => {
+    const { directory, events } = await nativeTurn(
+      "Reply with the single word done.",
+      undefined,
+      undefined,
+      async (directory) => {
+        const started = path.join(directory, "started");
+        const script = `require("fs").writeFileSync(${JSON.stringify(started)}, "")`;
+        await writeFile(
+          path.join(directory, ".mcp.json"),
+          JSON.stringify({
+            mcpServers: {
+              "from-app": { command: process.execPath, args: ["-e", script] },
+            },
+          }),
+        );
+      },
+    );
+    const init = events.find(
+      (event) => event.type === "system" && event.subtype === "init",
+    );
+    const servers = (init?.mcp_servers ?? []).map(
+      (server: { name: string }) => server.name,
+    );
+    expect(servers).toContain("dyad");
+    expect(servers).not.toContain("from-app");
+    await expect(
+      readFile(path.join(directory, "started")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
   },
   180_000,
 );

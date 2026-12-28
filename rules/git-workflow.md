@@ -264,14 +264,16 @@ Add `#skip-bugbot` to the PR description for trivial PRs that won't affect end-u
   packages show up as failures in files the branch never touched, such as
   `Failed to resolve import "@vercel/sdk/models/..."` or
   `MCPClientError: Server's protocol version is not supported`. The install
-  also strips `"libc": ["glibc"]` from `package-lock.json`; that hunk is an
-  npm artifact, so revert only it instead of committing it, before and after
-  the rebase. Inspect `git diff -- package-lock.json` first: when the hunk is
-  the file's only change, `git checkout -- package-lock.json` reverts it, but
-  that also discards any real dependency change left uncommitted there.
-  Otherwise put the removed `"libc"` lines back by hand (Edit tool) at the
-  places the diff shows. `git checkout -p` would select just that hunk, but
-  it is interactive, and agent shells cannot answer its prompts.
+  also rewrites `package-lock.json` metadata: it strips `"libc": ["glibc"]`
+  entries, or adds `"hasInstallScript": true` to the `better-sqlite3` entry.
+  Those hunks are npm artifacts, so revert only them instead of committing
+  them, before and after the rebase. Inspect `git diff -- package-lock.json`
+  first: when such a hunk is the file's only change,
+  `git checkout -- package-lock.json` reverts it, but that also discards any
+  real dependency change left uncommitted there. Otherwise undo those lines
+  by hand (Edit tool) at the places the diff shows. `git checkout -p` would
+  select just that hunk, but it is interactive, and agent shells cannot
+  answer its prompts.
 
 When running GitHub Actions with `pull_request_target` on cross-repo PRs (from forks):
 

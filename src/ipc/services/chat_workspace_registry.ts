@@ -252,10 +252,7 @@ export class ChatWorkspaceRegistry {
     appId: number,
     workspaceId: number,
   ): (() => void) | null {
-    if (
-      this.workspaceLocks.has(workspaceId) ||
-      (this.workspaceReaders.get(workspaceId) ?? 0) > 0
-    ) {
+    if (this.isWorkspaceInUse(workspaceId)) {
       return null;
     }
     const token = Symbol(`workspace-removal:${workspaceId}`);
@@ -291,6 +288,14 @@ export class ChatWorkspaceRegistry {
   /** Whether a turn, integration step, or removal holds the workspace. */
   isWorkspaceLocked(workspaceId: number): boolean {
     return this.workspaceLocks.has(workspaceId);
+  }
+
+  /** Preview GC must also respect read-only turns. */
+  isWorkspaceInUse(workspaceId: number): boolean {
+    return (
+      this.isWorkspaceLocked(workspaceId) ||
+      this.workspaceReaders.has(workspaceId)
+    );
   }
 
   isWorkspaceTurnActive(workspaceId: number): boolean {

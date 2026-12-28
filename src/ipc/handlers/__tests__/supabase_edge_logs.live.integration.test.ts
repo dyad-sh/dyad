@@ -35,7 +35,7 @@ import {
   type HandlerTestHarness,
 } from "@/testing/handler_test_harness";
 import {
-  deleteLiveLogsProject,
+  deleteLiveSupabaseProject,
   deployLogProbe,
   invokeLogProbe,
   liveSupabaseCredentials,
@@ -129,7 +129,7 @@ describe.runIf(process.env.DYAD_LIVE_SUPABASE_LOGS === "1")(
 
     afterAll(async () => {
       try {
-        if (projectRef) await deleteLiveLogsProject(projectRef, token);
+        if (projectRef) await deleteLiveSupabaseProject(projectRef, token);
       } finally {
         harness?.dispose();
       }

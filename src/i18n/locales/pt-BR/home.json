@@ -394,6 +394,8 @@
     "commitMsgFailedDescription": "Suas alterações não foram commitadas. Atualize a mensagem do commit e faça o commit novamente.",
     "commitFailed": "Falha no commit",
     "sendToChat": "Enviar para o chat",
+    "idleWorkspace": "O Dyad liberou este worktree após uma hora de inatividade. Iniciar a prévia restaura o worktree e pode reinstalar as dependências.",
+    "startWorkspacePreview": "Iniciar prévia",
     "systemMessages": "Mensagens do Sistema",
     "consoleFilters": {
       "allLevels": "Todos os Níveis",

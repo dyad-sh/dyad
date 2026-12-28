@@ -37,11 +37,10 @@ import { getChatInferenceSettings } from "@/ipc/services/chat_inference_settings
 import { readSettings } from "@/main/settings";
 import { getDyadAppPath } from "@/paths/paths";
 import {
-  getActiveWorkspaceForChat,
   getWorkspaceAppPath,
   getWorkspaceForChat,
-  type ChatWorkspaceRow,
 } from "@/ipc/services/chat_workspace_store";
+import { acquireWorkspace } from "@/ipc/services/workspace_acquisition";
 import { runWorkspaceScopedOperation } from "@/ipc/services/workspace_coordination";
 import { workspaceRuntimeId } from "../../../../../../../shared/workspace_runtime_id";
 import { sanitizeStepMessages } from "../prepare_step_utils";
@@ -2270,35 +2269,37 @@ async function reconstructReviewerRunner(
 }
 
 /**
- * A chat working in an isolated workspace is reviewed there: its commits and
- * uncommitted edits are not in the app's original folder. Returns undefined
- * for a chat without a worktree, and refuses one whose worktree is being
- * created or deleted, is unavailable, or is missing on disk: the app's folder
- * is not that chat's work, so it is never reviewed instead.
- */
-export function resolveReviewWorkspace(
-  chatId: number,
-): ChatWorkspaceRow | undefined {
-  const workspace = getActiveWorkspaceForChat(chatId);
-  if (workspace) return workspace;
-  const record = getWorkspaceForChat(chatId);
-  if (!record) return undefined;
-  throw new ReviewWorkspaceUnavailableError(
-    record.status === "unavailable" && record.integrationDetail
-      ? `Reviewer cannot read this chat's worktree. ${record.integrationDetail}`
-      : "Reviewer cannot read this chat's worktree right now. Try again once it is ready, or delete the worktree from the chat.",
-  );
-}
-
-/**
  * The chat's worktree cannot be read right now (being created or deleted,
  * unavailable, missing). The review itself is still intact, so a follow-up
  * refused for this reason must not mark it outdated.
  */
 export class ReviewWorkspaceUnavailableError extends DyadError {
-  constructor(message: string) {
-    super(message, DyadErrorKind.Precondition);
+  constructor(
+    message: string,
+    kind: DyadErrorKind = DyadErrorKind.Precondition,
+    options?: { cause?: unknown },
+  ) {
+    super(message, kind, options);
     this.name = "ReviewWorkspaceUnavailableError";
+  }
+}
+
+function reviewWorkspaceError(error: unknown) {
+  return new ReviewWorkspaceUnavailableError(
+    `Reviewer could not read this chat's worktree. ${errorMessage(error)}`,
+    isDyadError(error) ? error.kind : DyadErrorKind.External,
+    { cause: error },
+  );
+}
+
+/** Only a chat without a worktree can be reviewed in the app folder. */
+export async function prepareReviewWorkspace(chatId: number) {
+  const record = getWorkspaceForChat(chatId);
+  if (!record) return undefined;
+  try {
+    return await acquireWorkspace(record, "read");
+  } catch (error) {
+    throw reviewWorkspaceError(error);
   }
 }
 
@@ -2314,38 +2315,61 @@ async function buildCoordinatedReviewTarget(params: {
   if (!initial?.app) {
     throw new DyadError("Chat app not found.", DyadErrorKind.NotFound);
   }
-  const workspace = resolveReviewWorkspace(params.chatId);
-  return runWorkspaceScopedOperation(
-    {
-      appId: initial.app.id,
-      workspaceKey: workspace ? workspaceRuntimeId(workspace.id) : undefined,
-      operation: "build sub-agent review target",
-      appResources: [readAppResource("app-path")],
-      workspaceResources: [readAppResource("repository")],
-      refuseWhenRecording: workspace ? undefined : "review these changes",
-    },
-    async () => {
-      const current = await db.query.chats.findFirst({
-        where: eq(chats.id, params.chatId),
-        with: { app: true },
-      });
-      if (!current?.app || current.app.id !== initial.app.id) {
-        throw new DyadError("Chat app not found.", DyadErrorKind.NotFound);
-      }
-      const appPath = workspace
-        ? getWorkspaceAppPath(workspace)
-        : getDyadAppPath(current.app.path);
-      return {
-        appId: current.app.id,
-        appPath,
-        target: await buildReviewTarget({
+  const lease = await prepareReviewWorkspace(params.chatId);
+  const workspace = lease?.workspace;
+  try {
+    return await runWorkspaceScopedOperation(
+      {
+        appId: initial.app.id,
+        workspaceKey: workspace ? workspaceRuntimeId(workspace.id) : undefined,
+        operation: "build sub-agent review target",
+        appResources: [readAppResource("app-path")],
+        workspaceResources: [readAppResource("repository")],
+        refuseWhenRecording: workspace ? undefined : "review these changes",
+      },
+      async () => {
+        const current = await db.query.chats.findFirst({
+          where: eq(chats.id, params.chatId),
+          with: { app: true },
+        });
+        if (!current?.app || current.app.id !== initial.app.id) {
+          throw new DyadError("Chat app not found.", DyadErrorKind.NotFound);
+        }
+        let appPath: string;
+        try {
+          if (lease) {
+            const active = lease.current();
+            if (active.appId !== current.app.id)
+              throw new DyadError(
+                "The chat moved to another app.",
+                DyadErrorKind.Conflict,
+              );
+            appPath = getWorkspaceAppPath(active);
+          } else {
+            if (getWorkspaceForChat(params.chatId))
+              throw new DyadError(
+                "The chat now has a worktree. Try again.",
+                DyadErrorKind.Conflict,
+              );
+            appPath = getDyadAppPath(current.app.path);
+          }
+        } catch (error) {
+          throw reviewWorkspaceError(error);
+        }
+        return {
+          appId: current.app.id,
           appPath,
-          baseCommit: params.baseCommit,
-          targetCommit: params.targetCommit,
-        }),
-      };
-    },
-  );
+          target: await buildReviewTarget({
+            appPath,
+            baseCommit: params.baseCommit,
+            targetCommit: params.targetCommit,
+          }),
+        };
+      },
+    );
+  } finally {
+    lease?.release();
+  }
 }
 
 async function markReviewOutdated(

@@ -371,6 +371,8 @@
     "commitMsgFailedDescription": "更改尚未提交。请更新提交消息后重新提交。",
     "commitFailed": "提交失败",
     "sendToChat": "发送到聊天",
+    "idleWorkspace": "由于一小时内没有活动，Dyad 已清理此工作树。启动预览时会恢复工作树，并可能重新安装依赖项。",
+    "startWorkspacePreview": "启动预览",
     "systemMessages": "系统消息",
     "consoleFilters": {
       "allLevels": "所有级别",

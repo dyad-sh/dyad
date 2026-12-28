@@ -29,11 +29,31 @@ const runningAppsMock = vi.hoisted(
 );
 const stopAppByInfoMock = vi.hoisted(() => vi.fn(async () => {}));
 const ensureDyadGitignoredMock = vi.hoisted(() => vi.fn(async () => {}));
-const activeWorkspaceMock = vi.hoisted(() =>
-  vi.fn((_chatId: number): { id: number } | undefined => undefined),
+const updateWorkspaceMock = vi.hoisted(() => vi.fn());
+const workspaceMock = vi.hoisted(() =>
+  vi.fn(
+    (
+      _chatId: number,
+    ): { id: number; appId: number; status: string } | undefined => undefined,
+  ),
 );
 const synchronizeIdleWorkspaceMock = vi.hoisted(() =>
   vi.fn(async (_chatId: number): Promise<number | null> => null),
+);
+const listWorkspacesForAppMock = vi.hoisted(() =>
+  vi.fn(
+    (
+      _appId: number,
+    ): {
+      id: number;
+      appId: number;
+      status: string;
+      targetBranch: string;
+    }[] => [],
+  ),
+);
+const gitCurrentBranchMock = vi.hoisted(() =>
+  vi.fn(async (): Promise<string | null> => "main"),
 );
 
 vi.mock("electron", () => ({
@@ -87,6 +107,7 @@ vi.mock("@/ipc/handlers/gitignoreUtils", () => ({
 
 vi.mock("@/ipc/utils/git_utils", () => ({
   getGitUncommittedFiles: getGitUncommittedFilesMock,
+  gitCurrentBranch: gitCurrentBranchMock,
 }));
 
 vi.mock("@/ipc/utils/process_manager", () => ({
@@ -98,7 +119,9 @@ vi.mock("@/ipc/services/chat_workspace_store", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/ipc/services/chat_workspace_store")
   >()),
-  getActiveWorkspaceForChat: activeWorkspaceMock,
+  getWorkspaceForChat: workspaceMock,
+  listWorkspacesForApp: listWorkspacesForAppMock,
+  updateWorkspace: updateWorkspaceMock,
 }));
 vi.mock("@/ipc/services/chat_workspace_service", () => ({
   chatWorkspaceService: {
@@ -146,8 +169,13 @@ describe("apply-app-template", () => {
     createFromTemplateMock.mockReset();
     synchronizeIdleWorkspaceMock.mockReset();
     synchronizeIdleWorkspaceMock.mockResolvedValue(null);
-    activeWorkspaceMock.mockReset();
-    activeWorkspaceMock.mockReturnValue(undefined);
+    updateWorkspaceMock.mockReset();
+    workspaceMock.mockReset();
+    workspaceMock.mockReturnValue(undefined);
+    listWorkspacesForAppMock.mockReset();
+    listWorkspacesForAppMock.mockReturnValue([]);
+    gitCurrentBranchMock.mockReset();
+    gitCurrentBranchMock.mockResolvedValue("main");
     registerTemplateHandlers();
   });
 
@@ -371,7 +399,7 @@ describe("apply-app-template", () => {
       );
       stageTemplateTree({ "package.json": '{"name":"template"}' });
       const workspaceRuntime = 1_000_000_007;
-      activeWorkspaceMock.mockReturnValue({ id: 7 });
+      workspaceMock.mockReturnValue({ id: 7, appId, status: "active" });
       synchronizeIdleWorkspaceMock.mockResolvedValueOnce(workspaceRuntime);
 
       const result = await harness.invokeHandler<{
@@ -385,6 +413,75 @@ describe("apply-app-template", () => {
         applied: true,
         needsRestart: true,
         runtimeAppId: workspaceRuntime,
+      });
+    });
+
+    it("defers the template sync for a dormant chat without restarting the app", async () => {
+      await writeTree(appPath, { "package.json": '{"name":"old"}' });
+      const appId = seedApp("Imported App", appPath);
+      const chatId = Number(
+        harness.db.insert(chats).values({ appId }).run().lastInsertRowid,
+      );
+      stageTemplateTree({ "package.json": '{"name":"template"}' });
+      workspaceMock.mockReturnValue({ id: 7, appId, status: "dormant" });
+      const result = await harness.invokeHandler("apply-app-template", {
+        appId,
+        templateId: "react",
+        chatId,
+      });
+      expect(updateWorkspaceMock).toHaveBeenCalledWith(7, {
+        setupSyncPending: true,
+      });
+      expect(synchronizeIdleWorkspaceMock).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        applied: true,
+        needsRestart: false,
+        runtimeAppId: 1_000_000_007,
+      });
+    });
+
+    it("marks every chat whose worktree targets the template's branch", async () => {
+      await writeTree(appPath, { "package.json": '{"name":"old"}' });
+      const appId = seedApp("Imported App", appPath);
+      const chatId = Number(
+        harness.db.insert(chats).values({ appId }).run().lastInsertRowid,
+      );
+      stageTemplateTree({ "package.json": '{"name":"template"}' });
+      listWorkspacesForAppMock.mockReturnValue([
+        { id: 8, appId, status: "dormant", targetBranch: "main" },
+        { id: 9, appId, status: "active", targetBranch: "main" },
+        { id: 10, appId, status: "dormant", targetBranch: "feature" },
+        { id: 11, appId, status: "unavailable", targetBranch: "main" },
+      ]);
+      await harness.invokeHandler("apply-app-template", {
+        appId,
+        templateId: "react",
+        chatId,
+      });
+      expect(updateWorkspaceMock.mock.calls).toEqual([
+        [8, { setupSyncPending: true }],
+        [9, { setupSyncPending: true }],
+      ]);
+    });
+
+    it("restarts the app when the chat's worktree is unavailable", async () => {
+      await writeTree(appPath, { "package.json": '{"name":"old"}' });
+      const appId = seedApp("Imported App", appPath);
+      const chatId = Number(
+        harness.db.insert(chats).values({ appId }).run().lastInsertRowid,
+      );
+      stageTemplateTree({ "package.json": '{"name":"template"}' });
+      workspaceMock.mockReturnValue({ id: 7, appId, status: "unavailable" });
+      const result = await harness.invokeHandler("apply-app-template", {
+        appId,
+        templateId: "react",
+        chatId,
+      });
+      expect(synchronizeIdleWorkspaceMock).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        applied: true,
+        needsRestart: true,
+        runtimeAppId: appId,
       });
     });
 
@@ -411,7 +508,7 @@ describe("apply-app-template", () => {
         harness.db.insert(chats).values({ appId }).run().lastInsertRowid,
       );
       stageTemplateTree({ "package.json": '{"name":"template"}' });
-      activeWorkspaceMock.mockReturnValue({ id: 7 });
+      workspaceMock.mockReturnValue({ id: 7, appId, status: "active" });
 
       const result = await harness.invokeHandler<{
         applied: boolean;

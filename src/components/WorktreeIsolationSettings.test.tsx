@@ -70,21 +70,21 @@ it("announces a failed read in a status region mounted before it", () => {
   expect(status.textContent).toContain("couldn't load your settings");
 });
 
-it("turns isolation on and explains how worktrees are kept", () => {
+it("turns isolation on and explains idle cleanup and restoration", () => {
   mocks.settings = {};
   mocks.settingsLoading = false;
   const { rerender } = render(<WorktreeIsolationSettings />);
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   fireEvent.click(screen.getByRole("switch", { name: "Worktree isolation" }));
   expect(mocks.update).toHaveBeenCalledWith({ enableWorktreeIsolation: true });
-  expect(screen.queryByText(/Worktrees are kept/)).toBeNull();
+  expect(screen.queryByText(/After an hour of inactivity/)).toBeNull();
 
   mocks.settings = { enableWorktreeIsolation: true };
   rerender(<WorktreeIsolationSettings />);
-  expect(
-    screen.getByText(/Worktrees are kept after their work is merged/),
-  ).toBeTruthy();
-  // There is no longer a per-app limit or idle cleanup to configure.
+  expect(screen.getByText(/After an hour of inactivity/).textContent).toContain(
+    "restores the worktree",
+  );
+  // The inactivity deadline is fixed.
   expect(screen.queryByText(/per app/)).toBeNull();
   expect(screen.queryByText(/Clean up idle/)).toBeNull();
 });

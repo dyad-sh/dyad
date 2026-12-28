@@ -12,6 +12,15 @@ const gitServiceMocks = vi.hoisted(() => ({
   stageAllAndCommitWithPreCommit: vi.fn(),
 }));
 
+const workspaceStoreMocks = vi.hoisted(() => ({
+  listWorkspacesForApp: vi.fn((): { branch: string }[] => []),
+  renameBranchReferences: vi.fn(() => false),
+}));
+vi.mock("@/ipc/services/chat_workspace_store", () => workspaceStoreMocks);
+vi.mock("@/ipc/services/workspace_events", () => ({
+  publishWorkspaceChanged: vi.fn(),
+}));
+
 vi.mock("@/ipc/services/git_service", () => ({
   gitService: gitServiceMocks,
 }));
@@ -142,7 +151,10 @@ import {
   gitListRemoteBranches,
   gitDeleteBranch,
   gitCurrentBranch,
+  gitCheckout,
+  gitRenameBranch,
 } from "@/ipc/utils/git_utils";
+import { DyadErrorKind } from "@/errors/dyad_error";
 import { readSettings } from "@/main/settings";
 import { db } from "@/db";
 import { gitContracts, gitEvents } from "@/ipc/types/github";
@@ -515,6 +527,72 @@ describe("handleDeleteBranch", () => {
     await expect(
       handleDeleteBranch(mockEvent, { appId: 999, branch: "feature" }),
     ).rejects.toThrow("App not found");
+  });
+});
+
+describe("branches owned by a chat worktree", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(db.query.apps.findFirst).mockResolvedValue(mockApp as any);
+  });
+
+  // Idle cleanup removes the checkout, so Git no longer guards the branch.
+  function ownBranch() {
+    workspaceStoreMocks.listWorkspacesForApp.mockReturnValueOnce([
+      { branch: "dyad/chat-4" },
+    ]);
+  }
+
+  it.each(["dyad/chat-4", "refs/heads/dyad/chat-4"])(
+    "refuses to delete or switch to %s",
+    async (branch) => {
+      ownBranch();
+      await expect(
+        handleDeleteBranch(mockEvent, { appId: 1, branch }),
+      ).rejects.toMatchObject({ kind: DyadErrorKind.Conflict });
+      ownBranch();
+      await expect(
+        handleSwitchBranch(mockEvent, { appId: 1, branch }),
+      ).rejects.toMatchObject({ kind: DyadErrorKind.Conflict });
+      expect(gitDeleteBranch).not.toHaveBeenCalled();
+      expect(gitCheckout).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { oldBranch: "dyad/chat-4", newBranch: "renamed" },
+    { oldBranch: "feature", newBranch: "dyad/chat-4" },
+  ])(
+    "refuses to rename $oldBranch to $newBranch",
+    async ({ oldBranch, newBranch }) => {
+      workspaceStoreMocks.listWorkspacesForApp.mockReturnValue([
+        { branch: "dyad/chat-4" },
+      ]);
+      try {
+        await expect(
+          handleRenameBranch(mockEvent, { appId: 1, oldBranch, newBranch }),
+        ).rejects.toMatchObject({ kind: DyadErrorKind.Conflict });
+      } finally {
+        workspaceStoreMocks.listWorkspacesForApp.mockReturnValue([]);
+      }
+      expect(gitRenameBranch).not.toHaveBeenCalled();
+      expect(workspaceStoreMocks.renameBranchReferences).not.toHaveBeenCalled();
+    },
+  );
+
+  it("moves chats that target a renamed branch to its new name", async () => {
+    vi.mocked(gitCurrentBranch).mockResolvedValue("feature");
+    await handleRenameBranch(mockEvent, {
+      appId: 1,
+      oldBranch: "main",
+      newBranch: "trunk",
+    });
+    expect(gitRenameBranch).toHaveBeenCalled();
+    expect(workspaceStoreMocks.renameBranchReferences).toHaveBeenCalledWith({
+      appId: 1,
+      oldBranch: "main",
+      newBranch: "trunk",
+    });
   });
 });
 

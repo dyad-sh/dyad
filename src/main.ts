@@ -104,6 +104,10 @@ import {
 } from "./ipc/utils/process_manager";
 import { cleanupOldAiMessagesJson } from "./pro/main/ipc/handlers/local_agent/ai_messages_cleanup";
 import { cleanupStaleBuildSnapshots } from "./pro/main/ipc/handlers/local_agent/tools/run_build";
+import {
+  startWorkspaceCleanup,
+  stopWorkspaceCleanup,
+} from "./ipc/services/workspace_cleanup_service";
 import { chatWorkspaceService } from "./ipc/services/chat_workspace_service";
 import { workspaceIntegrationQueue } from "./ipc/services/workspace_integration_queue";
 import { startPublishingWorkspaceRegistryChanges } from "./ipc/services/workspace_events";
@@ -502,6 +506,7 @@ export async function onReady() {
     .catch((error) =>
       logger.error("Failed to recover isolated chat workspaces", error),
     );
+  startWorkspaceCleanup();
   void cleanupStaleBuildSnapshots().catch((error) =>
     logger.error("Failed to clean stale production build snapshots", error),
   );
@@ -1842,6 +1847,7 @@ app.on("will-quit", () => {
   logger.info("App is quitting");
 
   // Stop the garbage collection timer
+  stopWorkspaceCleanup();
   stopAppGarbageCollection();
 
   // Synchronously send kill signals to all running apps (fire-and-forget).

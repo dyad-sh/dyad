@@ -10,6 +10,7 @@ exits. Keep Windows quit cleanup on direct `taskkill.exe` argv and avoid
 
 - Windows PowerShell 5.1 turns piped native stderr into error records: avoid `$ErrorActionPreference = 'Stop'` in wrappers that must tolerate warnings. Derive implicit exit status from the final `$?` (0/1), not stale `$LASTEXITCODE` from an earlier native command; explicit `exit` codes remain intact. Bound `-EncodedCommand` input before review; UTF-16/base64 expands it about 2.7 times against Windows' 32,767-character command-line limit.
 - Do not invoke `taskkill` for a root PID after its `exit` event; it can already be reused while pipes are draining. Windows tree-kill already uses `/T /F`, so an additional delayed force-kill is unnecessary.
+- For the same reason `forceKillProcessTree` returns `false` on Windows for an exited root without calling `tree-kill`. A unit test must not assert a `SIGKILL` tree-kill call for an exited root: it passes on Linux/macOS and fails only on Windows CI.
 
 - For deletion-lock tests, use an explicit file handle without `FILE_SHARE_DELETE`
   and await a readiness signal. A spawned process's cwd does not reliably lock

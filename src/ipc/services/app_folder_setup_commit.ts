@@ -16,7 +16,7 @@ import {
   appOperationCoordinator,
   readAppResource,
 } from "./app_operation_coordinator";
-import { listWorkspacesForApp } from "./chat_workspace_store";
+import { listWorkspacesForApp, updateWorkspace } from "./chat_workspace_store";
 import {
   chatWorkspaceService,
   isWorktreeIsolationEnabled,
@@ -43,7 +43,8 @@ function appUsesChatWorktrees(appId: number): boolean {
   return (
     isWorktreeIsolationEnabled() ||
     listWorkspacesForApp(appId).some(
-      (workspace) => workspace.status === "active",
+      (workspace) =>
+        workspace.status === "active" || workspace.status === "dormant",
     )
   );
 }
@@ -209,7 +210,7 @@ export async function readDyadSetupBaseline({
 }
 
 export type DyadSetupCommitResult =
-  | { status: "committed"; commit: string }
+  | { status: "committed"; commit: string; branch: string }
   | { status: "nothing-to-commit" }
   /** Not on a branch, or a Git operation is in progress in the folder. */
   | { status: "folder-busy" };
@@ -258,6 +259,7 @@ export async function commitDyadSetupFiles({
   }
   return {
     status: "committed",
+    branch: health.branch,
     commit: await gitCommit({ path: appPath, message, paths: files }),
   };
 }
@@ -307,12 +309,25 @@ export function commitDyadSetupWhenFree({
           where: eq(apps.id, appId),
         });
         if (!app) return null;
-        return commitDyadSetupFiles({
+        const setup = await commitDyadSetupFiles({
           appPath: getDyadAppPath(app.path),
           paths,
           message,
           changedBeforeSetup: baseline.changedBeforeSetup,
         });
+        if (setup.status === "committed") {
+          // Mark before releasing the repository claim: cleanup could remove
+          // an active checkout before the idle sync below gets a turn.
+          for (const workspace of listWorkspacesForApp(appId)) {
+            if (
+              workspace.targetBranch === setup.branch &&
+              (workspace.status === "active" || workspace.status === "dormant")
+            ) {
+              updateWorkspace(workspace.id, { setupSyncPending: true });
+            }
+          }
+        }
+        return setup;
       },
     );
     if (result?.status === "folder-busy") {
@@ -329,7 +344,11 @@ export function commitDyadSetupWhenFree({
     }
     logger.info(`Committed Dyad setup for app ${appId}: ${message}`);
     for (const workspace of listWorkspacesForApp(appId)) {
-      if (workspace.status !== "active") continue;
+      if (
+        workspace.status !== "active" ||
+        workspace.targetBranch !== result.branch
+      )
+        continue;
       await chatWorkspaceService.synchronizeIdleWorkspace(workspace.chatId);
     }
   })().catch((error) => {

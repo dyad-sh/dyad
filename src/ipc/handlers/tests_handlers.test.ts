@@ -1245,7 +1245,7 @@ describe("tests handlers", () => {
       });
       startE2eTestRuntimeMock.mockRejectedValue(
         new DyadError(
-          "The isolated test server did not become ready within 2 minutes.",
+          "The isolated test server did not become ready within 5 minutes.",
           DyadErrorKind.Precondition,
         ),
       );

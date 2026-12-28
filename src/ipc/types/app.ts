@@ -653,7 +653,11 @@ export const appContracts = {
    */
   selectAppForPreview: defineContract({
     channel: "select-app-for-preview",
-    input: z.object({ appId: z.number().nullable() }),
+    input: z.object({
+      appId: z.number().nullable(),
+      /** Whether the preview is on screen. Defaults to true. */
+      visible: z.boolean().optional(),
+    }),
     output: z.void(),
   }),
 

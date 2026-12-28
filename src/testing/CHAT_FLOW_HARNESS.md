@@ -151,7 +151,7 @@ Two requirements:
 ```ts
 // 1. point the preview proxy at the real worker (production resolves it
 //    relative to the packaged bundle → nonexistent under vitest → every
-//    readiness wait stalls to its 120s/600s timeout)
+//    readiness wait stalls to its 300s/600s timeout)
 vi.mock("@/ipc/utils/start_proxy_server", async () => {
   const { createHeadlessProxyModule } =
     await import("@/testing/headless_proxy_server");

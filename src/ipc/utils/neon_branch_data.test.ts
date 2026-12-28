@@ -38,6 +38,7 @@ import {
   findNeonAuthDataNotCopied,
   grantNeonAuthCreatePermission,
   planDataCopy,
+  prepareSchemaOnlyBranchForNeonAuth,
   UncopyableDataError,
   type CopyTable,
   type TableForeignKey,
@@ -956,11 +957,22 @@ describe("Neon migration data", () => {
       );
   });
 
+  it("inherits the copied Auth schema owner's privileges and drops both objects atomically", async () => {
+    await prepareSchemaOnlyBranchForNeonAuth("target");
+    const [reset, provision] = statements(mocks.target);
+    expect(reset).toContain("nspowner = to_regrole('neon_auth')");
+    expect(reset).toContain("not pg_has_role(current_user, nspowner, 'USAGE')");
+    expect(reset).toMatch(
+      /grant neon_auth to current_user with inherit true.*drop schema if exists neon_auth cascade.*drop role/s,
+    );
+    expect(provision).toContain("grant create on database");
+  });
+
   it("grants permission for future Auth without resetting SQL objects", async () => {
     await grantNeonAuthCreatePermission("target");
     const sql = statements(mocks.http).join("\n");
     expect(sql).toMatch(/grant create on database .* to neon_service/i);
-    expect(sql).not.toMatch(/drop\s+(schema|role)/i);
+    expect(sql).not.toMatch(/grant neon_auth|drop\s+(schema|role)/i);
   });
 
   it.each(["invites", "jwks", "project_config"])(

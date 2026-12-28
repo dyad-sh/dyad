@@ -216,6 +216,7 @@ earlier infrastructure error rather than replacing the primary failure.
 
 ## Copying and migrating Neon Auth data
 
+- On a new schema-only branch, the app role can administer `neon_auth` without inheriting its schema ownership. Keep the temporary grant and both drops in one transaction in `prepareSchemaOnlyBranchForNeonAuth`. Provisioned branches can lack that grant permission, so copies and test cleanup must use their existing table privileges.
 - Keep Neon Auth foreign keys intact even on legacy app-owned tables; use the destination role's `canAlter` capability separately to decide whether enabled user triggers can be disabled.
 - SQL backups must inspect trigger permissions and states on the restore target. Leave disabled triggers alone and restore enabled triggers' original modes within the same transaction.
 - Reprovisioning Neon Auth drops legacy custom trigger definitions, including disabled ones. Check `findMigrationBlockers` before schema preparation so migrations cannot silently erase them.

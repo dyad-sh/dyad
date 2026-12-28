@@ -352,6 +352,10 @@ export function registerDebugHandlers() {
         );
       }
 
+      // Read before the codebase: extracting it can log an error per file, and
+      // those would push the lines from before the report out of the limit.
+      const logs = readAppLogs(5_000, "info");
+
       // Query custom providers, custom models, and MCP servers in parallel
       const [customProviders, customModels, mcpServerRecords, codebase] =
         await Promise.all([
@@ -363,9 +367,6 @@ export function registerDebugHandlers() {
             chatContext: validateChatContext(app.chatContext),
           }).then((result) => result.formattedOutput),
         ]);
-
-      // Read logs
-      const logs = readAppLogs(5_000, "info");
 
       // Build the bundle
       const bundle: SessionDebugBundle = {

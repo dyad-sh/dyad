@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fsPromises from "node:fs/promises";
-import net from "node:net";
+import { probePort } from "@/ipc/utils/probe_port";
 import path from "node:path";
 import log from "electron-log";
 
@@ -26,7 +26,7 @@ import {
 } from "@/ipc/utils/socket_firewall";
 
 const logger = log.scope("e2e_test_runtime");
-const SERVER_READY_TIMEOUT_MS = 120_000;
+const SERVER_READY_TIMEOUT_MS = 300_000;
 /**
  * Budget when the spawned command installs before it serves. A custom app's
  * install step runs inside the same shell command, so it spends the readiness
@@ -39,6 +39,12 @@ const SERVER_READY_TIMEOUT_MS = 120_000;
 const INSTALL_AND_SERVER_READY_TIMEOUT_MS = 900_000;
 const SERVER_READY_POLL_MS = 250;
 /**
+ * How long one readiness request waits for a response. A large app can take
+ * seconds to answer while its dev server is still warming up, and a request
+ * abandoned too early makes a working server look like it never came up.
+ */
+const SERVER_RESPONSE_TIMEOUT_MS = 10_000;
+/**
  * How long a first answer has to keep standing before the run trusts it. The
  * probe proved the port was free on both loopbacks moments before the spawn, so
  * whatever answers is almost always the child — but a process that grabs the
@@ -48,8 +54,7 @@ const SERVER_READY_POLL_MS = 250;
  * instead of pointing Playwright at a stranger's server.
  */
 const SERVER_READY_CONFIRM_MS = 1_000;
-/** How long a port probe waits for a loopback connection to be accepted. */
-const CONNECT_PROBE_TIMEOUT_MS = 1_000;
+
 /**
  * Echoed by the shell between a custom app's install and start commands.
  *
@@ -189,100 +194,6 @@ export interface E2eTestRuntime {
  * runs of one Vite app were all pointed at the first run's server.
  */
 const reservedE2eTestPorts = new Set<number>();
-
-/**
- * Errors that mean the machine has no IPv6 loopback at all rather than that
- * something already holds the port. Treated as free: refusing every port on an
- * IPv4-only host would leave the allocator with nothing to hand out.
- */
-const STACK_UNAVAILABLE_CODES = new Set([
-  "EADDRNOTAVAIL",
-  "EAFNOSUPPORT",
-  "EINVAL",
-  "ENOTSUP",
-  "EPROTONOSUPPORT",
-]);
-
-/** Bind one loopback address. Resolves to the bound port, or null if taken. */
-function bindProbe(
-  port: number,
-  host: string,
-  treatStackUnavailableAsFree: boolean,
-): Promise<number | null> {
-  return new Promise<number | null>((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.once("error", (error: NodeJS.ErrnoException) => {
-      if (error.code === "EADDRINUSE" || error.code === "EACCES") {
-        resolve(null);
-        return;
-      }
-      if (
-        treatStackUnavailableAsFree &&
-        STACK_UNAVAILABLE_CODES.has(error.code ?? "")
-      ) {
-        resolve(port);
-        return;
-      }
-      reject(error);
-    });
-    server.listen(port, host, () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        server.close(() => resolve(null));
-        return;
-      }
-      const bound = address.port;
-      server.close((error) => (error ? reject(error) : resolve(bound)));
-    });
-  });
-}
-
-/**
- * Whether something accepts connections on one loopback address.
- *
- * Any failure means nothing is listening, and so does the timeout: Windows takes
- * about two seconds to refuse a loopback connection to a closed port, while a
- * listener there — as everywhere — accepts at once.
- */
-function acceptsConnections(port: number, host: string): Promise<boolean> {
-  return new Promise<boolean>((resolve) => {
-    const socket = net.connect({ port, host });
-    socket.unref();
-    const settle = (listening: boolean) => {
-      socket.destroy();
-      resolve(listening);
-    };
-    socket.setTimeout(CONNECT_PROBE_TIMEOUT_MS, () => settle(false));
-    socket.once("connect", () => settle(true));
-    socket.once("error", () => settle(false));
-  });
-}
-
-/**
- * Probe one port on both loopback stacks. Resolves to the bound port, or null
- * if it's unavailable.
- *
- * Both stacks, because `localhost` resolves to `::1` first on plenty of hosts:
- * a v4-only probe calls a port free that an `::1` listener already holds, the
- * dev server then can't take it, and the run burns a retry on a port that was
- * never usable. Checking both here is also what lets readiness trust that
- * nothing was serving on this port when the child was spawned.
- *
- * Binding alone is not enough: Node listens with `SO_REUSEADDR`, so on macOS
- * (and Windows) a bind to `127.0.0.1` or `::1` succeeds next to a wildcard
- * listener — which is what Vite's `host: "::"` is. Connecting is what sees
- * every listener shape, so a port that binds is still taken if anything answers.
- */
-async function probePort(port: number): Promise<number | null> {
-  const bound = await bindProbe(port, "127.0.0.1", false);
-  if (bound === null) return null;
-  if ((await bindProbe(bound, "::1", true)) === null) return null;
-  const listening = await Promise.all(
-    ["127.0.0.1", "::1"].map((host) => acceptsConnections(bound, host)),
-  );
-  return listening.some(Boolean) ? null : bound;
-}
 
 export async function allocateE2eTestPort(
   /**
@@ -554,6 +465,11 @@ async function waitForReady({
   const probeAddress = async (
     candidateUrl: string,
   ): Promise<"owned" | "unknown" | "down"> => {
+    // Stopping the run also ends a request that is still waiting.
+    const requestSignal = () => {
+      const timeout = AbortSignal.timeout(SERVER_RESPONSE_TIMEOUT_MS);
+      return signal ? AbortSignal.any([signal, timeout]) : timeout;
+    };
     try {
       // ANY HTTP response means something is bound and speaking HTTP, 5xx
       // included. Treating 5xx as "not ready" fails a server whose root route
@@ -562,14 +478,14 @@ async function waitForReady({
       // readiness budget, even though the specs target routes that work. Only a
       // transport failure means nothing is listening yet, and identifying the
       // responder is the nonce's job below, not the status code's.
-      await fetch(candidateUrl, { signal: AbortSignal.timeout(1_000) });
+      await fetch(candidateUrl, { signal: requestSignal() });
     } catch {
-      return "down"; // The server has not bound this address yet.
+      return "down"; // Not bound yet, or no response in time.
     }
     if (!ownershipNonce) return "unknown";
     try {
       const proof = await fetch(`${candidateUrl}/${ownershipNonceFile}`, {
-        signal: AbortSignal.timeout(1_000),
+        signal: requestSignal(),
       });
       if (proof.ok && (await proof.text()).trim() === ownershipNonce) {
         return "owned";
@@ -618,6 +534,8 @@ async function waitForReady({
           }
         }
       }
+      // The last request can outlast the window, so check once more.
+      assertStillStarting();
       return answered;
     }
     await delay(SERVER_READY_POLL_MS, signal);

@@ -34,6 +34,7 @@ export const ChatWorkspaceStatusSchema = z.object({
   /** Branch an isolated workspace merges into. */
   targetBranch: z.string().nullable(),
   workspaceId: z.number().nullable(),
+  dormant: z.boolean().optional(),
   /** Runtime id the preview for this chat uses. */
   runtimeAppId: z.number(),
   /** Whether a writable turn of this chat is running right now. */
@@ -71,6 +72,7 @@ export const AppWorkspaceOverviewSchema = z.object({
     z.object({
       chatId: z.number(),
       workspaceId: z.number(),
+      dormant: z.boolean().optional(),
       branch: z.string(),
       phase: WorkspaceIntegrationPhaseSchema,
     }),
@@ -88,6 +90,12 @@ const WorkspaceUndoTargetSchema = z.object({
 });
 
 export const workspaceContracts = {
+  preparePreview: defineContract({
+    channel: "workspace:prepare-preview",
+    input: z.object({ runtimeAppId: z.number().int().positive() }),
+    output: z.void(),
+  }),
+
   getChatWorkspaceStatus: defineContract({
     channel: "workspace:get-chat-status",
     input: z.object({ chatId: z.number().int().positive() }),

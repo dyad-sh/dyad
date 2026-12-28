@@ -1,0 +1,66 @@
+name: Live database tests
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Let teardown delete temporary projects before another run starts.
+concurrency:
+  group: live-database-tests
+  cancel-in-progress: false
+
+jobs:
+  live:
+    name: Live ${{ matrix.provider }} tests
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [supabase, neon]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: v24.13.1
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            testing/fake-llm-server/package-lock.json
+      - run: npm install -g npm@11.8.0
+      - name: Install dependencies
+        id: install
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm ci --no-audit --no-fund
+          npm ci --prefix testing/fake-llm-server --no-audit --no-fund
+          npm run hydrate-electron
+
+      - name: Neon
+        if: matrix.provider == 'neon'
+        env:
+          DYAD_LIVE_NEON_API_KEY: ${{ secrets.DYAD_LIVE_NEON_API_KEY }}
+        run: npm run test:live:neon
+
+      - name: Supabase
+        if: matrix.provider == 'supabase'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_ORG_SLUG: ${{ secrets.SUPABASE_ORG_SLUG }}
+        run: npm run test:live:supabase
+
+      # Reuse the free project slot and run even if the first suite failed.
+      - name: Supabase Edge Function logs
+        if: ${{ !cancelled() && matrix.provider == 'supabase' && steps.install.outcome == 'success' }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_ORG_SLUG: ${{ secrets.SUPABASE_ORG_SLUG }}
+        run: npm run test:live:supabase-logs

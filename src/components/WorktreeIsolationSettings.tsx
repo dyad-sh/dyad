@@ -59,11 +59,14 @@ export function WorktreeIsolationSettings() {
       </p>
       {enabled && (
         <p className="text-xs text-muted-foreground">
-          Worktrees are kept after their work is merged, so each chat picks up
-          where it left off. Delete a chat&apos;s worktree from its chat to free
-          disk space; its next message creates a new one. Each worktree installs
-          its own dependencies, which pnpm shares between worktrees and npm
-          copies into each one.
+          Previews of apps and chats you have switched away from still stop
+          after ten minutes unless you keep them running or the chat is still
+          working. After an hour of inactivity, Dyad also stops the chat&apos;s
+          preview and frees disk space by removing its worktree when it is clean
+          and has no unmerged changes. The Git branch stays available. Sending a
+          message or starting the preview restores the worktree and may
+          reinstall dependencies. A preview on screen, a running turn or a
+          pending merge delays cleanup.
         </p>
       )}
     </div>

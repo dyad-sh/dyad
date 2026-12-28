@@ -828,6 +828,44 @@ export async function forceDeleteBranch({
   return true;
 }
 
+/**
+ * A user can commit outside Dyad while the preview and checkout are being
+ * removed. Delete only the exact ref we know has already been integrated.
+ * update-ref lacks git branch -D's checkout guard. A detached checkout
+ * may be mid-rebase, so keep the branch when its ownership is uncertain.
+ */
+export async function deleteIntegratedBranch({
+  repositoryPath,
+  branch,
+  expectedCommit,
+}: {
+  repositoryPath: string;
+  branch: string;
+  expectedCommit: string;
+}): Promise<void> {
+  const worktrees = await listGitWorktrees(repositoryPath);
+  if (worktrees.some((entry) => !entry.branch || entry.branch === branch)) {
+    logger.info(`Kept branch ${branch}: another worktree may be using it`);
+    return;
+  }
+  await withEmptyHooks(async (hooksArgs) => {
+    const result = await execGit(
+      [
+        ...hooksArgs,
+        "update-ref",
+        "--no-deref",
+        "-d",
+        "refs/heads/" + branch,
+        expectedCommit,
+      ],
+      repositoryPath,
+    );
+    if (result.exitCode !== 0) {
+      logger.info(`Kept branch ${branch}: ${describeFailure(result)}`);
+    }
+  });
+}
+
 /** Moves the checked-out branch forward to `ref`; refuses anything else. */
 export async function fastForwardCheckedOutBranch({
   worktreePath,

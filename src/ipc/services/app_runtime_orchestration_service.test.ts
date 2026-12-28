@@ -95,7 +95,6 @@ function createHarness() {
       calls.push("stop");
       running = undefined;
     }),
-    removeCurrentProcess: vi.fn(),
     cleanPort: vi.fn(async () => {
       calls.push("clean-port");
     }),

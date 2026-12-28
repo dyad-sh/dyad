@@ -318,6 +318,19 @@ function createCommandRunner(
           ({ files, provider }) => {
             if (generation === conflictProbeGeneration) {
               githubOpsPresentationService.dismissError(appId, "conflicts");
+              if (
+                command.verificationAttempt !== undefined &&
+                command.mergeInProgress &&
+                files.length === 0
+              ) {
+                emit({
+                  type: "CONFLICT_VERIFICATION_FAILED",
+                  verificationAttempt: command.verificationAttempt,
+                  message:
+                    "Git still has a pending merge in the app folder. Review the staged changes and finish the merge before retrying verification.",
+                });
+                return;
+              }
               emit({
                 type: "CONFLICTS",
                 files,

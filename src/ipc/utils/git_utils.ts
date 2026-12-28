@@ -3253,7 +3253,13 @@ export async function gitGetMergeConflicts({
   // then fails with "index file open failed: Permission denied". Unmerged
   // entries are listed the same way.
   const result = (await execGit(
-    ["--no-optional-locks", "diff-files", "--name-only", "--diff-filter=U"],
+    [
+      "--no-optional-locks",
+      "diff-files",
+      "--name-only",
+      "--diff-filter=U",
+      "-z",
+    ],
     path,
   )) as unknown as {
     stdout: string;
@@ -3266,11 +3272,8 @@ export async function gitGetMergeConflicts({
       DyadErrorKind.Conflict,
     );
   }
-  return result.stdout
-    .toString()
-    .split("\n")
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
+  // These paths are passed back to Git for staging. Keep them unquoted and literal.
+  return result.stdout.toString().split("\0").filter(Boolean);
 }
 
 /**

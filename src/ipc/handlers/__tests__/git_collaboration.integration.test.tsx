@@ -94,6 +94,7 @@ describe("Git collaboration actions (integration)", () => {
   afterEach(() => {
     cleanup();
     writeSettings({
+      enableWorktreeIsolation: false,
       githubAccessToken: undefined,
       githubUser: undefined,
     });
@@ -258,7 +259,9 @@ describe("Git collaboration actions (integration)", () => {
       conflictFilePath,
       "Line 1\nLine 2 Modified Feature\nLine 3",
     );
-    git(appDir, "add", conflictFile);
+    // Git stages this clean part of the merge itself, alongside the conflict.
+    fs.writeFileSync(path.join(appDir, "incoming.txt"), "incoming\n");
+    git(appDir, "add", conflictFile, "incoming.txt");
     git(appDir, "commit", "-m", "Modify on feature");
 
     git(appDir, "checkout", "main");
@@ -334,7 +337,7 @@ describe("Git collaboration actions (integration)", () => {
     return { conflictFilePath };
   }
 
-  it("resolves sync conflicts with AI and continues the interrupted sync", async () => {
+  async function resolveAndContinueSync() {
     const app = await setupLinkedApp(
       "git-collab-resolve",
       `test-git-conflict-resolve-hybrid-${Date.now()}`,
@@ -407,6 +410,54 @@ describe("Git collaboration actions (integration)", () => {
     expect(git(app.appDir, "show", "origin/main:conflict.txt")).not.toMatch(
       /<<<<<<<|=======|>>>>>>>/,
     );
+  }
+
+  it.each([false, true])(
+    "resolves sync conflicts with AI and continues the interrupted sync (isolation %s)",
+    async (enableWorktreeIsolation) => {
+      writeSettings({ enableWorktreeIsolation });
+      await resolveAndContinueSync();
+    },
+    90_000,
+  );
+
+  it("repairs the app checkout with chat isolation enabled and leaves unrelated edits alone", async () => {
+    writeSettings({ enableWorktreeIsolation: true });
+    const app = await setupLinkedApp(
+      "git-collab-isolated-repair",
+      `test-git-isolated-repair-${Date.now()}`,
+    );
+    const { conflictFile } = await startConflictMerge(app);
+    const parents = git(app.appDir, "rev-parse", "HEAD", "MERGE_HEAD")
+      .trim()
+      .split(/\r?\n/);
+    fs.writeFileSync(path.join(app.appDir, "unrelated.txt"), "user edit\n");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Resolve with AI" }),
+    );
+
+    await waitFor(
+      () => {
+        expect(fs.existsSync(path.join(app.appDir, ".git", "MERGE_HEAD"))).toBe(
+          false,
+        );
+      },
+      { timeout: 30_000 },
+    );
+    await harness.bridge.settleInFlight();
+    expect(git(app.appDir, "log", "-1", "--format=%P").trim()).toBe(
+      parents.join(" "),
+    );
+    expect(git(app.appDir, "show", `HEAD:${conflictFile}`)).toContain(
+      "Line 2 Modified Feature",
+    );
+    expect(git(app.appDir, "show", "HEAD:incoming.txt").trim()).toBe(
+      "incoming",
+    );
+    expect(git(app.appDir, "status", "--porcelain").trim()).toBe(
+      "?? unrelated.txt",
+    );
+    expect(git(app.appDir, "branch", "--list", "dyad/chat-*").trim()).toBe("");
   }, 90_000);
 
   it("cancels sync when merge conflicts occur", async () => {

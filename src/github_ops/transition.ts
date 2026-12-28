@@ -451,6 +451,10 @@ function gitStateReceived(
         commands: [
           {
             type: "probe-conflicts",
+            mergeInProgress:
+              event.verificationAttempt !== undefined
+                ? event.mergeInProgress
+                : undefined,
             verificationAttempt: event.verificationAttempt,
           },
         ],

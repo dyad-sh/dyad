@@ -1,4 +1,7 @@
-import { stopClaudeProcesses } from "./ipc/services/claude_code/runtime";
+import {
+  stopClaudeProcesses,
+  stopNativeClaudeTurnsForShutdown,
+} from "./ipc/services/claude_code/runtime";
 import { windowsResourceHelper } from "./utils/windows_resource_helper";
 import { isPreviewCookieIsolationEnabled } from "./ipc/services/preview_cookie_isolation";
 import {
@@ -1821,6 +1824,9 @@ const handleMcpBeforeQuit = createMcpBeforeQuitHandler({
       ),
       observeLifecycleCleanup("remote-machine-host", () =>
         remoteMachineHost.dispose(),
+      ),
+      observeLifecycleCleanup("claude-code-turns", () =>
+        stopNativeClaudeTurnsForShutdown(),
       ),
     ]);
   },

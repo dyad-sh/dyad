@@ -507,6 +507,82 @@ describe("native Claude Code turns", () => {
     30_000,
   );
 
+  it.each([
+    { from: "an open window", stopsFirst: false },
+    { from: "a turn its closed window already stopped", stopsFirst: true },
+  ])(
+    "on Windows, waits for the CLI to end its command when Dyad quits: $from",
+    async ({ stopsFirst }) => {
+      const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
+      directories.push(directory);
+      const pidFile = path.join(directory, "background.pid");
+      const escapedPidFile = path.join(directory, "escaped.pid");
+      const controller = new AbortController();
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      // Quitting is final, so it gets its own copy of the module.
+      vi.resetModules();
+      const runtime = await import("./runtime");
+      vi.mocked(treeKill).mockClear();
+      Object.defineProperty(process, "platform", { value: "win32" });
+      try {
+        const turn = {
+          cwd: directory,
+          prompt: "run a script",
+          model: "sonnet",
+          sessionId: "session-quit",
+          resume: false,
+          signal: controller.signal,
+          mcpConfigPath: path.join(directory, "mcp.json"),
+          native,
+          command: {
+            executable: process.execPath,
+            args: [
+              fakeCli,
+              "--fake-pid-file",
+              pidFile,
+              "--fake-escaped-pid-file",
+              escapedPidFile,
+            ],
+          },
+          onEvent: async () => {},
+        };
+        let quit: Promise<void> | undefined;
+        await runtime.runClaudeTurn({
+          ...turn,
+          onControlRequest: async (request: CliControlRequest) => {
+            if (stopsFirst) controller.abort();
+            quit = runtime.stopNativeClaudeTurnsForShutdown();
+            return { behavior: "allow", updatedInput: request.input };
+          },
+        });
+        expect(quit).toBeDefined();
+        await quit;
+        expect(treeKill).not.toHaveBeenCalled();
+        await vi.waitFor(
+          async () =>
+            expect(
+              isAlive(Number(await readFile(escapedPidFile, "utf8"))),
+            ).toBe(false),
+          { timeout: 5_000, interval: 100 },
+        );
+        // No turn starts while Dyad quits.
+        await expect(runtime.runClaudeTurn(turn)).rejects.toThrow();
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+        for (const file of [pidFile, escapedPidFile]) {
+          const pid = Number(await readFile(file, "utf8").catch(() => ""));
+          if (!pid || !isAlive(pid)) continue;
+          process.kill(pid);
+          await vi.waitFor(() => expect(isAlive(pid)).toBe(false), {
+            timeout: 5_000,
+            interval: 100,
+          });
+        }
+      }
+    },
+    30_000,
+  );
+
   it("reads the CLI's last output while a slow handler holds it back", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "dyad-native-cli-"));
     directories.push(directory);

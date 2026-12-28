@@ -663,6 +663,10 @@ export const NATIVE_RESULT_EXIT_GRACE_MS = 1_500;
  * commands and exit before Dyad kills it. */
 const WINDOWS_INTERRUPT_GRACE_MS = 3_000;
 
+/** Aborted when Dyad quits on Windows; stops every native turn. */
+const nativeShutdown = new AbortController();
+const runningNative = new Set<ChildProcess>();
+
 export function claudeArguments(
   turn: Omit<BackendTurn, "onEvent" | "signal">,
 ): string[] {
@@ -759,7 +763,13 @@ export const CLAUDE_MCP_TOOL_TIMEOUT_MS = 2_147_483_647;
 
 /** CLI owns inference. Its adapter emits provider-executed events to Dyad;
  * the SDK must never execute those tool calls again. */
-export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
+export async function runClaudeTurn(request: BackendTurn): Promise<void> {
+  const turn = request.native
+    ? {
+        ...request,
+        signal: AbortSignal.any([request.signal, nativeShutdown.signal]),
+      }
+    : request;
   turn.signal.throwIfAborted();
   const usageGeneration = claudeUsageGeneration();
   const executable = turn.command?.executable ?? (await findClaudeExecutable());
@@ -777,6 +787,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
       detached: process.platform !== "win32",
     });
     running.add(child);
+    if (turn.native) runningNative.add(child);
     let buffer = "";
     const decoder = new StringDecoder("utf8");
     let failure: Error | undefined;
@@ -1059,6 +1070,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     });
     child.once("close", (code) => {
       running.delete(child);
+      runningNative.delete(child);
       turn.signal.removeEventListener("abort", abort);
       if (killTimer) clearTimeout(killTimer);
       if (interruptTimer) clearTimeout(interruptTimer);
@@ -1234,6 +1246,27 @@ function stopClaudeProcess(child: ChildProcess): void {
   } catch {
     /* already exited */
   }
+}
+
+/**
+ * On Windows, stop native turns and wait for their CLIs to exit, so each CLI
+ * can end its own commands: killing it when Dyad quits would leave scripts and
+ * `npm run` running. The caller limits the wait. Elsewhere
+ * `stopClaudeProcesses` reaches the whole process group.
+ */
+export async function stopNativeClaudeTurnsForShutdown(): Promise<void> {
+  if (process.platform !== "win32") return;
+  nativeShutdown.abort();
+  await Promise.all(
+    [...runningNative].map(
+      (child) =>
+        new Promise<void>((resolve) => {
+          if (!child.pid || child.exitCode !== null || child.signalCode)
+            return resolve();
+          child.once("exit", () => resolve());
+        }),
+    ),
+  );
 }
 
 export function stopClaudeProcesses(): void {

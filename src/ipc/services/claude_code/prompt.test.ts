@@ -136,10 +136,11 @@ describe("nativeSlashCommand", () => {
   });
 
   it("refuses /clear, which would not clear Dyad's chat", async () => {
-    const withClear = async () => new Set([...commands, "clear"]);
+    // Also when the CLI's commands could not be listed.
+    const none = async () => new Set<string>();
     for (const resume of [true, false])
       await expect(
-        nativeSlashCommand([user("/clear")], resume, withClear),
+        nativeSlashCommand([user("/clear")], resume, none),
       ).rejects.toMatchObject({
         kind: DyadErrorKind.Precondition,
         message: expect.stringContaining("Start a new chat"),

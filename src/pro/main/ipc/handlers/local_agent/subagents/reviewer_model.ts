@@ -55,7 +55,13 @@ export async function resolveReviewerSettings(
 async function resolveClaudeReviewer(selection: ModelSelection) {
   const suggestions = selection.name.startsWith("claude-")
     ? []
-    : await listClaudeModels();
+    : await listClaudeModels().catch((cause) => {
+        throw new DyadError(
+          "Reviewer could not resolve the Claude Code model. Check your Claude Code connection and try again.",
+          DyadErrorKind.Precondition,
+          { cause },
+        );
+      });
   const identity = claudeCodeModelIdentity(selection.name, suggestions);
   const { modelsByProvider } = await getBuiltinLanguageModelCatalog();
   for (const provider of ["anthropic", "openrouter"]) {

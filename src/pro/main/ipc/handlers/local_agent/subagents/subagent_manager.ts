@@ -620,7 +620,6 @@ export async function startReview(params: {
       DyadErrorKind.NotFound,
     );
   }
-  const reviewer = await resolveReviewerSettings(chat);
   const { target, appPath } = await buildCoordinatedReviewTarget({
     chatId: params.chatId,
     baseCommit: source.sourceCommitHash,
@@ -635,32 +634,43 @@ export async function startReview(params: {
   // Every renderer window observes stream completion, but review creation is
   // main-owned. Serialize the reusable-review check with thread creation so
   // concurrent windows cannot both observe a miss and create duplicate rows.
-  return withLock(`subagent-review:${params.chatId}:${target.hash}`, () =>
-    subagentDisposalRegistry.withAdmission(params.chatId, async () => {
-      const existing = await db.query.agentThreads.findFirst({
-        where: and(
-          eq(agentThreads.chatId, params.chatId),
-          eq(agentThreads.reviewDiffHash, target.hash),
-        ),
-        orderBy: [desc(agentThreads.createdAt)],
-      });
-      if (existing && isReusableReviewStatus(existing.status)) {
-        const existingSourceMessageId = existing.contextJson?.sourceMessageId;
-        if (existingSourceMessageId !== params.sourceMessageId) {
-          const reboundState = buildReboundReviewState(
-            existing.contextJson,
-            params.sourceMessageId,
-          );
-          const [rebound] = await db
-            .update(agentThreads)
-            .set(reboundState)
-            .where(eq(agentThreads.id, existing.id))
-            .returning();
-          emit(params.chatId, existing.id);
-          return toSummary(rebound);
+  const reviewKey = `subagent-review:${params.chatId}:${target.hash}`;
+  return withLock(reviewKey, async () => {
+    const reusable = await subagentDisposalRegistry.withAdmission(
+      params.chatId,
+      async () => {
+        const existing = await db.query.agentThreads.findFirst({
+          where: and(
+            eq(agentThreads.chatId, params.chatId),
+            eq(agentThreads.reviewDiffHash, target.hash),
+          ),
+          orderBy: [desc(agentThreads.createdAt)],
+        });
+        if (existing && isReusableReviewStatus(existing.status)) {
+          const existingSourceMessageId = existing.contextJson?.sourceMessageId;
+          if (existingSourceMessageId !== params.sourceMessageId) {
+            const reboundState = buildReboundReviewState(
+              existing.contextJson,
+              params.sourceMessageId,
+            );
+            const [rebound] = await db
+              .update(agentThreads)
+              .set(reboundState)
+              .where(eq(agentThreads.id, existing.id))
+              .returning();
+            emit(params.chatId, existing.id);
+            return toSummary(rebound);
+          }
+          return toSummary(existing);
         }
-        return toSummary(existing);
-      }
+        return null;
+      },
+    );
+    if (reusable) return reusable;
+
+    // Keep the per-diff lock, but don't block other chats' admissions on a CLI probe.
+    const reviewer = await resolveReviewerSettings(chat);
+    return subagentDisposalRegistry.withAdmission(params.chatId, async () => {
       const thread = await createThread({
         selection: reviewer.selectedModel,
         chatId: params.chatId,
@@ -699,8 +709,8 @@ export async function startReview(params: {
       followupRunners.set(thread.id, run);
       run(undefined, reviewer);
       return toSummary(thread);
-    }),
-  );
+    });
+  });
 }
 
 export async function cancelSubagent(

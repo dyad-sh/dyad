@@ -84,9 +84,7 @@ export const PREVIEW_IFRAME_MESSAGE_ROUTES: Readonly<
     "machine" | "shared-and-component" | "component"
   >
 > = {
-  "dyad-component-selector-initialized": "shared-and-component",
-  // The component binding owns the visual-editing cleanup that must accompany
-  // every user-requested reload.
+  "dyad-component-selector-initialized": "machine",
   "dyad-preview-reload-shortcut": "component",
   // The screenshot machine and annotator share this response. Correlation by
   // requestId lets each owner ignore messages belonging to the other.

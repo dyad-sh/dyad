@@ -77,5 +77,5 @@ jobs:
           RELEASE_NAME: ${{ github.event.release.name }}
           RELEASE_PUBLISHED_AT: ${{ github.event.release.published_at }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-          UNAUTHORIZED_RELEASE_ALERT_EMAILS: ${{ vars.UNAUTHORIZED_RELEASE_ALERT_EMAILS || vars.SECURITY_ADVISORY_ALERT_EMAILS }}
+          UNAUTHORIZED_RELEASE_ALERT_EMAILS: ${{ vars.UNAUTHORIZED_RELEASE_ALERT_EMAILS || secrets.SECURITY_ADVISORY_ALERT_EMAILS }}
         run: node scripts/unauthorized-release-alert.mjs

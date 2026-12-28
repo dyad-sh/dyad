@@ -42,7 +42,7 @@ export function DyadProTrialDialog({
     {
       icon: Wand2,
       title: "Pro Features",
-      description: "AI themes, visual editing & more",
+      description: "AI themes and screenshot annotation",
     },
   ];
 

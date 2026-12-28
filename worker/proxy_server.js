@@ -80,7 +80,6 @@ let dyadRecorderClientContent = null;
 let dyadAuthBootstrapContent = null;
 let dyadScreenshotClientContent = null;
 let htmlToImageContent = null;
-let dyadVisualEditorClientContent = null;
 let dyadLogsContent = null;
 
 try {
@@ -183,24 +182,6 @@ try {
 } catch (error) {
   parentPort?.postMessage(
     `[proxy-worker] Failed to read dyad-screenshot-client.js: ${error.message}`,
-  );
-}
-
-try {
-  const dyadVisualEditorClientPath = path.join(
-    __dirname,
-    "dyad-visual-editor-client.js",
-  );
-  dyadVisualEditorClientContent = fs.readFileSync(
-    dyadVisualEditorClientPath,
-    "utf-8",
-  );
-  parentPort?.postMessage(
-    "[proxy-worker] dyad-visual-editor-client.js loaded.",
-  );
-} catch (error) {
-  parentPort?.postMessage(
-    `[proxy-worker] Failed to read dyad-visual-editor-client.js: ${error.message}`,
   );
 }
 
@@ -323,13 +304,6 @@ function injectHTML(buf) {
   } else {
     scripts.push(
       '<script>console.warn("[proxy-worker] dyad screenshot client was not injected.");</script>',
-    );
-  }
-  if (dyadVisualEditorClientContent) {
-    scripts.push(`<script>${dyadVisualEditorClientContent}</script>`);
-  } else {
-    scripts.push(
-      '<script>console.warn("[proxy-worker] dyad visual editor client was not injected.");</script>',
     );
   }
   if (dyadLogsContent) {

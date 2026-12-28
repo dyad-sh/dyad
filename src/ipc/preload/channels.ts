@@ -51,7 +51,6 @@ import { helpContracts, helpStreamContract } from "../types/help";
 import { capacitorContracts } from "../types/capacitor";
 import { contextContracts } from "../types/context";
 import { upgradeContracts } from "../types/upgrade";
-import { visualEditingContracts } from "../types/visual-editing";
 import { securityContracts } from "../types/security";
 import { miscContracts, miscEvents } from "../types/misc";
 import { freeAgentQuotaContracts } from "../types/free_agent_quota";
@@ -145,7 +144,6 @@ export const VALID_INVOKE_CHANNELS = [
   ...getInvokeChannels(capacitorContracts),
   ...getInvokeChannels(contextContracts),
   ...getInvokeChannels(upgradeContracts),
-  ...getInvokeChannels(visualEditingContracts),
   ...getInvokeChannels(securityContracts),
   ...getInvokeChannels(miscContracts),
   ...getInvokeChannels(freeAgentQuotaContracts),

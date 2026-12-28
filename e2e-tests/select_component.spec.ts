@@ -34,6 +34,31 @@ testSkipIfWindows("select component", async ({ po }) => {
   await po.snapshotServerDump("last-message");
 });
 
+testSkipIfWindows(
+  "Pro users can pick and unpick static text for chat",
+  async ({ po }) => {
+    await po.setUpDyadPro({ autoApprove: true });
+    await po.sendPrompt("tc=basic");
+    await po.previewPanel.ensurePreviewPanelOpen();
+    await po.previewPanel.clickPreviewPickElement();
+
+    const heading = po.previewPanel
+      .getPreviewIframeElement()
+      .contentFrame()
+      .getByRole("heading", { name: "Welcome to Your Blank App" });
+    const selection = po.previewPanel.getSelectedComponentsDisplay();
+    await heading.click();
+    await expect(selection).toContainText("src/pages/Index.tsx");
+    await expect(heading).toHaveJSProperty("isContentEditable", false);
+    await expect(
+      po.page.getByRole("button", { name: "Margin", exact: true }),
+    ).toHaveCount(0);
+
+    await heading.click();
+    await expect(selection).toHaveCount(0);
+  },
+);
+
 testSkipIfWindows("select multiple components", async ({ po }) => {
   await po.setUp();
   await po.sendPrompt("tc=basic");

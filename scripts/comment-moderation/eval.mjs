@@ -112,6 +112,9 @@ function classify(body) {
 }
 
 const runs = Number(process.argv[2] ?? 3);
+if (!Number.isInteger(runs) || runs < 1) {
+  throw new Error("Runs per case must be a positive whole number");
+}
 let failures = 0;
 try {
   for (const [name, body, expected] of CASES) {

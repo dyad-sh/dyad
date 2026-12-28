@@ -133,7 +133,10 @@ test("the workflow fences the comment with a fresh, unpredictable tag", () => {
   const boundary = steps.findIndex(({ id }) => id === "boundary");
   const claude = steps.findIndex(({ id }) => id === "claude");
   assert.ok(boundary !== -1 && boundary < claude);
-  assert.match(steps[boundary].run, /\/proc\/sys\/kernel\/random\/uuid/);
+  assert.match(
+    steps[boundary].run,
+    /^uuid="\$\(cat \/proc\/sys\/kernel\/random\/uuid\)"\necho "uuid=\$uuid" >> "\$GITHUB_OUTPUT"$/m,
+  );
 
   const { prompt } = steps[claude].with;
   const tag = "USER-CONTENT-${{ steps.boundary.outputs.uuid }}";

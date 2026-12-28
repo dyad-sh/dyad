@@ -1477,6 +1477,7 @@ export async function handleLocalAgentStream(
     let usedAttachmentAccessTool = false;
     // Track total steps across all passes to detect step limit
     let totalStepsExecuted = 0;
+    let claudeHitTurnLimit = false;
     let hitStepLimit = false;
     let modelRefused = false;
 
@@ -2251,10 +2252,12 @@ export async function handleLocalAgentStream(
       }
 
       // Track total steps for step limit detection
-      totalStepsExecuted +=
-        modelClient.model instanceof ClaudeCodeModel
-          ? modelClient.model.stepsExecuted
-          : steps.length;
+      if (modelClient.model instanceof ClaudeCodeModel) {
+        totalStepsExecuted += modelClient.model.stepsExecuted;
+        claudeHitTurnLimit ||= modelClient.model.hitTurnLimit;
+      } else {
+        totalStepsExecuted += steps.length;
+      }
 
       if (responseMessages.length > 0 || allInjectedMessages.length > 0) {
         // For mid-turn compaction, slice off pre-compaction messages
@@ -2472,8 +2475,14 @@ export async function handleLocalAgentStream(
       sendChunk(fullResponse);
     }
 
-    // Check if we hit the step limit and append a notice to the response
-    if (totalStepsExecuted >= maxToolCallSteps) {
+    // Check if we hit the step limit and append a notice to the response.
+    // Claude Code enforces the limit itself and reports whether it stopped
+    // there; its step count can pass the limit in a run that finished.
+    const reachedStepLimit =
+      modelClient.model instanceof ClaudeCodeModel
+        ? claudeHitTurnLimit
+        : totalStepsExecuted >= maxToolCallSteps;
+    if (reachedStepLimit) {
       hitStepLimit = true;
       if (workspace) workspace.outcome.stepLimitReached = true;
       logger.info(

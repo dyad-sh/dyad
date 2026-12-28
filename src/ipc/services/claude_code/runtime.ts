@@ -418,6 +418,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let interruptTimer: ReturnType<typeof setTimeout> | undefined;
     let interruptedWithResult = false;
+    let hitTurnLimit = false;
     let cliError: string | undefined;
     let stderr = "";
     const signalProcess = (signal: NodeJS.Signals) => {
@@ -463,6 +464,7 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
             cliError = parsed.result.slice(0, MAX_CLI_DIAGNOSTIC_LENGTH);
           const action = await turn.onEvent(parsed);
           if (parsed.type === "result") {
+            hitTurnLimit = parsed.subtype === "error_max_turns";
             interruptedWithResult = interruptTimer !== undefined;
             if (interruptTimer) clearTimeout(interruptTimer);
             child.stdin.end();
@@ -527,7 +529,14 @@ export async function runClaudeTurn(turn: BackendTurn): Promise<void> {
       consume(buffer + decoder.end());
       void events.then(() => {
         if (failure) return reject(failure);
-        if (code === 0 || turn.signal.aborted || interruptedWithResult)
+        // The CLI exits with code 1 when it stops at --max-turns. That is a
+        // pause the caller reports from the result event, not a failure.
+        if (
+          code === 0 ||
+          turn.signal.aborted ||
+          interruptedWithResult ||
+          hitTurnLimit
+        )
           return resolve();
         const diagnostic = safeClaudeDiagnostic(cliError ?? stderr);
         return reject(

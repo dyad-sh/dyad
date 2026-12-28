@@ -148,6 +148,19 @@ it("redacts and bounds stderr when the CLI has no structured error", async () =>
   expect(error.message.length).toBeLessThan(4_000);
 });
 
+it("completes when the CLI exits with an error code at its turn limit", async () => {
+  const spawned = child();
+  state.spawn.mockReturnValue(spawned);
+  const turn = options(new AbortController().signal);
+  const running = runClaudeTurn(turn);
+  await vi.waitFor(() => expect(state.spawn).toHaveBeenCalled());
+  const event = { type: "result", subtype: "error_max_turns", is_error: true };
+  spawned.stdout.write(JSON.stringify(event) + "\n");
+  spawned.emit("close", 1);
+  await expect(running).resolves.toBeUndefined();
+  expect(turn.onEvent).toHaveBeenCalledWith(event);
+});
+
 it("keeps the generic exit message when the CLI reports no detail", async () => {
   const spawned = child();
   state.spawn.mockReturnValue(spawned);

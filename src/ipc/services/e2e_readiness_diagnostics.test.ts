@@ -9,6 +9,16 @@ import {
 
 afterEach(() => vi.useRealTimers());
 
+it("distinguishes TCP deadlines from cancellation", () => {
+  const timeout = new DOMException("deadline", "TimeoutError");
+  const aborted = new Error("aborted", { cause: timeout });
+  aborted.name = "AbortError";
+  expect(readinessFailure(aborted)).toBe("timed out");
+  expect(readinessFailure(new DOMException("stop", "AbortError"))).toBe(
+    "aborted",
+  );
+});
+
 it("reports changes and counts repeated failures without logging error details", () => {
   vi.useFakeTimers();
   const report = vi.fn();
@@ -33,7 +43,9 @@ it("reports changes and counts repeated failures without logging error details",
     vi.advanceTimersByTime(30000);
     expect(report).toHaveBeenLastCalledWith(
       "info",
-      expect.stringContaining("ECONNREFUSED (2ms, 2 consecutive)"),
+      expect.stringContaining(
+        "ECONNREFUSED (redirect mode: follow, 2ms, 2 consecutive)",
+      ),
     );
     diagnostics.record(
       "127.0.0.1",
@@ -80,6 +92,7 @@ it("waits for installation and includes independent loopback checks in the timeo
       expect.stringContaining("install pending"),
     );
     installed = true;
+    diagnostics.record(`127.0.0.1:${address.port}`, "timed out", 10_000);
     vi.advanceTimersByTime(30000);
     await vi.waitFor(
       () =>
@@ -92,7 +105,12 @@ it("waits for installation and includes independent loopback checks in the timeo
     const summary = diagnostics.timeout(true);
     expect(summary).toContain("process running");
     expect(summary).toContain("127.0.0.1 TCP: connected");
-    expect(summary).toContain("localhost GET /");
+    expect(summary).toContain("GET /: timed out (redirect mode: follow");
+    expect(summary).toMatch(
+      /127\.0\.0\.1 TCP: connected .*initial GET \/: HTTP 302/,
+    );
+    expect(summary).toMatch(/\[::1\] TCP: .*initial GET \//);
+    expect(summary).toContain("localhost initial GET /");
     expect(summary).toContain("HTTP 200 (verified)");
     expect(report).toHaveBeenLastCalledWith("error", summary);
     expect(requests.filter((path) => path === "/private.txt")).toHaveLength(1);

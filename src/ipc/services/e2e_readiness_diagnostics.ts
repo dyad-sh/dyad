@@ -10,7 +10,12 @@ export function readinessFailure(error: unknown): string {
     const code = (cause as NodeJS.ErrnoException).code;
     if (typeof code === "string" && /^(E|UND_ERR_)[A-Z0-9_]{1,40}$/.test(code))
       return code;
-    if (error.name === "AbortError") return "aborted";
+    if (error.name === "AbortError") {
+      // net.connect wraps the signal's timeout reason in an AbortError.
+      return cause instanceof Error && cause.name === "TimeoutError"
+        ? "timed out"
+        : "aborted";
+    }
   }
   return "request failed";
 }
@@ -97,7 +102,7 @@ export function startReadinessDiagnostics({
       ...Array.from(
         results,
         ([host, r]) =>
-          `${host} GET /: ${r.status} (${r.ms}ms, ${r.count} consecutive)`,
+          `${host} GET /: ${r.status} (redirect mode: follow, ${r.ms}ms, ${r.count} consecutive)`,
       ),
     ].join("\n");
   report(
@@ -113,23 +118,19 @@ export function startReadinessDiagnostics({
     const deadline = AbortSignal.any([lifetime, AbortSignal.timeout(5000)]);
     const checks = ["127.0.0.1", "::1"].map(async (host) => {
       const address = host === "::1" ? "[::1]" : host;
-      const [tcp, file] = await Promise.all([
+      const origin = `http://${address}:${port}`;
+      const [tcp, root, file] = await Promise.all([
         timed(() => checkTcp(host, port, deadline)),
+        timed(() => checkHttp(`${origin}/`, deadline)),
         nonce
-          ? timed(() =>
-              checkHttp(
-                `http://${address}:${port}/${nonceFile}`,
-                deadline,
-                nonce,
-              ),
-            )
+          ? timed(() => checkHttp(`${origin}/${nonceFile}`, deadline, nonce))
           : "unavailable",
       ]);
-      return `${address} TCP: ${tcp}, ownership file: ${file}`;
+      return `${address} TCP: ${tcp}, initial GET /: ${root}, ownership file: ${file}`;
     });
     checks.push(
       timed(() => checkHttp(`http://localhost:${port}/`, deadline)).then(
-        (result) => `localhost GET /: ${result}`,
+        (result) => `localhost initial GET /: ${result}`,
       ),
     );
     const lines = await Promise.all(checks);
@@ -144,7 +145,11 @@ export function startReadinessDiagnostics({
       const prior = results.get(host);
       const count = prior?.status === status ? prior.count + 1 : 1;
       results.set(host, { status, count, ms });
-      if (count === 1) report("info", `${host} GET /: ${status} (${ms}ms)`);
+      if (count === 1)
+        report(
+          "info",
+          `${host} GET /: ${status} (redirect mode: follow, ${ms}ms)`,
+        );
     },
     ready(url: string) {
       report("info", `Isolated server ready on ${url} (${progress()})`);

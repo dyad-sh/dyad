@@ -33,4 +33,4 @@ Applies to `src/ipc/services/isolated_test_db.ts`, `test_case_lifecycle_server.t
 - Preserve `SupabaseTestUserCreationRejectedError` identity for the per-case fixture fallback, but project its database/trigger guidance when recordings stop on the same rejection.
 - Supabase setup failures must say that tests or recording were stopped before execution while preserving the classified remediation. Do not claim existing data was untouched: setup can already create or clean up temporary users in the real project before it fails.
 
-- A Vite "ready" banner doesn't prove the isolated server answers HTTP. Check Tests → Output for readiness diagnostics. Any response to the root fetch (even HTTP 500) counts, and an unverified ownership file still permits the confirmation fallback.
+- A Vite "ready" banner doesn't prove the isolated server answers HTTP. In Tests → Output, compare the initial GET / with the readiness fetch, which follows redirects. A redirect target can stall even when the local server replies. Any final response (even HTTP 500) counts, and an unverified ownership file still permits the confirmation fallback.

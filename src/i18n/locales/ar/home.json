@@ -402,6 +402,8 @@
     "commitMsgFailed": "فشل التحقق من رسالة الحفظ",
     "commitMsgFailedDescription": "لم يتم حفظ تغييراتك. حدّث رسالة الحفظ ثم أعد الحفظ.",
     "sendToChat": "إرسال إلى المحادثة",
+    "idleWorkspace": "حرّر Dyad هذا المجلد بعد ساعة من عدم النشاط. يؤدي بدء المعاينة إلى استعادته وقد يعيد تثبيت الاعتماديات.",
+    "startWorkspacePreview": "بدء المعاينة",
     "systemMessages": "رسائل النظام",
     "consoleFilters": {
       "allLevels": "جميع المستويات",

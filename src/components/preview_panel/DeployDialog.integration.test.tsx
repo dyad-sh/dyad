@@ -213,7 +213,13 @@ describe("guided deployment (renderer and real IPC)", () => {
       {},
       { timeout: 30_000 },
     );
-    await within(repo).findByText("Successfully pushed to GitHub!");
+    // The repo is linked before the initial Git push finishes. Give it the
+    // same time as a manual sync on a busy CI runner.
+    await within(repo).findByText(
+      "Successfully pushed to GitHub!",
+      {},
+      { timeout: 20_000 },
+    );
     await waitFor(() => expect(button("Sync to GitHub").disabled).toBe(false));
     await harness.bridge.settleInFlight();
   }

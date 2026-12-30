@@ -974,6 +974,7 @@ export async function gitCommit({
   path,
   message,
   amend,
+  allowEmpty,
   paths,
 }: GitCommitParams): Promise<string> {
   // Perform the commit using dugite with -c user.name/email config
@@ -998,6 +999,9 @@ export async function gitCommit({
     ];
     if (amend) {
       commitArgs.push("--amend");
+    }
+    if (allowEmpty) {
+      commitArgs.push("--allow-empty");
     }
     if (paths?.length) {
       // `--` scopes the commit to these paths, so unrelated staged changes stay

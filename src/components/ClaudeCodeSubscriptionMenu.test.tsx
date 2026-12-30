@@ -15,11 +15,17 @@ vi.mock("./ClaudeCodeUsage", () => ({
     open ? <p>Claude usage details</p> : null,
 }));
 
+const trigger = () =>
+  screen.getByRole("menuitem", {
+    name: "Claude Code subscription. Experimental. Open submenu.",
+  });
+
 async function open(connected = true, fail = false, enabled = true) {
   const enablement = fail
     ? vi.fn().mockRejectedValue(new Error("Could not enable subscription"))
     : vi.fn().mockResolvedValue(undefined);
   const refresh = vi.fn();
+  const nativeToolsChange = vi.fn().mockResolvedValue(undefined);
   const user = userEvent.setup();
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -32,6 +38,8 @@ async function open(connected = true, fail = false, enabled = true) {
             connected={connected}
             detail="CLI connection details"
             onRefresh={refresh}
+            nativeTools={false}
+            onNativeToolsChange={nativeToolsChange}
           />
         </DropdownMenuContent>
       </DropdownMenu>
@@ -39,17 +47,15 @@ async function open(connected = true, fail = false, enabled = true) {
   );
   await user.click(screen.getByRole("button", { name: "Models" }));
   expect(screen.queryByText("CLI connection details")).not.toBeInTheDocument();
-  const trigger = screen.getByRole("menuitem", {
-    name: "Claude Code subscription. Experimental. Open submenu.",
-  });
-  expect(trigger.querySelector("svg")).not.toBeNull();
-  expect(trigger).toHaveTextContent("Experimental");
-  await user.click(trigger);
+  expect(trigger().querySelector("svg")).not.toBeNull();
+  expect(trigger()).toHaveTextContent("Experimental");
+  await user.click(trigger());
   await screen.findByRole("menuitemcheckbox", {
     name: "Use Claude subscription",
   });
-  expect(screen.getAllByText("Experimental")).toHaveLength(1);
-  return { user, refresh, enablement };
+  // The native tools toggle has its own badge while the subscription is on.
+  expect(screen.getAllByText("Experimental")).toHaveLength(enabled ? 2 : 1);
+  return { user, refresh, enablement, nativeToolsChange };
 }
 
 it.each([true, false])(
@@ -71,7 +77,7 @@ it.each([true, false])(
     }
     await user.click(toggle);
     await waitFor(() => expect(enablement).toHaveBeenCalledWith(!enabled));
-    expect(screen.getByText("Experimental")).toBeInTheDocument();
+    expect(trigger()).toHaveTextContent("Experimental");
   },
 );
 
@@ -115,4 +121,26 @@ it("keeps billing explanations out of the menu body", async () => {
     screen.getByRole("button", { name: "Subscription billing details" }),
   ).toBeInTheDocument();
   expect(screen.queryByText("Use API / Pro models")).not.toBeInTheDocument();
+});
+
+it("offers the native tools toggle only while the subscription is enabled", async () => {
+  const { user, nativeToolsChange } = await open(true, false, true);
+  const toggle = screen.getByRole("menuitemcheckbox", {
+    name: "Use native Claude Code tools. Experimental.",
+  });
+  expect(toggle).toHaveTextContent("Experimental");
+  await user.click(toggle);
+  await waitFor(() => expect(nativeToolsChange).toHaveBeenCalledWith(true));
+  expect(
+    screen.getByText(/Includes Bash, which runs on your machine/),
+  ).toBeInTheDocument();
+});
+
+it("hides the native tools toggle while the subscription is disabled", async () => {
+  await open(true, false, false);
+  expect(
+    screen.queryByRole("menuitemcheckbox", {
+      name: "Use native Claude Code tools. Experimental.",
+    }),
+  ).not.toBeInTheDocument();
 });

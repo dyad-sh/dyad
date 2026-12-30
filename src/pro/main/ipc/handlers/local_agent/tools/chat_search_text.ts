@@ -1,4 +1,5 @@
 import { parseFullMessage } from "@/lib/streamingMessageParser";
+import { claudeToolCardText } from "@/shared/claude_tool_cards";
 
 /**
  * Builds the searchable text projection of a chat message for the
@@ -13,7 +14,7 @@ import { parseFullMessage } from "@/lib/streamingMessageParser";
  * Bump CHAT_SEARCH_PROJECTION_VERSION whenever the policy here changes so
  * ChatSearchIndexer rebuilds existing documents in the background.
  */
-export const CHAT_SEARCH_PROJECTION_VERSION = 2;
+export const CHAT_SEARCH_PROJECTION_VERSION = 3;
 
 export interface ChatSearchProjectionInput {
   role: "user" | "assistant";
@@ -175,6 +176,13 @@ export function projectChatMessageForSearch(
     }
 
     if (DROP_ENTIRELY_TAGS.has(block.tag)) {
+      continue;
+    }
+
+    // Native Claude Code cards carry JSON: keep which tool ran on what, and
+    // the text of messages the user sent into a running turn.
+    if (block.tag === "dyad-claude-tool") {
+      parts.push(claudeToolCardText(block.content) ?? "[claude tool]");
       continue;
     }
 

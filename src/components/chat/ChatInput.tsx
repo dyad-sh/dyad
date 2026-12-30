@@ -30,6 +30,7 @@ import { useTranslation } from "react-i18next";
 import { getNpmPackagePageUrl } from "./npmPackageUrl";
 
 import { useSettings } from "@/hooks/useSettings";
+import { resolveClaudeCodeHarness } from "@/shared/claude_code_harness";
 import { useChatMessages } from "@/hooks/useChatMessages";
 import { ipc } from "@/ipc/types";
 import {
@@ -96,7 +97,7 @@ import { dismissedImageGenerationJobIdsAtom } from "@/atoms/imageGenerationAtoms
 import { useChatImageGenerationJobs } from "@/image_generation/hooks";
 import { ImageGeneratorDialog } from "@/components/ImageGeneratorDialog";
 import { useChatModeToggle } from "@/hooks/useChatModeToggle";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/queryKeys";
 import {
   Tooltip,
@@ -326,6 +327,23 @@ export function ChatInput({ chatId }: { chatId?: number }) {
   }, [messages]);
 
   const isProEnabled = settings ? isDyadProEnabled(settings) : false;
+  // Whether this chat's next Agent turn runs Claude Code's own tools.
+  const nativeHarnessSelected =
+    !!settings &&
+    resolveClaudeCodeHarness({
+      settings,
+      provider: selectedModel.provider,
+      agentMode: chatMode === "local-agent",
+      runtimeMode: settings.runtimeMode2 ?? "host",
+    }).harness === "native";
+  // Native turns run Claude Code's slash commands, so offer them after "/".
+  const claudeCommands = useQuery({
+    queryKey: queryKeys.system.claudeCodeCommands,
+    queryFn: () => ipc.chat.claudeCodeCommands(),
+    enabled: nativeHarnessSelected,
+    staleTime: 60_000,
+    networkMode: "always",
+  });
 
   const handleTranscription = useCallback(
     (text: string) => {
@@ -1118,6 +1136,9 @@ export function ChatInput({ chatId }: { chatId?: number }) {
               excludeCurrentApp={true}
               disableSendButton={disableSendButton}
               messageHistory={userMessageHistory}
+              slashCommands={
+                nativeHarnessSelected ? claudeCommands.data : undefined
+              }
             />
 
             {/* Voice-to-text button */}

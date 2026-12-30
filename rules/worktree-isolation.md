@@ -69,6 +69,7 @@ worktree use the app's original folder.
   Claude Code. Dismissal is per CLI version for the current renderer session.
   This check is separate from the stricter CLI minimum for restricted tool
   execution; do not lower that minimum to match the worktree threshold.
+- Native Claude Code turns (`enableClaudeCodeNativeTools`) run their own tools in the worktree. Their rules get `originalAppPath` (`ctx.dyadMetadataPath`) and the chat workspaces root, so edits stay in the chat's own worktree (plus `repairRepositoryPath` during a repair); their continuity fingerprint also uses the app's folder. Bash holds `run_shell`'s workspace-scoped claims per command (`native/shell_locks.ts`).
 - Undo in a workspace clears the chat's Claude session like Undo in the app's
   folder: the CLI transcript still holds the undone turns.
 

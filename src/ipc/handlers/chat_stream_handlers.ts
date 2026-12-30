@@ -6,6 +6,9 @@ import {
 } from "@/shared/cancellation_reason";
 import { chatCancellationReason } from "../services/chat_cancellation_cause";
 import { modelForChatBackend } from "@/shared/execution_backend";
+import { resolveClaudeCodeHarness } from "@/shared/claude_code_harness";
+import { constructClaudeCodeNativePrompt } from "@/prompts/local_agent_prompt";
+import { runningApps } from "@/ipc/utils/process_manager";
 import { isZipAttachmentName } from "@/shared/zip_attachments";
 import { isDotenvFilePath } from "@/utils/dotenv_redaction";
 import type { ExternalModelAdmission } from "../services/external_model_admission";
@@ -16,7 +19,11 @@ import {
   executionBackendForModel,
   BACKEND_SWITCH_MESSAGE,
 } from "@/shared/execution_backend";
-import { claudeStatus } from "@/ipc/services/claude_code/runtime";
+import {
+  claudeStatus,
+  isNativeHarnessVersionSupported,
+  nativeToolsDeniedByClaudeSettings,
+} from "@/ipc/services/claude_code/runtime";
 import { canClaudeResumeFromAnotherDirectory } from "@/shared/claude_code_cli";
 import { handleLocalAgentStream } from "@/pro/main/ipc/handlers/local_agent/local_agent_handler";
 import { v4 as uuidv4 } from "uuid";
@@ -370,8 +377,11 @@ export function createObservedChatStreamSender(
     };
     return senderWithCrashState.isCrashed?.() ?? false;
   };
-  return new Proxy(sender, {
-    get(target, property, receiver) {
+  // The proxy's target inherits from the sender instead of being it: Electron
+  // makes `id` read-only, and a proxy may not report another value for a
+  // read-only property that its target owns.
+  return new Proxy(Object.create(sender) as WebContents, {
+    get(_target, property) {
       if (property === "id" && targetIsUnavailable()) {
         // High-volume routing treats non-integer endpoints as non-producers.
         // This prevents a real webContents that closed after route selection
@@ -389,15 +399,15 @@ export function createObservedChatStreamSender(
           observeTerminal(channel, payload);
           if (targetIsUnavailable()) return;
           try {
-            target.send(channel, payload);
+            sender.send(channel, payload);
           } catch {
             // Presentation delivery is best effort. The observer above is the
             // main-owned lifecycle authority and has already been notified.
           }
         };
       }
-      const value = Reflect.get(target, property, receiver);
-      return typeof value === "function" ? value.bind(target) : value;
+      const value = Reflect.get(sender, property);
+      return typeof value === "function" ? value.bind(sender) : value;
     },
   });
 }
@@ -2626,33 +2636,92 @@ ${componentSnippet}
           };
         };
 
-        // Migration on read converts "agent" to "build", so no need to check for it here
-        let systemPrompt = constructSystemPrompt({
-          aiRules,
-          chatMode: selectedChatMode,
-          enableTurboEditsV2: isTurboEditsV2Enabled(settings),
-          themePrompt,
-          basicAgentMode: isBasicAgentMode(settings),
-          freeModelMode,
-          frameworkType,
-          hasSupabaseProject: !!updatedChat.app?.supabaseProjectId,
-          enableAppBlueprint:
-            settings.enableAppBlueprint && updatedChat.app.needsAppBlueprint,
-          hasAppBlueprint,
-          planningQuestionnaireAvailable,
-          appBlueprintQuestionnaireCompleted,
-          appBlueprint,
-          codeExplorerAvailable,
-          historyExplorerAvailable,
-          implementerAvailable,
-          testingEnabled: !!updatedChat.app?.testingEnabled,
-          preCommitHookAvailable,
-          restartAppToolAvailable,
-          reinstallAndRestartAppToolAvailable,
-          runBuildToolAvailable,
-          suggestedPromptsEnabled:
-            settings.enableSuggestedPrompts ?? DEFAULT_ENABLE_SUGGESTED_PROMPTS,
+        // One harness decision per turn: the prompt, tools and CLI arguments all
+        // follow it. Native tools are an Agent-mode, host-runtime opt-in.
+        // Security reviews and chat summaries are Dyad's own prompts, written
+        // for Dyad's tools; they never need Bash or Claude Code's setup.
+        const isDyadIntentTurn =
+          req.prompt.startsWith("/security-review") ||
+          req.prompt.startsWith("Summarize from chat-id=");
+        const claudeCodeHarness = resolveClaudeCodeHarness({
+          settings,
+          provider: selectedModel.provider,
+          agentMode: isLocalAgentMode && !isDyadIntentTurn,
+          // A chat worktree previews under its own runtime id.
+          runtimeMode:
+            runningApps.get(turnWorkspace?.runtimeAppId ?? updatedChat.app.id)
+              ?.mode ??
+            settings.runtimeMode2 ??
+            "host",
+          // Checked only when this turn would otherwise go native. An older
+          // CLI, or the user's own Claude Code settings denying a tool native
+          // turns need, runs the turn with Dyad's tools and a warning instead
+          // of failing.
+          nativeUnavailable:
+            selectedModel.provider !== "claude-code" ||
+            !settings.enableClaudeCodeSubscription ||
+            !settings.enableClaudeCodeNativeTools ||
+            !isLocalAgentMode ||
+            isDyadIntentTurn
+              ? undefined
+              : !isNativeHarnessVersionSupported((await claudeStatus()).version)
+                ? "cli-version"
+                : (await nativeToolsDeniedByClaudeSettings()).length
+                  ? "claude-settings"
+                  : undefined,
         });
+
+        // Migration on read converts "agent" to "build", so no need to check for it here
+        let systemPrompt =
+          claudeCodeHarness.harness === "native"
+            ? constructClaudeCodeNativePrompt(aiRules, themePrompt, {
+                frameworkType,
+                hasSupabaseProject: !!updatedChat.app?.supabaseProjectId,
+                enableAppBlueprint:
+                  settings.enableAppBlueprint &&
+                  updatedChat.app.needsAppBlueprint,
+                hasAppBlueprint,
+                planningQuestionnaireAvailable,
+                appBlueprintQuestionnaireCompleted,
+                appBlueprint,
+                testingEnabled: !!updatedChat.app?.testingEnabled,
+                historyExplorerAvailable,
+                preCommitHookAvailable,
+                runBuildToolAvailable,
+                restartAppToolAvailable,
+                reinstallAndRestartAppToolAvailable,
+                suggestedPromptsEnabled:
+                  settings.enableSuggestedPrompts ??
+                  DEFAULT_ENABLE_SUGGESTED_PROMPTS,
+              })
+            : constructSystemPrompt({
+                aiRules,
+                chatMode: selectedChatMode,
+                enableTurboEditsV2: isTurboEditsV2Enabled(settings),
+                themePrompt,
+                basicAgentMode: isBasicAgentMode(settings),
+                freeModelMode,
+                frameworkType,
+                hasSupabaseProject: !!updatedChat.app?.supabaseProjectId,
+                enableAppBlueprint:
+                  settings.enableAppBlueprint &&
+                  updatedChat.app.needsAppBlueprint,
+                hasAppBlueprint,
+                planningQuestionnaireAvailable,
+                appBlueprintQuestionnaireCompleted,
+                appBlueprint,
+                codeExplorerAvailable,
+                historyExplorerAvailable,
+                implementerAvailable,
+                testingEnabled: !!updatedChat.app?.testingEnabled,
+                preCommitHookAvailable,
+                restartAppToolAvailable,
+                reinstallAndRestartAppToolAvailable,
+                runBuildToolAvailable,
+                suggestedPromptsEnabled:
+                  settings.enableSuggestedPrompts ??
+                  DEFAULT_ENABLE_SUGGESTED_PROMPTS,
+              });
 
         // Add information for any legacy caller that still injects full
         // referenced-app codebases.
@@ -3244,6 +3313,7 @@ This conversation includes one or more image attachments. When the user uploads 
               preCommitHookAvailable,
               refreshImplementerContext,
               implementerFallbackSystemPrompt,
+              claudeCodeHarness,
               supabaseProviderToolsAvailable:
                 initialSupabaseProviderToolsAvailable,
               neonProviderToolsAvailable: initialNeonProviderToolsAvailable,

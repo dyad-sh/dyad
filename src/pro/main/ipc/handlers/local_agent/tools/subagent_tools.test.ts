@@ -3,7 +3,7 @@ import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 
 const subagentManagerMocks = vi.hoisted(() => ({
   cancelSubagent: vi.fn(async () => {}),
-  followupSubagent: vi.fn(async () => "explorer" as "explorer" | "implementer"),
+  followupSubagent: vi.fn(async () => "explorer" as const),
   listSubagents: vi.fn(async () => []),
   sendSubagentMessage: vi.fn(async () => {}),
   spawnModelSubagent: vi.fn(async () => "explorer-1"),
@@ -24,7 +24,6 @@ import {
   waitAgentsTool,
 } from "./subagent_tools";
 import type { AgentContext } from "./types";
-import { trackAppMutation } from "./tool_invocation";
 import { getSupabaseProjectInfoTool } from "./get_supabase_project_info";
 import { getNeonProjectInfoTool } from "./get_neon_project_info";
 import { getDatabaseTableSchemaTool } from "./get_database_table_schema";
@@ -84,80 +83,23 @@ describe("spawn_agent schema", () => {
         fileEditTracker: { attemptsByFile: new Map() },
       } as unknown as AgentContext,
       threadId: "child-1",
-      persona: "implementer",
-      taskName: "Edit auth flow",
-      scope: ["./src/auth/"],
+      persona: "explorer",
+      taskName: "Trace auth flow",
       abortSignal: childSignal,
     });
 
-    await child.requireConsent({ toolName: "write_file" });
+    await child.requireConsent({ toolName: "read_file" });
 
     expect(child.abortSignal).toBe(childSignal);
-    expect(child.subagentPathScope).toEqual(["src/auth"]);
     expect(requireConsent).toHaveBeenCalledWith({
-      toolName: "write_file",
+      toolName: "read_file",
       abortSignal: childSignal,
       subagent: {
         threadId: "child-1",
-        persona: "implementer",
-        taskName: "Edit auth flow",
+        persona: "explorer",
+        taskName: "Trace auth flow",
       },
     });
-  });
-
-  it("propagates successful child mutations to the root turn", () => {
-    const root = {
-      supabaseProjectId: null,
-      sharedServerModulePaths: [],
-      pendingFunctionDeploys: [],
-      referencedApps: new Map(),
-      fileEditTracker: { attemptsByFile: new Map() },
-    } as unknown as AgentContext;
-    const child = buildSubagentContext({
-      ctx: root,
-      threadId: "implementer-1",
-      persona: "implementer",
-      taskName: "Edit auth flow",
-      scope: ["src/auth"],
-      abortSignal: new AbortController().signal,
-      contextOverrides: {
-        supabaseProjectId: "refreshed-project",
-        supabaseProviderToolsAvailable: true,
-      },
-    });
-
-    trackAppMutation(child, "write_file", true, true);
-    child.onSharedServerModuleChange?.("supabase/functions/_shared/auth.ts");
-
-    expect(child.supabaseProjectId).toBe("refreshed-project");
-    expect(root.supabaseProjectId).toBeNull();
-    expect(child.mutationCount).toBe(1);
-    expect(root.mutationCount).toBe(1);
-    expect(root.fileMutationCount).toBe(1);
-    expect(root.workspaceMutated).toBe(true);
-    expect(root.isSharedModulesChanged).toBe(true);
-  });
-
-  it("queues child function deletions for root finalization", () => {
-    const root = {
-      sharedServerModulePaths: [],
-      pendingFunctionDeploys: [],
-      pendingFunctionDeletes: [],
-      referencedApps: new Map(),
-      fileEditTracker: { attemptsByFile: new Map() },
-    } as unknown as AgentContext;
-    const child = buildSubagentContext({
-      ctx: root,
-      threadId: "implementer-1",
-      persona: "implementer",
-      taskName: "Remove old function",
-      scope: ["supabase/functions/old"],
-      abortSignal: new AbortController().signal,
-    });
-
-    child.onDeferredFunctionDelete?.("old");
-
-    expect(root.pendingFunctionDeletes).toEqual(["old"]);
   });
 
   it("blocks Explorer spawning until its report is returned", async () => {
@@ -235,48 +177,8 @@ describe("spawn_agent schema", () => {
     );
   });
 
-  it("unregisters an Implementer it cancelled, so the join barrier ignores it", async () => {
-    subagentManagerMocks.spawnModelSubagent.mockResolvedValueOnce(
-      "implementer-1",
-    );
-    const waitError = new Error("Timed out waiting for sub-agents to finish.");
-    subagentManagerMocks.waitForSubagents.mockRejectedValueOnce(waitError);
-    const ctx = {
-      chatId: 7,
-      abortSignal: new AbortController().signal,
-      onXmlComplete: vi.fn(),
-      spawnedSubagentThreadIds: [],
-      spawnedImplementerThreadIds: [],
-    } as unknown as AgentContext;
-
-    await expect(
-      spawnAgentTool.execute(
-        {
-          persona: "implementer",
-          task_name: "Fix the activity feed",
-          assignment: "Repair the activity feed query",
-          scope: ["src/app"],
-        },
-        ctx,
-      ),
-    ).rejects.toBe(waitError);
-
-    expect(subagentManagerMocks.cancelSubagent).toHaveBeenCalledWith(
-      7,
-      "implementer-1",
-    );
-    // The thread is now permanently "cancelled". Leaving it registered would
-    // make waitForSubagentsAndBeginFinalization fail the entire turn at the end,
-    // even though the model was told about the failure and could recover.
-    expect(ctx.spawnedImplementerThreadIds).toEqual([]);
-    expect(ctx.spawnedSubagentThreadIds).toEqual([]);
-    expect(ctx.cancelledImplementerNames).toEqual(["Fix the activity feed"]);
-  });
-
-  it("keeps an Implementer registered when cancellation fails", async () => {
-    subagentManagerMocks.spawnModelSubagent.mockResolvedValueOnce(
-      "implementer-1",
-    );
+  it("keeps an Explorer registered when cancellation fails", async () => {
+    subagentManagerMocks.spawnModelSubagent.mockResolvedValueOnce("explorer-1");
     subagentManagerMocks.waitForSubagents.mockRejectedValueOnce(
       new DyadError("wait failed", DyadErrorKind.UserCancelled),
     );
@@ -288,12 +190,11 @@ describe("spawn_agent schema", () => {
       abortSignal: new AbortController().signal,
       onXmlComplete: vi.fn(),
       spawnedSubagentThreadIds: [],
-      spawnedImplementerThreadIds: [],
     } as unknown as AgentContext;
 
     const result = spawnAgentTool.execute(
       {
-        persona: "implementer",
+        persona: "explorer",
         task_name: "Fix the activity feed",
         assignment: "Repair the activity feed query",
         scope: ["src/app"],
@@ -306,8 +207,7 @@ describe("spawn_agent schema", () => {
         "The sub-agent wait failed: wait failed Cancellation also failed: cancel failed",
     });
 
-    expect(ctx.spawnedImplementerThreadIds).toEqual(["implementer-1"]);
-    expect(ctx.spawnedSubagentThreadIds).toEqual(["implementer-1"]);
+    expect(ctx.spawnedSubagentThreadIds).toEqual(["explorer-1"]);
   });
 
   it("binds queued messages to the root turn's abort signal", async () => {
@@ -320,7 +220,7 @@ describe("spawn_agent schema", () => {
     await expect(
       sendMessageTool.execute(
         {
-          thread_id: "implementer-1",
+          thread_id: "explorer-1",
           message: "Also preserve the session invariant.",
         },
         ctx,
@@ -329,7 +229,7 @@ describe("spawn_agent schema", () => {
 
     expect(subagentManagerMocks.sendSubagentMessage).toHaveBeenCalledWith(
       7,
-      "implementer-1",
+      "explorer-1",
       "Also preserve the session invariant.",
       abortSignal,
     );
@@ -373,7 +273,6 @@ describe("spawn_agent schema", () => {
       threadId: "explorer-1",
       persona: "explorer",
       taskName: "Trace auth flow",
-      scope: ["src/auth"],
       abortSignal: new AbortController().signal,
     });
 
@@ -383,72 +282,8 @@ describe("spawn_agent schema", () => {
     ).toBe(true);
   });
 
-  it("blocks Implementer spawning until its report is returned", async () => {
-    subagentManagerMocks.spawnModelSubagent.mockResolvedValueOnce(
-      "implementer-1",
-    );
-    subagentManagerMocks.waitForSubagents.mockResolvedValueOnce([
-      {
-        id: "implementer-1",
-        status: "completed",
-        result: { report: "Changed src/auth.ts and verified its types." },
-        error: null,
-      },
-    ]);
-    const abortSignal = new AbortController().signal;
-    const ctx = {
-      chatId: 7,
-      abortSignal,
-      onXmlComplete: vi.fn(),
-      spawnedSubagentThreadIds: [],
-      spawnedImplementerThreadIds: [],
-    } as unknown as AgentContext;
-
-    const result = await spawnAgentTool.execute(
-      {
-        persona: "implementer",
-        task_name: "Update auth",
-        assignment: "Make the bounded authentication edit",
-        scope: ["src/auth.ts"],
-      },
-      ctx,
-    );
-
-    expect(subagentManagerMocks.waitForSubagents).toHaveBeenCalledWith(
-      7,
-      ["implementer-1"],
-      abortSignal,
-    );
-    expect(JSON.parse(result)).toEqual({
-      threadId: "implementer-1",
-      status: "completed",
-      report: "Changed src/auth.ts and verified its types.",
-      error: null,
-    });
-    expect(ctx.spawnedImplementerThreadIds).toEqual(["implementer-1"]);
-  });
-
-  it("keeps schema introspection safe when no spawn persona is enabled", () => {
-    const schema = spawnAgentTool.getInputSchema?.({
-      canUseExplorerSubagent: false,
-      canUseImplementerSubagent: false,
-    } as AgentContext);
-
-    expect(
-      schema?.safeParse({
-        persona: "explorer",
-        task_name: "map-flow",
-        assignment: "Trace the flow",
-        scope: ["src"],
-      }).success,
-    ).toBe(true);
-  });
-
-  it("never exposes Reviewer and gates Implementer independently", () => {
-    const explorerOnly = spawnAgentTool.getInputSchema?.({
-      canUseExplorerSubagent: true,
-      canUseImplementerSubagent: false,
-    } as AgentContext);
+  it("only accepts Explorer assignments", () => {
+    const explorerOnly = spawnAgentTool.inputSchema;
     expect(
       explorerOnly?.safeParse({
         persona: "explorer",
@@ -477,20 +312,7 @@ describe("spawn_agent schema", () => {
 
   it("allows Explorer-only spawning without misclassifying orchestration writes", () => {
     expect(spawnAgentTool.modifiesState).toBe(true);
-    expect(typeof spawnAgentTool.allowInReadOnlyModes).toBe("function");
-    const allowInReadOnlyModes = spawnAgentTool.allowInReadOnlyModes as (
-      ctx: AgentContext,
-    ) => boolean;
-    expect(
-      allowInReadOnlyModes({
-        canUseImplementerSubagent: true,
-      } as AgentContext),
-    ).toBe(false);
-    expect(
-      allowInReadOnlyModes({
-        canUseImplementerSubagent: false,
-      } as AgentContext),
-    ).toBe(true);
+    expect(spawnAgentTool.allowInReadOnlyModes).toBe(true);
     expect(cancelAgentTool.modifiesState).toBe(true);
     expect(waitAgentsTool.modifiesState).toBe(true);
     expect(waitAgentsTool.mutationTracking).toBe("none");

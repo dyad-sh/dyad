@@ -60,7 +60,6 @@ export const writeFileTool: ToolDefinition<z.infer<typeof writeFileSchema>> = {
     if (inApp && isSharedServerModule(operationPath)) {
       ctx.isSharedModulesChanged = true;
       ctx.sharedServerModulePaths.push(operationPath);
-      ctx.onSharedServerModuleChange?.(operationPath);
     }
 
     await withLock(await getFileWriteKey(fullFilePath), async () => {
@@ -87,13 +86,7 @@ export const writeFileTool: ToolDefinition<z.infer<typeof writeFileSchema>> = {
       } catch {
         return `Successfully wrote ${args.path}`;
       }
-      if (ctx.allowDeploySideEffects === false) {
-        if (ctx.onDeferredFunctionDeploy) {
-          ctx.onDeferredFunctionDeploy(functionName);
-        } else if (!ctx.pendingFunctionDeploys.includes(functionName)) {
-          ctx.pendingFunctionDeploys.push(functionName);
-        }
-      } else if (!ctx.isSharedModulesChanged) {
+      if (!ctx.isSharedModulesChanged) {
         try {
           await deploySupabaseFunction({
             appId: ctx.appId,

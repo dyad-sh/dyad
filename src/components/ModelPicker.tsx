@@ -87,10 +87,8 @@ import {
   isSameModel,
 } from "@/lib/recentModels";
 import {
-  AUTO_SIDEKICK_CHAT_MODE,
-  AUTO_SIDEKICK_DISPLAY_NAME,
+  getAutoSidekickRuntimeModel,
   AUTO_SIDEKICK_MODEL_NAME,
-  isAutoSidekickModel,
 } from "@/lib/autoSidekick";
 
 const SCROLL_AREA_CLASS = "max-h-100 overflow-y-auto scrollbar-on-hover";
@@ -282,11 +280,9 @@ export function ModelPicker() {
       model: model.name,
       effortLevel: modelSelection.effortLevel,
     });
-    const fallbackChatMode = isAutoSidekickModel(model)
-      ? AUTO_SIDEKICK_CHAT_MODE
-      : isFreeProBuildModeCombination(model, selectedMode)
-        ? FREE_PRO_MODEL_FALLBACK_CHAT_MODE
-        : undefined;
+    const fallbackChatMode = isFreeProBuildModeCombination(model, selectedMode)
+      ? FREE_PRO_MODEL_FALLBACK_CHAT_MODE
+      : undefined;
 
     const preferenceUpdate = rememberEffort
       ? {
@@ -442,16 +438,15 @@ export function ModelPicker() {
   }, [open, loadOllamaModels, loadLMStudioModels]);
 
   // Get display name for the selected model
-  const selectedModel: LargeLanguageModel = modelForChatBackend(chat, settings);
+  const selectedModel: LargeLanguageModel = getAutoSidekickRuntimeModel(
+    modelForChatBackend(chat, settings),
+  );
 
   const getModelDisplayName = (
     displayModel: LargeLanguageModel = selectedModel,
   ) => {
     if (displayModel.provider === "claude-code")
       return `Claude Code — ${claudeCodeDisplayName(displayModel.name, availableClaudeModels, modelsByProviders)}`;
-    if (isAutoSidekickModel(displayModel)) {
-      return AUTO_SIDEKICK_DISPLAY_NAME;
-    }
     if (displayModel.provider === "ollama") {
       return (
         ollamaModels.find(
@@ -489,9 +484,10 @@ export function ModelPicker() {
   };
 
   // Get auto provider models (if any)
-  const catalogAutoModels =
+  const autoModels =
     !loading && modelsByProviders && modelsByProviders["auto"]
       ? modelsByProviders["auto"].filter((model) => {
+          if (model.apiName === AUTO_SIDEKICK_MODEL_NAME) return false;
           if (
             settings?.proModelUsage === "api-key" &&
             (model.apiName === FREE_PRO_MODEL_NAME || model.apiName === "value")
@@ -513,28 +509,6 @@ export function ModelPicker() {
           return true;
         })
       : [];
-  const regularAutoModel = catalogAutoModels.find(
-    (model) => model.apiName === "auto",
-  );
-  const autoModels = regularAutoModel
-    ? catalogAutoModels.flatMap((model) =>
-        model.apiName === "auto" && dyadProEnabled
-          ? [
-              model,
-              {
-                ...model,
-                apiName: AUTO_SIDEKICK_MODEL_NAME,
-                displayName: AUTO_SIDEKICK_DISPLAY_NAME,
-                description:
-                  "Uses Auto and delegates straightforward implementation tasks to a Sidekick",
-                tag: "Experimental",
-                tagColor:
-                  "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200",
-              },
-            ]
-          : [model],
-      )
-    : catalogAutoModels;
 
   if (!settings) {
     return null;

@@ -208,7 +208,6 @@ export function trackAppMutation(
     ctx.fileMutationCount = (ctx.fileMutationCount ?? 0) + 1;
     ctx.workspaceMutated = true;
   }
-  ctx.onWorkspaceMutation?.(didMutateFile);
 }
 
 /** Track a workspace mutation performed outside the ordinary tool registry. */
@@ -221,7 +220,6 @@ export function trackWorkspaceMutation(
     ctx.fileMutationCount = (ctx.fileMutationCount ?? 0) + 1;
     ctx.workspaceMutated = true;
   }
-  ctx.onWorkspaceMutation?.(didMutateFile);
 }
 
 /**

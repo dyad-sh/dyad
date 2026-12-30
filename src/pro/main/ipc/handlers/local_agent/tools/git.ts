@@ -483,7 +483,6 @@ export const gitRestoreFileTool: ToolDefinition<
     if (isSharedServerModule(operationPath)) {
       ctx.isSharedModulesChanged = true;
       ctx.sharedServerModulePaths.push(operationPath);
-      ctx.onSharedServerModuleChange?.(operationPath);
     }
     queueCloudSandboxSnapshotSync({
       // Isolated workspace edits reach the app's sandbox once merged.
@@ -498,9 +497,7 @@ export const gitRestoreFileTool: ToolDefinition<
       } catch {
         return successMessage;
       }
-      if (ctx.allowDeploySideEffects === false) {
-        ctx.onDeferredFunctionDeploy?.(functionName);
-      } else if (ctx.isSharedModulesChanged) {
+      if (ctx.isSharedModulesChanged) {
         ctx.pendingFunctionDeploys.push(functionName);
       } else {
         try {

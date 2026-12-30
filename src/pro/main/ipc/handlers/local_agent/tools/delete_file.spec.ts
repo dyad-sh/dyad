@@ -123,28 +123,6 @@ describe("deleteFileTool", () => {
   });
 
   describe("execute safety checks", () => {
-    it("treats the Implementer's assigned paths as advisory", async () => {
-      vi.mocked(fs.existsSync).mockReturnValue(true);
-      vi.mocked(fs.lstatSync).mockReturnValue({
-        isDirectory: () => false,
-        isSymbolicLink: () => false,
-      } as any);
-      const context = {
-        ...mockContext,
-        subagentPersona: "implementer" as const,
-        subagentPathScope: ["src/auth"],
-      };
-
-      await expect(
-        deleteFileTool.execute({ path: "src/admin.ts" }, context),
-      ).resolves.toContain("Successfully deleted");
-
-      expect(fs.unlinkSync).toHaveBeenCalledWith(
-        path.join(mockContext.appPath, "src/admin.ts"),
-      );
-      expect(fs.rmdirSync).not.toHaveBeenCalled();
-    });
-
     it.each([".", "./", ".\\", "foo/..", "foo\\.."])(
       "rejects project-root-equivalent path: %s",
       async (path) => {
@@ -293,51 +271,6 @@ describe("deleteFileTool", () => {
       );
     });
 
-    it("defers an Implementer's remote function deletion to the root", async () => {
-      vi.mocked(fs.lstatSync).mockReturnValue({
-        isDirectory: () => false,
-        isSymbolicLink: () => false,
-      } as any);
-      const onDeferredFunctionDelete = vi.fn();
-      const context = {
-        ...mockContext,
-        supabaseProjectId: "project-id",
-        subagentPersona: "implementer" as const,
-        subagentPathScope: ["supabase/functions/hello-world"],
-        allowDeploySideEffects: false,
-        onDeferredFunctionDelete,
-      };
-
-      await deleteFileTool.execute(
-        { path: "supabase/functions/hello-world/index.ts" },
-        context,
-      );
-
-      expect(onDeferredFunctionDelete).toHaveBeenCalledWith("hello-world");
-      expect(deleteSupabaseFunction).not.toHaveBeenCalled();
-    });
-
-    it("queues nested function files under the top-level function name", async () => {
-      vi.mocked(fs.lstatSync).mockReturnValue({
-        isDirectory: () => false,
-        isSymbolicLink: () => false,
-      } as any);
-      const onDeferredFunctionDelete = vi.fn();
-
-      await deleteFileTool.execute(
-        { path: "supabase/functions/hello-world/lib/util.ts" },
-        {
-          ...mockContext,
-          supabaseProjectId: "project-id",
-          allowDeploySideEffects: false,
-          onDeferredFunctionDelete,
-        },
-      );
-
-      expect(onDeferredFunctionDelete).toHaveBeenCalledWith("hello-world");
-      expect(deleteSupabaseFunction).not.toHaveBeenCalled();
-    });
-
     it("redeploys a root function after deleting one of its nested files", async () => {
       vi.mocked(fs.lstatSync).mockReturnValue({
         isDirectory: () => false,
@@ -430,19 +363,18 @@ describe("deleteFileTool", () => {
       );
     });
 
-    it("propagates shared-module deletion to the root turn", async () => {
+    it("records the deleted shared module for deployment", async () => {
       vi.mocked(fs.lstatSync).mockReturnValue({
         isDirectory: () => false,
         isSymbolicLink: () => false,
       } as any);
-      const onSharedServerModuleChange = vi.fn();
 
       await deleteFileTool.execute(
         { path: "supabase/functions/_shared/auth.ts" },
-        { ...mockContext, onSharedServerModuleChange },
+        mockContext,
       );
 
-      expect(onSharedServerModuleChange).toHaveBeenCalledWith(
+      expect(mockContext.sharedServerModulePaths).toContain(
         "supabase/functions/_shared/auth.ts",
       );
     });

@@ -169,19 +169,19 @@ describe("local-agent consent banner (integration)", () => {
   });
 
   it("keeps the local abort signal out of the renderer IPC payload", async () => {
-    writeSettings({ agentToolConsents: { add_dependency: "ask" } });
+    writeSettings({ agentToolConsents: { read_file: "ask" } });
     const abortController = new AbortController();
     const eventBaseline = harness.bridge.sentEvents.length;
 
     const consent = requireAgentToolConsent(harness.bridge.fakeEvent as any, {
       chatId: harness.chatId,
-      toolName: "add_dependency",
-      toolDescription: "Install npm packages",
+      toolName: "read_file",
+      toolDescription: "Read package.json",
       abortSignal: abortController.signal,
       subagent: {
-        threadId: "implementer-1",
-        persona: "implementer",
-        taskName: "Update dependencies",
+        threadId: "explorer-1",
+        persona: "explorer",
+        taskName: "Inspect dependencies",
       },
     });
 
@@ -191,11 +191,11 @@ describe("local-agent consent banner (integration)", () => {
     const requestPayload = requestEvent?.args[0];
     expect(requestPayload).toMatchObject({
       chatId: harness.chatId,
-      toolName: "add_dependency",
+      toolName: "read_file",
       subagent: {
-        threadId: "implementer-1",
-        persona: "implementer",
-        taskName: "Update dependencies",
+        threadId: "explorer-1",
+        persona: "explorer",
+        taskName: "Inspect dependencies",
       },
     });
     expect(requestPayload).not.toHaveProperty("abortSignal");

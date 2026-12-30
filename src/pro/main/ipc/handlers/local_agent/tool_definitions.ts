@@ -302,7 +302,7 @@ export async function requireAgentToolConsent(
     abortSignal?: AbortSignal;
     subagent?: {
       threadId: string;
-      persona: "explorer" | "implementer";
+      persona: "explorer";
       taskName: string;
     };
   },
@@ -514,7 +514,6 @@ export async function estimateAgentToolTokens({
   neonProviderToolsAvailable = false,
   testingEnabled = false,
   canUseExplorerSubagent = false,
-  canUseImplementerSubagent = false,
   canUseAdvancedSubagentTools = false,
   runTypeScriptForWholeProject = false,
   preCommitHookAvailable = false,
@@ -537,7 +536,6 @@ export async function estimateAgentToolTokens({
   neonProviderToolsAvailable?: boolean;
   testingEnabled?: boolean;
   canUseExplorerSubagent?: boolean;
-  canUseImplementerSubagent?: boolean;
   canUseAdvancedSubagentTools?: boolean;
   runTypeScriptForWholeProject?: boolean;
   preCommitHookAvailable?: boolean;
@@ -559,7 +557,6 @@ export async function estimateAgentToolTokens({
     referencedApps: new Map(),
     testingEnabled,
     canUseExplorerSubagent,
-    canUseImplementerSubagent,
     canUseAdvancedSubagentTools,
     runTypeScriptForWholeProject,
     preCommitHookAvailable,

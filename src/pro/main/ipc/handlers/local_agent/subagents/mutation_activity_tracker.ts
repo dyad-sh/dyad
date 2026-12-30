@@ -129,12 +129,6 @@ export function reserveMutationActivity(
   };
 }
 
-export function reserveSubagentRun(
-  owner: MutationActivityOwner,
-): ActivityHandle {
-  return reserveMutationActivity(owner, "subagent-run");
-}
-
 export async function withTrackedMutation<T>(
   ctx: Pick<AgentContext, "mutationActivityOwner">,
   operation: () => Promise<T>,
@@ -253,25 +247,4 @@ export function normalizeMutationScope(value: string): string {
   const normalized = path.posix.normalize(value.replaceAll("\\", "/"));
   const relative = normalized.replace(/^\.\//, "").replace(/\/$/, "");
   return relative === "." ? "" : relative;
-}
-
-export function validateMutationScope(scope: string[]): string[] {
-  const normalized = scope.map(normalizeMutationScope);
-  if (
-    normalized.some(
-      (value) =>
-        value === "" ||
-        value === ".." ||
-        value.startsWith("../") ||
-        path.posix.isAbsolute(value) ||
-        path.win32.isAbsolute(value) ||
-        /^[A-Za-z]:/.test(value),
-    )
-  ) {
-    throw new DyadError(
-      "Implementer scope must contain explicit relative paths within the app.",
-      DyadErrorKind.Validation,
-    );
-  }
-  return normalized;
 }

@@ -32,11 +32,6 @@ response from `<dyad-write>` XML to a local-Agent fixture that invokes
 the real chat stream. Build-mode text responses are not processed as Agent tool
 calls.
 
-Local Agent roots and OpenAI-backed Implementers can use different transports:
-roots may call Chat Completions while Implementers call the Responses API. When
-a fake fixture covers both actors, implement equivalent fixture-tool streaming
-for both endpoints or the Implementer will never execute its tool calls.
-
 Local-agent fixtures advance by tool-result message count. On Chat Completions,
 multiple tool calls in one fixture turn can skip the next turn; put prerequisite
 tool calls in separate turns when a later scripted action must run.

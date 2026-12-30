@@ -492,7 +492,7 @@ export function SubagentTeamCard({
                     }
                     title={
                       thread.persona === "implementer"
-                        ? "Start Implementer follow-ups from a root Agent turn so changes are verified and committed."
+                        ? "Implementer follow-ups are no longer available."
                         : thread.persona === "explorer" &&
                             !settings?.enableAdvancedSubagents
                           ? "Enable Advanced sub-agents in Settings to resume Explorer threads."

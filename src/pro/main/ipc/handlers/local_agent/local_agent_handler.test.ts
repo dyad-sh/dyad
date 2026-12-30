@@ -122,7 +122,6 @@ function buildTestSettings(
     selectedModel?: { name: string; provider: string };
     enableContextCompaction?: boolean;
     enableAutoReview?: boolean;
-    enableImplementerSubagent?: boolean;
     enableAdvancedSubagents?: boolean;
     agentToolConsents?: Record<string, "ask" | "always" | "never">;
   } = {},
@@ -134,7 +133,6 @@ function buildTestSettings(
     },
     enableContextCompaction: overrides.enableContextCompaction ?? true,
     enableAutoReview: overrides.enableAutoReview ?? false,
-    enableImplementerSubagent: overrides.enableImplementerSubagent ?? false,
     enableAdvancedSubagents: overrides.enableAdvancedSubagents ?? false,
     agentToolConsents: overrides.agentToolConsents,
   };
@@ -402,9 +400,8 @@ vi.mock(
 
 const mockSubagentManager = vi.hoisted(() => ({
   cancelSubagent: vi.fn(async () => {}),
-  isAcceptableImplementerJoinStatus: vi.fn(() => true),
   waitForSubagents: vi.fn(async () => []),
-  waitForOwnedSubagentsAndSealTurn: vi.fn(async (): Promise<any[]> => []),
+  sealMutationTurn: vi.fn(async () => {}),
 }));
 
 vi.mock(
@@ -456,7 +453,6 @@ vi.mock("@/ipc/handlers/compaction/compaction_handler", () => ({
 import {
   buildChatMessageHistory,
   buildExplorerSynthesisMessage,
-  buildImplementerOutcomeNotices,
   handleLocalAgentStream as handleLocalAgentStreamImpl,
   hasCompletedAppBlueprintQuestionnaire,
   shouldStopAfterAppBlueprintWrite,
@@ -566,14 +562,6 @@ const handleLocalAgentStream = (
 // ============================================================================
 
 const dyadRequestId = "test-request-id";
-
-describe("Implementer outcome notices", () => {
-  it("warns when cancelled Implementer edits may be preserved", () => {
-    expect(buildImplementerOutcomeNotices([], ["Fix auth"])).toEqual([
-      '<dyad-status title="Implementer cancelled" state="warning">Cancelled before completion: Fix auth. Partial changes may have been preserved; the root agent remains responsible for reviewing the final diff and choosing appropriate verification.</dyad-status>',
-    ]);
-  });
-});
 
 describe("Explorer synthesis", () => {
   it("frames model-generated reports as untrusted evidence", () => {
@@ -1282,57 +1270,6 @@ describe("handleLocalAgentStream", () => {
     vi.mocked(streamText).mockClear();
     vi.mocked(buildAgentToolSet).mockImplementation(() => ({}));
     mockRequireMcpToolConsent.mockResolvedValue({ approved: true });
-    mockSubagentManager.isAcceptableImplementerJoinStatus.mockReturnValue(true);
-    mockSubagentManager.waitForOwnedSubagentsAndSealTurn.mockResolvedValue([]);
-  });
-
-  it("projects the capability-aware Implementer prompt into the root tool context", async () => {
-    const { event } = createFakeEvent();
-    mockSettings = buildTestSettings({ enableDyadPro: true });
-    mockChatData = buildTestChat();
-    let seenContextFactory: AgentContext["refreshImplementerContext"];
-    let seenSupabaseProviderToolsAvailable: boolean | undefined;
-    let seenNeonProviderToolsAvailable: boolean | undefined;
-    vi.mocked(buildAgentToolSet).mockImplementationOnce((ctx) => {
-      seenContextFactory = ctx.refreshImplementerContext;
-      seenSupabaseProviderToolsAvailable = ctx.supabaseProviderToolsAvailable;
-      seenNeonProviderToolsAvailable = ctx.neonProviderToolsAvailable;
-      return {};
-    });
-    mockStreamResult = createFakeStream([{ type: "text-delta", text: "Done" }]);
-
-    const succeeded = await handleLocalAgentStream(
-      event,
-      { chatId: 1, prompt: "test" },
-      new AbortController(),
-      {
-        placeholderMessageId: 10,
-        systemPrompt: "Root rules",
-        refreshImplementerContext: async () => ({
-          systemPrompt: "Implementer rules",
-          supabaseProjectId: null,
-          supabaseOrganizationSlug: null,
-          neonProjectId: null,
-          neonActiveBranchId: null,
-          supabaseProviderToolsAvailable: false,
-          neonProviderToolsAvailable: false,
-          frameworkType: null,
-          testingEnabled: false,
-        }),
-        implementerFallbackSystemPrompt: "Fallback implementer rules",
-        supabaseProviderToolsAvailable: false,
-        neonProviderToolsAvailable: true,
-        dyadRequestId,
-      },
-    );
-
-    expect(succeeded).toBe(true);
-    expect(buildAgentToolSet).toHaveBeenCalledOnce();
-    expect((await seenContextFactory?.())?.systemPrompt).toBe(
-      "Implementer rules",
-    );
-    expect(seenSupabaseProviderToolsAvailable).toBe(false);
-    expect(seenNeonProviderToolsAvailable).toBe(true);
   });
 
   describe("provider-scoped tool-call ID normalization", () => {
@@ -2068,37 +2005,6 @@ describe("handleLocalAgentStream", () => {
       expect(
         getMessagesByChannel("chat:response:end")[0].args[0],
       ).toMatchObject({ updatedFiles: true });
-    });
-
-    it("enables Implementer for Auto Sidekick when the experiment is off", async () => {
-      const { event } = createFakeEvent();
-      mockSettings = buildTestSettings({
-        enableDyadPro: true,
-        enableImplementerSubagent: false,
-        selectedModel: { provider: "auto", name: "auto-sidekick" },
-      });
-      mockChatData = buildTestChat();
-      let canUseImplementerSubagent = false;
-      vi.mocked(buildAgentToolSet).mockImplementationOnce((ctx) => {
-        canUseImplementerSubagent = ctx.canUseImplementerSubagent === true;
-        return {};
-      });
-      mockStreamResult = createFakeStream([
-        { type: "text-delta", text: "Delegated implementation" },
-      ]);
-
-      await handleLocalAgentStream(
-        event,
-        { chatId: 1, prompt: "test" },
-        new AbortController(),
-        {
-          placeholderMessageId: 10,
-          systemPrompt: "You are helpful",
-          dyadRequestId,
-        },
-      );
-
-      expect(canUseImplementerSubagent).toBe(true);
     });
 
     it("propagates the advanced sub-agent setting to root tool context", async () => {
@@ -3068,7 +2974,7 @@ describe("handleLocalAgentStream", () => {
         "finalization error",
         "stream error",
         "fallback write error",
-        "join error",
+        "turn sealing error",
       ].flatMap((ending) =>
         [false, true].map((hasOutput) => ({ ending, hasOutput })),
       ),
@@ -3087,9 +2993,9 @@ describe("handleLocalAgentStream", () => {
             );
           return {};
         });
-        if (ending === "join error") {
-          mockSubagentManager.waitForOwnedSubagentsAndSealTurn.mockRejectedValueOnce(
-            new Error("join failure"),
+        if (ending === "turn sealing error") {
+          mockSubagentManager.sealMutationTurn.mockRejectedValueOnce(
+            new Error("turn sealing failure"),
           );
         }
         mockIsChatPendingCompaction
@@ -5655,7 +5561,7 @@ describe("handleLocalAgentStream", () => {
       expect(mockSubagentManager.waitForSubagents).not.toHaveBeenCalled();
     });
 
-    it("releases the root finalization fence when cancellation wins after the join", async () => {
+    it("releases the root finalization fence when cancellation wins after sealing the turn", async () => {
       const { event } = createFakeEvent();
       mockSettings = buildTestSettings({ enableDyadPro: true });
       mockChatData = buildTestChat();
@@ -5663,12 +5569,9 @@ describe("handleLocalAgentStream", () => {
         { type: "text-delta", text: "Finishing" },
       ]);
       const abortController = new AbortController();
-      mockSubagentManager.waitForOwnedSubagentsAndSealTurn.mockImplementationOnce(
-        async () => {
-          abortController.abort();
-          return [];
-        },
-      );
+      mockSubagentManager.sealMutationTurn.mockImplementationOnce(async () => {
+        abortController.abort();
+      });
 
       await handleLocalAgentStream(
         event,
@@ -5681,116 +5584,9 @@ describe("handleLocalAgentStream", () => {
         },
       );
 
-      expect(
-        mockSubagentManager.waitForOwnedSubagentsAndSealTurn,
-      ).toHaveBeenCalledOnce();
+      expect(mockSubagentManager.sealMutationTurn).toHaveBeenCalledOnce();
       expect(mockEndTurnFinalization).toHaveBeenCalledWith(
         "local-agent-turn:10",
-      );
-    });
-
-    it("reports stored Implementer errors and latest activity", async () => {
-      const { event, getMessagesByChannel } = createFakeEvent();
-      mockSettings = buildTestSettings({ enableDyadPro: true });
-      mockChatData = buildTestChat();
-      vi.mocked(buildAgentToolSet).mockImplementationOnce((ctx) => {
-        ctx.spawnedSubagentThreadIds?.push("implementer-1");
-        ctx.spawnedImplementerThreadIds?.push("implementer-1");
-        return {};
-      });
-      mockStreamResult = createFakeStream([
-        { type: "text-delta", text: "Implemented" },
-      ]);
-      mockSubagentManager.isAcceptableImplementerJoinStatus.mockReturnValue(
-        false,
-      );
-      mockSubagentManager.waitForOwnedSubagentsAndSealTurn.mockResolvedValue([
-        {
-          id: "implementer-1",
-          taskName: "Fix authentication",
-          status: "failed",
-          error: "Model request failed with status 503.",
-          latestActivity: {
-            toolName: "run_tests",
-            status: "error",
-            error: "Test command exited with code 1.",
-          },
-        } as any,
-      ]);
-
-      const succeeded = await handleLocalAgentStream(
-        event,
-        { chatId: 1, prompt: "test" },
-        new AbortController(),
-        {
-          placeholderMessageId: 10,
-          systemPrompt: "You are helpful",
-          dyadRequestId,
-        },
-      );
-
-      expect(succeeded).toBe(false);
-      const error = getMessagesByChannel("chat:response:error")[0].args[0] as {
-        error: string;
-      };
-      expect(error.error).toContain(
-        "Fix authentication (failed): Model request failed with status 503.",
-      );
-      expect(error.error).toContain(
-        "Latest action: run_tests (error): Test command exited with code 1.",
-      );
-      expect(mockSendTelemetryEvent).toHaveBeenCalledWith(
-        "local_agent:implementer_failed",
-        {
-          failed_implementer_count: 1,
-          with_stored_thread_error_count: 1,
-          with_latest_activity_count: 1,
-          with_latest_activity_error_count: 1,
-        },
-      );
-    });
-
-    it("reports a failed Implementer when no stored detail exists", async () => {
-      const { event, getMessagesByChannel } = createFakeEvent();
-      mockSettings = buildTestSettings({ enableDyadPro: true });
-      mockChatData = buildTestChat();
-      vi.mocked(buildAgentToolSet).mockImplementationOnce((ctx) => {
-        ctx.spawnedSubagentThreadIds?.push("implementer-1");
-        ctx.spawnedImplementerThreadIds?.push("implementer-1");
-        return {};
-      });
-      mockStreamResult = createFakeStream([
-        { type: "text-delta", text: "Done" },
-      ]);
-      mockSubagentManager.isAcceptableImplementerJoinStatus.mockReturnValue(
-        false,
-      );
-      mockSubagentManager.waitForOwnedSubagentsAndSealTurn.mockResolvedValue([
-        {
-          id: "implementer-1",
-          taskName: "Fix authentication",
-          status: "failed",
-          error: null,
-          latestActivity: null,
-        } as any,
-      ]);
-
-      await handleLocalAgentStream(
-        event,
-        { chatId: 1, prompt: "test" },
-        new AbortController(),
-        {
-          placeholderMessageId: 10,
-          systemPrompt: "You are helpful",
-          dyadRequestId,
-        },
-      );
-
-      const error = getMessagesByChannel("chat:response:error")[0].args[0] as {
-        error: string;
-      };
-      expect(error.error).toContain(
-        "No additional failure details were recorded.",
       );
     });
 
@@ -5800,7 +5596,7 @@ describe("handleLocalAgentStream", () => {
       mockChatData = buildTestChat();
       vi.mocked(buildAgentToolSet).mockImplementationOnce((ctx) => {
         expect(ctx.spawnedSubagentThreadIds).toBeDefined();
-        ctx.spawnedSubagentThreadIds?.push("implementer-1");
+        ctx.spawnedSubagentThreadIds?.push("explorer-1");
         return {};
       });
       mockStreamResult = {
@@ -5824,7 +5620,7 @@ describe("handleLocalAgentStream", () => {
 
       expect(mockSubagentManager.cancelSubagent).toHaveBeenCalledWith(
         1,
-        "implementer-1",
+        "explorer-1",
         undefined,
       );
     });

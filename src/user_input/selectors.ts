@@ -41,7 +41,7 @@ export interface PendingToolConsent {
   metadata?: SqlConsentMetadata | null;
   subagent?: {
     threadId: string;
-    persona: "explorer" | "implementer";
+    persona: "explorer";
     taskName: string;
   };
   serverId?: number;

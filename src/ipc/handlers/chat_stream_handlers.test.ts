@@ -17,7 +17,6 @@ import {
   setPartialResponseForStream,
   hasUnclosedDyadWrite,
   processStreamChunks,
-  resolveImplementerCapabilityState,
   takePartialResponseForStream,
 } from "@/ipc/handlers/chat_stream_handlers";
 import { resolveRootDatabasePromptState } from "@/shared/database_provider";
@@ -167,84 +166,6 @@ describe("root database prompt selection", () => {
         neonCredentialsAvailable: false,
       }),
     ).toBe("none");
-  });
-});
-
-describe("Implementer capability state", () => {
-  const app = {
-    supabaseProjectId: null,
-    supabaseOrganizationSlug: null,
-    neonProjectId: null,
-    neonActiveBranchId: null,
-    neonDevelopmentBranchId: null,
-  };
-
-  it("tracks Supabase metadata and schema consent independently", () => {
-    const state = resolveImplementerCapabilityState(
-      {
-        ...app,
-        supabaseProjectId: "supabase-project",
-        supabaseOrganizationSlug: "org",
-      },
-      {
-        supabase: {
-          accessToken: { value: "token" },
-          organizations: { org: { accessToken: { value: "token" } } },
-        },
-        agentToolConsents: { get_database_table_schema: "never" },
-      } as any,
-    );
-
-    expect(state.provider).toBe("supabase");
-    expect(state.providerMetadataReadAvailable).toBe(true);
-    expect(state.databaseSchemaReadAvailable).toBe(false);
-  });
-
-  it("fails Supabase capabilities closed without organization credentials", () => {
-    const state = resolveImplementerCapabilityState(
-      {
-        ...app,
-        supabaseProjectId: "supabase-project",
-        supabaseOrganizationSlug: "missing-org",
-      },
-      { supabase: { accessToken: { value: "legacy-token" } } } as any,
-    );
-
-    expect(state.provider).toBe("supabase");
-    expect(state.supabaseConnected).toBe(false);
-    expect(state.providerMetadataReadAvailable).toBe(false);
-    expect(state.databaseSchemaReadAvailable).toBe(false);
-  });
-
-  it("fails Neon capabilities closed without a branch", () => {
-    const state = resolveImplementerCapabilityState(
-      { ...app, neonProjectId: "neon-project" },
-      { neon: { accessToken: { value: "token" } } } as any,
-    );
-
-    expect(state.provider).toBe("neon");
-    expect(state.neonToolsAvailable).toBe(false);
-    expect(state.providerMetadataReadAvailable).toBe(false);
-    expect(state.databaseSchemaReadAvailable).toBe(false);
-  });
-
-  it("keeps root and Implementer on Neon when dual-linked providers are unavailable", () => {
-    const state = resolveImplementerCapabilityState(
-      {
-        ...app,
-        supabaseProjectId: "supabase-project",
-        supabaseOrganizationSlug: "missing-org",
-        neonProjectId: "neon-project",
-      },
-      {
-        supabase: { accessToken: { value: "legacy-token" } },
-        neon: { accessToken: { value: "token" } },
-      } as any,
-    );
-
-    expect(state.provider).toBe("neon");
-    expect(state.neonToolsAvailable).toBe(false);
-    expect(state.supabaseConnected).toBe(false);
   });
 });
 

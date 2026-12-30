@@ -19,7 +19,7 @@ requested about 1055390 tokens`. Keep catalog output limits well under the
   before shipping:** the production catalog and
   `testing/fake-llm-server/index.ts`. A successful remote fetch bypasses
   `MODEL_OPTIONS`, so persona preflight rejects a model that exists only in the
-  app fallback catalog and E2E Explorer/Implementer spawns fail immediately.
+  app fallback catalog and E2E Explorer spawns fail immediately.
 - **Effort is provider-specific on the engine (LiteLLM) path**, see
   `src/ipc/utils/thinking_utils.ts`: OpenAI gets `reasoning.effort`
   (`/responses`), Anthropic gets `output_config.effort` + adaptive thinking,

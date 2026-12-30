@@ -78,11 +78,9 @@ export const renameFileTool: ToolDefinition<z.infer<typeof renameFileSchema>> =
               ctx.isSharedModulesChanged = true;
               if (isSharedServerModule(fromOperationPath)) {
                 ctx.sharedServerModulePaths.push(fromOperationPath);
-                ctx.onSharedServerModuleChange?.(fromOperationPath);
               }
               if (isSharedServerModule(toOperationPath)) {
                 ctx.sharedServerModulePaths.push(toOperationPath);
-                ctx.onSharedServerModuleChange?.(toOperationPath);
               }
             }
 
@@ -109,20 +107,13 @@ export const renameFileTool: ToolDefinition<z.infer<typeof renameFileSchema>> =
             // Supabase side effects run after the file locks are released.
             if (ctx.supabaseProjectId) {
               if (isServerFunction(fromOperationPath)) {
-                const functionName =
+                functionToDelete =
                   extractFunctionNameFromPath(fromOperationPath);
-                if (ctx.allowDeploySideEffects === false) {
-                  ctx.onDeferredFunctionDelete?.(functionName);
-                } else {
-                  functionToDelete = functionName;
-                }
               }
               if (isServerFunction(toOperationPath)) {
                 const functionName =
                   extractFunctionNameFromPath(toOperationPath);
-                if (ctx.allowDeploySideEffects === false) {
-                  ctx.onDeferredFunctionDeploy?.(functionName);
-                } else if (!ctx.isSharedModulesChanged) {
+                if (!ctx.isSharedModulesChanged) {
                   functionToDeploy = functionName;
                 } else {
                   ctx.pendingFunctionDeploys.push(functionName);

@@ -698,11 +698,7 @@ describe("ModelPicker", () => {
   it("keeps the root menu focused on quick choices and catalog entry points", () => {
     render(<ModelPicker />);
 
-    const autoSidekickRow = screen.getByText("Auto Sidekick").closest("button");
-    expect(autoSidekickRow?.textContent).toContain("Experimental");
-    expect(autoSidekickRow?.getAttribute("aria-label")).toContain(
-      "Experimental",
-    );
+    expect(screen.queryByText("Auto Sidekick")).toBeNull();
     expect(screen.queryByText("GPT 5")).toBeNull();
     expect(screen.queryByText("Premium")).toBeNull();
     expect(screen.queryByText("Local models")).toBeNull();
@@ -767,7 +763,7 @@ describe("ModelPicker", () => {
     const gptRow = screen.getByText("GPT 5").closest("button")!;
     expect(within(gptRow).queryByText("OpenAI")).toBeNull();
     expect(gptRow.getAttribute("aria-label")).not.toContain("OpenAI");
-    expect(screen.getAllByText("Auto Sidekick")).toHaveLength(1);
+    expect(screen.queryByText("Auto Sidekick")).toBeNull();
   });
 
   it("preserves unresolved cloud history when adding a recent model", async () => {
@@ -1175,23 +1171,7 @@ describe("ModelPicker", () => {
     expect(screen.getAllByText("Vertex Gemini 2.5 Pro")).toHaveLength(1);
   });
 
-  it("selects Auto Sidekick and moves Build mode to Agent", async () => {
-    render(<ModelPicker />);
-
-    fireEvent.click(screen.getByText("Auto Sidekick").closest("button")!);
-
-    await waitFor(() => {
-      expect(mocks.updateSettings).toHaveBeenCalledWith({
-        selectedModel: {
-          name: "auto-sidekick",
-          provider: "auto",
-        },
-        selectedChatMode: "local-agent",
-      });
-    });
-  });
-
-  it("shows the Auto Sidekick display name in the selected-model trigger", () => {
+  it("shows regular Auto for legacy Sidekick selections in the selected-model trigger", () => {
     mocks.settings.selectedModel = {
       name: "auto-sidekick",
       provider: "auto",
@@ -1199,8 +1179,9 @@ describe("ModelPicker", () => {
 
     render(<ModelPicker />);
 
-    expect(screen.getByTestId("model-picker").textContent).toContain(
-      "Auto Sidekick",
+    expect(screen.getByTestId("model-picker").textContent).toContain("Auto");
+    expect(screen.getByTestId("model-picker").textContent).not.toContain(
+      "Sidekick",
     );
     expect(screen.getByTestId("model-picker").textContent).not.toContain(
       "Medium",
@@ -2365,7 +2346,7 @@ describe("Claude Code subscription picker", () => {
     expect(screen.queryByText("Use Claude Code subscription?")).toBeNull();
     await waitFor(() => expect(mocks.createChat).toHaveBeenCalled());
   });
-  it.each(["free-pro", "auto-sidekick"])(
+  it.each(["free-pro"])(
     "applies compatible mode when switching from Claude to %s",
     async (name) => {
       mocks.selectedMode = "build";

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   BUILD_SYSTEM_PREFIX,
   AGENT_TEST_WRITING_GUIDANCE,
-  getImplementerTestWritingGuidance,
   getSystemPromptForChatMode,
   constructSystemPrompt,
 } from "@/prompts/system_prompt";
@@ -32,10 +31,7 @@ describe("chat response formatting", () => {
 });
 
 describe("test-writing guidance", () => {
-  it.each([
-    ["root", AGENT_TEST_WRITING_GUIDANCE],
-    ["implementer", getImplementerTestWritingGuidance(true)],
-  ])(
+  it.each([["root", AGENT_TEST_WRITING_GUIDANCE]])(
     "loads custom Supabase setup on demand for the %s",
     (_audience, prompt) => {
       expect(prompt).toContain('guide="custom-supabase-test-fixtures"');

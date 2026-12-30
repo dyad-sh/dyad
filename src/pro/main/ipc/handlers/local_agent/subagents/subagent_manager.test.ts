@@ -2,7 +2,6 @@ import type { WebContents } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import { DyadError, DyadErrorKind } from "@/errors/dyad_error";
 import type { ChatWorkspaceRow } from "@/ipc/services/chat_workspace_store";
-import type { AgentContext } from "../tools/types";
 
 const workspaceStore = vi.hoisted(() => ({
   getActiveWorkspaceForChat: vi.fn(
@@ -32,32 +31,31 @@ vi.mock("@/ipc/services/chat_workspace_service", async (importOriginal) => ({
 }));
 
 import {
+  createMutationActivityOwner,
+  endTurnFinalization,
+  reserveMutationActivity,
+} from "./mutation_activity_tracker";
+import {
   buildAllExcludedReviewResult,
   assertSubagentFollowupAllowed,
   buildRemediationPrompt,
   buildReboundReviewState,
   buildBoundedModelHistory,
   buildExplorerFollowupAssignment,
-  buildSubagentAssignment,
   emitSubagentUpdate,
-  isAcceptableImplementerJoinStatus,
   isReusableReviewStatus,
   isSubagentJoinReady,
   isTerminalSubagentStatus,
   isWaitCompleteStatus,
   prepareSubagentStepMessages,
-  prepareImplementerRunContext,
   raceWithAbort,
   prepareReviewWorkspace,
   ReviewWorkspaceUnavailableError,
-  resolveSubagentSystemPrompt,
   reviewFollowupAvailability,
   setSubagentEventTarget,
-  shouldDrainMutationOnAbort,
-  syncRootImplementerProviderContext,
   SUBAGENT_NONTERMINAL_STATUSES,
   waitForAbortableDelay,
-  withFinalizationAdmission,
+  sealMutationTurn,
 } from "./subagent_manager";
 
 describe("sub-agent manager status policy", () => {
@@ -227,42 +225,6 @@ describe("sub-agent manager status policy", () => {
     ).rejects.toMatchObject({ kind: "user_cancelled" });
   });
 
-  it("waits for the active mutation boundary before rejecting on abort", async () => {
-    const controller = new AbortController();
-    let finishDrain!: () => void;
-    const drain = new Promise<void>((resolve) => {
-      finishDrain = resolve;
-    });
-    const raced = raceWithAbort(
-      new Promise<string>(() => {}),
-      controller.signal,
-      () => drain,
-    );
-
-    controller.abort();
-    let settled = false;
-    void raced.catch(() => {
-      settled = true;
-    });
-    await Promise.resolve();
-    expect(settled).toBe(false);
-
-    finishDrain();
-    await expect(raced).rejects.toThrow("aborted");
-  });
-
-  it("blocks root finalization on Implementer failure but not on a step budget", () => {
-    expect(isAcceptableImplementerJoinStatus("completed")).toBe(true);
-    // "partial" = ran out of model steps, with its report already persisted.
-    // A budget outcome must not destroy the root agent's whole turn.
-    expect(isAcceptableImplementerJoinStatus("partial")).toBe(true);
-    expect(isAcceptableImplementerJoinStatus("cancelled")).toBe(false);
-    expect(isAcceptableImplementerJoinStatus("failed")).toBe(false);
-    expect(isAcceptableImplementerJoinStatus("entitlement_revoked")).toBe(
-      false,
-    );
-  });
-
   it("preserves consumed thread history for contextual follow-up turns", () => {
     expect(
       buildBoundedModelHistory({
@@ -294,125 +256,44 @@ describe("sub-agent manager status policy", () => {
     ]);
   });
 
-  it("renders normalized Implementer scope into every assignment", () => {
-    expect(
-      buildSubagentAssignment("implementer", "Fix authentication", [
-        "src/auth",
-        "src/session.ts",
-      ]),
-    ).toBe(
-      "Fix authentication\n\nEXPECTED FILE FOCUS (advisory; cross it when correctness requires):\n- src/auth\n- src/session.ts",
-    );
-    expect(
-      buildSubagentAssignment("explorer", "Trace authentication", ["src/auth"]),
-    ).toBe("Trace authentication");
-    expect(
-      buildSubagentAssignment("implementer", "Fix authentication", []),
-    ).toBe("Fix authentication");
-  });
-
-  it("drains mutations on Implementer cancellation only", () => {
-    expect(shouldDrainMutationOnAbort("implementer")).toBe(true);
-    expect(shouldDrainMutationOnAbort("reviewer")).toBe(false);
-    expect(shouldDrainMutationOnAbort("explorer")).toBe(false);
-  });
-
-  it("uses the root-provided system prompt only for Implementers", () => {
-    expect(
-      resolveSubagentSystemPrompt("implementer", "App implementation rules"),
-    ).toBe("App implementation rules");
-    expect(resolveSubagentSystemPrompt("explorer", "Ignored")).toContain(
-      "Dyad Explorer",
-    );
-    expect(resolveSubagentSystemPrompt("reviewer", "Ignored")).toContain(
-      "Dyad Reviewer",
-    );
-  });
-
-  it("refreshes root finalization identity while returning child overrides", async () => {
-    const root = {
-      supabaseProjectId: null,
-      refreshImplementerContext: vi.fn(async () => ({
-        systemPrompt: "Refreshed implementer rules",
-        supabaseProjectId: "project-1",
-        supabaseOrganizationSlug: "org-1",
-        neonProjectId: null,
-        neonActiveBranchId: null,
-        supabaseProviderToolsAvailable: true,
-        neonProviderToolsAvailable: false,
-        frameworkType: "vite" as const,
-        testingEnabled: true,
-      })),
-    } as unknown as AgentContext;
-
-    const prepared = await prepareImplementerRunContext(root);
-
-    expect(prepared.systemPrompt).toBe("Refreshed implementer rules");
-    expect(prepared.contextOverrides?.supabaseProjectId).toBe("project-1");
-    expect(root.supabaseProjectId).toBeNull();
-    syncRootImplementerProviderContext(root, prepared.rootContextOverrides);
-    expect(root.supabaseProjectId).toBe("project-1");
-    expect(root.supabaseProviderToolsAvailable).toBe(true);
-    expect(root.neonProviderToolsAvailable).toBe(false);
-    expect(prepared.contextOverrides?.testingEnabled).toBe(true);
-  });
-
-  it("fails child tools closed without changing root capabilities when refresh fails", async () => {
-    const root = {
-      implementerFallbackSystemPrompt: "Fallback implementer rules",
-      supabaseProviderToolsAvailable: true,
-      neonProviderToolsAvailable: true,
-      refreshImplementerContext: vi.fn(async () => {
-        throw new Error("database unavailable");
-      }),
-    } as unknown as AgentContext;
-
-    const prepared = await prepareImplementerRunContext(root);
-    expect(prepared).toEqual({
-      systemPrompt: "Fallback implementer rules",
-      contextOverrides: {
-        supabaseProviderToolsAvailable: false,
-        neonProviderToolsAvailable: false,
-      },
+  it("lets another chat finalize while a root tool is still writing", async () => {
+    vi.useFakeTimers();
+    const busy = createMutationActivityOwner({
+      appId: 7,
+      chatId: 1,
+      turnId: "busy",
     });
-    expect(root.supabaseProviderToolsAvailable).toBe(true);
-    expect(root.neonProviderToolsAvailable).toBe(true);
-    syncRootImplementerProviderContext(root, prepared.rootContextOverrides);
-    expect(root.supabaseProviderToolsAvailable).toBe(true);
-    expect(root.neonProviderToolsAvailable).toBe(true);
-  });
-
-  it("fails child provider tools closed when context refresh is unavailable", async () => {
-    const root = {
-      implementerFallbackSystemPrompt: "Fallback implementer rules",
-      supabaseProviderToolsAvailable: true,
-      neonProviderToolsAvailable: true,
-    } as unknown as AgentContext;
-
-    await expect(prepareImplementerRunContext(root)).resolves.toEqual({
-      systemPrompt: "Fallback implementer rules",
-      contextOverrides: {
-        supabaseProviderToolsAvailable: false,
-        neonProviderToolsAvailable: false,
-      },
+    const idle = createMutationActivityOwner({
+      appId: 7,
+      chatId: 2,
+      turnId: "idle",
     });
+    const write = reserveMutationActivity(busy);
+    try {
+      const finalized = vi.fn();
+      const pending = sealMutationTurn(busy.turnId).then(finalized);
+      await sealMutationTurn(idle.turnId);
+      expect(() => reserveMutationActivity(idle)).toThrow(/finalizing/);
+      expect(finalized).not.toHaveBeenCalled();
+      write.settle();
+      await vi.runAllTimersAsync();
+      await pending;
+      expect(() => reserveMutationActivity(busy)).toThrow(/finalizing/);
+    } finally {
+      write.settle();
+      endTurnFinalization(busy.turnId);
+      endTurnFinalization(idle.turnId);
+      vi.useRealTimers();
+    }
   });
 
   it("rejects finalization when its owning root is already cancelled", async () => {
     const controller = new AbortController();
     controller.abort();
-    let admitted = false;
-    const finalization = withFinalizationAdmission({
-      abortSignal: controller.signal,
-      deadlineAt: Date.now() + 10_000,
-      operation: async () => {
-        admitted = true;
-      },
-    });
+    const finalization = sealMutationTurn("cancelled-turn", controller.signal);
     await expect(finalization).rejects.toMatchObject({
       kind: "user_cancelled",
     });
-    expect(admitted).toBe(false);
   });
 
   it("projects durable Explorer history and queued root messages into follow-ups", () => {

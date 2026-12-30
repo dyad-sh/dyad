@@ -127,6 +127,21 @@ describe("StoredUserSettingsSchema lastKnownPerformance", () => {
 });
 
 describe("migrateStoredSettings", () => {
+  it("retires Sidekick and drops the retired Implementer setting", () => {
+    const stored = StoredUserSettingsSchema.parse({
+      ...baseSettings,
+      selectedModel: { provider: "auto", name: "auto-sidekick" },
+      enableImplementerSubagent: true,
+      enableExplorerSubagent: true,
+    });
+    const migrated = migrateStoredSettings(stored);
+    expect(migrated).not.toHaveProperty("enableImplementerSubagent");
+    expect(migrated).toMatchObject({
+      selectedModel: { provider: "auto", name: "auto" },
+      enableExplorerSubagent: true,
+    });
+  });
+
   it.each([undefined, 25, 50, 100, 200, 500, 123])(
     "migrates only the old High tool call preset (saved limit %s)",
     (maxToolCallSteps) => {

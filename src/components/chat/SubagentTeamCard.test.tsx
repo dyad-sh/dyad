@@ -735,7 +735,7 @@ describe("SubagentTeamCard", () => {
     finishSend?.();
   });
 
-  it("requires Implementer follow-ups to run through a root Agent turn", async () => {
+  it("disables follow-ups on historical Implementer threads", async () => {
     mocks.listSubagents.mockResolvedValue([
       {
         ...makeReview("implementer-thread", 42, "implementation report"),
@@ -756,6 +756,6 @@ describe("SubagentTeamCard", () => {
     );
     const followup = screen.getByRole("button", { name: "Follow up" });
     expect(followup.hasAttribute("disabled")).toBe(true);
-    expect(followup.getAttribute("title")).toMatch(/root Agent turn/);
+    expect(followup.getAttribute("title")).toMatch(/no longer available/);
   });
 });

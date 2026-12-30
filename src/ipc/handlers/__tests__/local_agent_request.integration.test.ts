@@ -37,7 +37,6 @@ describe("local-agent default request (integration)", () => {
       settings: {
         isTestMode: true,
         enableDyadPro: true,
-        enableImplementerSubagent: true,
         providerSettings: { auto: { apiKey: { value: "testdyadkey" } } },
         // Compiler exploration is disabled, but the root still delegates
         // discovery to the Explorer sub-agent rather than exposing code_search.
@@ -131,7 +130,9 @@ describe("local-agent default request (integration)", () => {
       (tool) => (tool.function?.name ?? tool.name) === "spawn_agent",
     );
     expect(JSON.stringify(spawnAgent)).toContain('"explorer"');
-    expect(JSON.stringify(spawnAgent)).toContain('"implementer"');
+    expect(JSON.stringify(spawnAgent).toLowerCase()).not.toContain(
+      "implementer",
+    );
     // Tool descriptions are masked by the harness, keeping the payload
     // snapshot-stable.
     for (const t of tools) {

@@ -80,7 +80,6 @@ describe.skipIf(process.env.DYAD_LIVE_PRESERVED_THINKING !== "1")(
             name: "claude-opus-5-5",
           },
           enableCodeExplorer: false,
-          enableImplementerSubagent: false,
           providerSettings: {
             auto: { apiKey: { value: process.env.DYAD_PRO_KEY! } },
           },

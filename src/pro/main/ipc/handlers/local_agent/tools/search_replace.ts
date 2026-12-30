@@ -112,7 +112,6 @@ CRITICAL REQUIREMENTS FOR USING THIS TOOL:
     if (inApp && isSharedServerModule(operationPath)) {
       ctx.isSharedModulesChanged = true;
       ctx.sharedServerModulePaths.push(operationPath);
-      ctx.onSharedServerModuleChange?.(operationPath);
     }
 
     await withLock(await getFileWriteKey(fullFilePath), async () => {
@@ -159,13 +158,7 @@ CRITICAL REQUIREMENTS FOR USING THIS TOOL:
     if (inApp && ctx.supabaseProjectId && isServerFunction(operationPath)) {
       try {
         const functionName = extractFunctionNameFromPath(operationPath);
-        if (ctx.allowDeploySideEffects === false) {
-          if (ctx.onDeferredFunctionDeploy) {
-            ctx.onDeferredFunctionDeploy(functionName);
-          } else if (!ctx.pendingFunctionDeploys.includes(functionName)) {
-            ctx.pendingFunctionDeploys.push(functionName);
-          }
-        } else if (!ctx.isSharedModulesChanged) {
+        if (!ctx.isSharedModulesChanged) {
           await deploySupabaseFunction({
             appId: ctx.appId,
             supabaseProjectId: ctx.supabaseProjectId,

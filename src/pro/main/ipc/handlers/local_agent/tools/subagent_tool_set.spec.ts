@@ -28,7 +28,7 @@ function rootContext(): AgentContext {
   } as unknown as AgentContext;
 }
 
-function toolNamesFor(persona: "explorer" | "implementer"): Set<string> {
+function toolNamesFor(persona: "explorer"): Set<string> {
   return new Set(
     Object.keys(
       buildSubagentToolSet({
@@ -36,7 +36,6 @@ function toolNamesFor(persona: "explorer" | "implementer"): Set<string> {
         threadId: `${persona}-1`,
         persona,
         taskName: "Work on the auth flow",
-        scope: ["src/auth"],
         abortSignal: new AbortController().signal,
       }),
     ),
@@ -53,17 +52,8 @@ describe("sub-agent tool set", () => {
     ).toThrow(/run_typechecks/);
   });
 
-  it("lets the Implementer verify its own work", () => {
-    const names = toolNamesFor("implementer");
-
-    expect(names.has("write_file")).toBe(true);
-    expect(names.has("search_replace")).toBe(true);
-    expect(names.has("run_type_checks")).toBe(true);
-    expect(names.has("run_pre_commit")).toBe(false);
-  });
-
   it("withholds session state the orchestrator owns", () => {
-    const names = toolNamesFor("implementer");
+    const names = toolNamesFor("explorer");
 
     expect(names.has("update_todos")).toBe(false);
     expect(names.has("set_chat_summary")).toBe(false);
@@ -83,7 +73,6 @@ describe("sub-agent tool set", () => {
   });
 
   it("blocks recursion", () => {
-    expect(toolNamesFor("implementer").has("spawn_agent")).toBe(false);
     expect(toolNamesFor("explorer").has("spawn_agent")).toBe(false);
   });
 

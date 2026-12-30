@@ -728,7 +728,6 @@ const PERSON_PROPERTY_NAMES = [
   "enableContextCompaction",
   "enableExplorerSubagent",
   "enableGitlabPublishing",
-  "enableImplementerSubagent",
   "enableMcpToolSearch",
   "enableMultiWindow",
   "enableOwnServerDeployment",

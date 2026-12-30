@@ -87,10 +87,14 @@ export class FakeNeonBranchApi {
    * come out right either way.
    */
   restoreCopiesNeonAuth = false;
+  /** Reads of a restore's operation that still report it as running. */
+  restoreOperationPolls = 1;
   /** Override a method to inject failures, e.g. `failures.createProjectBranch`. */
   readonly failures: Partial<Record<string, (...args: any[]) => unknown>> = {};
   private nextId = 1;
   private pendingDetach = new Map<string, number>();
+  /** Reads left before each operation reports it finished. */
+  private pendingOperations = new Map<string, number>();
 
   addBranch(
     name: string,
@@ -313,7 +317,30 @@ export class FakeNeonBranchApi {
           if (this.restoreCopiesNeonAuth && !selfRestore) {
             target.neonAuth = source.neonAuth;
           }
-          return { data: { branch: publicBranch(target, this.projectId) } };
+          const operationId = `op-restore-${this.nextId++}`;
+          this.pendingOperations.set(operationId, this.restoreOperationPolls);
+          return {
+            data: {
+              branch: publicBranch(target, this.projectId),
+              operations: [fakeOperation(operationId, "running")],
+            },
+          };
+        }),
+      getProjectOperation: async (projectId: string, operationId: string) =>
+        call("getProjectOperation", [projectId, operationId], () => {
+          const remaining = this.pendingOperations.get(operationId);
+          if (remaining === undefined) {
+            throw new FakeNeonApiError(404, "operation not found");
+          }
+          this.pendingOperations.set(operationId, remaining - 1);
+          return {
+            data: {
+              operation: fakeOperation(
+                operationId,
+                remaining > 0 ? "running" : "finished",
+              ),
+            },
+          };
         }),
       getNeonAuth: async (projectId: string, branchId: string) =>
         call("getNeonAuth", [projectId, branchId], () => {
@@ -526,6 +553,10 @@ export class FakeNeonBranchApi {
       );
     }
   }
+}
+
+function fakeOperation(id: string, status: "running" | "finished") {
+  return { id, action: "create_branch", status };
 }
 
 function publicBranch(branch: FakeBranch, projectId: string) {

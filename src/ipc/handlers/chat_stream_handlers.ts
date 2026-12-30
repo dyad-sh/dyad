@@ -5,6 +5,10 @@ import {
   type CancellationCause,
 } from "@/shared/cancellation_reason";
 import { chatCancellationReason } from "../services/chat_cancellation_cause";
+import {
+  githubOpsActorService,
+  type GithubConflictResolution,
+} from "../services/github_ops_actor_service";
 import { modelForChatBackend } from "@/shared/execution_backend";
 import { isZipAttachmentName } from "@/shared/zip_attachments";
 import { isDotenvFilePath } from "@/utils/dotenv_redaction";
@@ -1064,6 +1068,10 @@ export function registerChatStreamHandlers() {
     // Where this turn reads and writes code. Settled in `finally` so the
     // workspace reservation is released and integration is requested.
     let turnWorkspace: TurnWorkspace | undefined;
+    // This chat's Resolve with AI claim. Released in `finally` even when the
+    // turn is rejected before it starts, so the GitHub panel never stays on
+    // "resolving" with no repair running.
+    let githubRepair: GithubConflictResolution | undefined;
     // Expose a promise that resolves once this handler fully unwinds (see the
     // `finally` block) so `cancelStream` can await in-flight tool/file writes.
     let resolveCompletion: () => void = () => {};
@@ -1236,6 +1244,12 @@ export function registerChatStreamHandlers() {
         (chat.executionBackend ?? "dyad")
       )
         throw new DyadError(BACKEND_SWITCH_MESSAGE, DyadErrorKind.Precondition);
+      if (!observer?.intent.owner) {
+        githubRepair = githubOpsActorService.getConflictResolution(
+          chat.appId,
+          req.chatId,
+        );
+      }
       let allowWorkspaceIsolation = true;
       if (chat.executionBackend === "claude-code") {
         if (trackedStream) trackedStream.drainBeforeEnd = true;
@@ -1268,6 +1282,9 @@ export function registerChatStreamHandlers() {
         chatTurnIntentId: req.intentId,
         userInputRequestId: req.userInputRequestId,
       });
+      // The handler that accepted this turn owns the claim and may still be
+      // editing.
+      if (isAcceptedReplay) githubRepair = undefined;
       if (isBasicAgentModeRequest && !isAcceptedReplay) {
         const quotaReservation = await reserveFreeAgentQuotaSlot();
         if (quotaReservation.kind === "quota-exceeded") {
@@ -2001,6 +2018,8 @@ ${componentSnippet}
         // inserting another user message or starting another model turn. The
         // transaction above also repairs a still-null first-turn mode.
         replayedAcceptedFollowUp = true;
+        // Also covers a turn accepted after the check above.
+        githubRepair = undefined;
         sendChatChunk(event.sender, {
           chatId: req.chatId,
           invocationRef: req.invocationRef,
@@ -2161,6 +2180,9 @@ ${componentSnippet}
         (selectedChatMode === "build" &&
           !req.prompt.startsWith("/security-review") &&
           !req.prompt.startsWith("Summarize from chat-id="));
+      // The mode is final only here. A read-only turn cannot repair anything,
+      // so it reads the chat's code as usual.
+      const turnGithubRepair = turnIsWritable ? githubRepair : undefined;
       const showWorkspaceWait = (message: string | null) => {
         const content = message
           ? `<dyad-status title="Waiting for a workspace" state="pending">\n${escapeXmlContent(message)}\n</dyad-status>`
@@ -2192,6 +2214,7 @@ ${componentSnippet}
           originalAppPath: getDyadAppPath(updatedChat.app.path),
           writable: turnIsWritable,
           allowIsolation: allowWorkspaceIsolation,
+          githubRepair: turnGithubRepair,
           repairWorkspaceId:
             observer?.intent.owner?.kind === "workspace-integration"
               ? observer.intent.owner.workspaceId
@@ -2521,6 +2544,8 @@ ${componentSnippet}
           settings.agentToolConsents?.["restart_app"] !== "never";
         const preCommitHookAvailable =
           selectedChatMode === "local-agent" &&
+          // This tool stages every edit, including unresolved conflicts.
+          !turnGithubRepair &&
           settings.agentToolConsents?.["run_pre_commit"] !== "never" &&
           (await isPreCommitHookAvailable(appPath));
         const reinstallAndRestartAppToolAvailable =
@@ -3646,6 +3671,9 @@ This conversation includes one or more image attachments. When the user uploads 
           logger.error("Failed to settle the turn workspace", error);
         }
       }
+      // The connector can be unmounted while the agent works. Settle its
+      // claim before a subsequent message in this chat chooses a workspace.
+      githubRepair?.finish();
       if (mutatedPersistedChat) {
         queryInvalidationBus.publish(
           [{ family: "chats" }, { family: "chat", chatId: req.chatId }],

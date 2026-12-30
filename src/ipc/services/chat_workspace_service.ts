@@ -78,6 +78,8 @@ import {
   type ChatWorkspaceRow,
 } from "./chat_workspace_store";
 import { publishWorkspaceChanged } from "./workspace_events";
+import { prepareGithubConflictRepair } from "./github_conflict_repair";
+import type { GithubConflictResolution } from "./github_ops_actor_service";
 import { sendTelemetryEvent } from "@/ipc/utils/telemetry";
 import {
   hasOnlyInstallWrittenChanges,
@@ -185,6 +187,8 @@ export interface TurnWorkspace {
   readonly appPath: string;
   /** File tools may reach this worktree root during its automatic merge repair. */
   readonly repairRepositoryPath?: string;
+  /** Completes only the app checkout operation captured for Resolve with AI. */
+  readonly completeGithubRepair?: () => Promise<string | undefined>;
   readonly branch: string | null;
   readonly targetBranch: string | null;
   readonly writable: boolean;
@@ -218,6 +222,8 @@ export interface TurnWorkspace {
 export interface PrepareTurnWorkspaceInput {
   /** Workspace named by the integration queue's main-process turn intent. */
   repairWorkspaceId?: number;
+  /** App-checkout conflicts owned by this chat in the GitHub operations actor. */
+  githubRepair?: GithubConflictResolution;
   appId: number;
   chatId: number;
   originalAppPath: string;
@@ -796,6 +802,12 @@ class ChatWorkspaceService {
       while (true) {
         signal.throwIfAborted();
         const existing = getTurnWorkspaceRow(chatId);
+        if (input.githubRepair && existing) {
+          throw new DyadError(
+            "A chat with its own workspace cannot repair the app checkout.",
+            DyadErrorKind.Conflict,
+          );
+        }
         if (
           input.repairWorkspaceId !== undefined &&
           (existing?.id !== input.repairWorkspaceId ||
@@ -832,7 +844,10 @@ class ChatWorkspaceService {
           chatId,
           existingWorkspaceId: usableExisting?.id ?? null,
           isolationEnabled:
-            isWorktreeIsolationEnabled() && input.allowIsolation,
+            !input.githubRepair &&
+            isWorktreeIsolationEnabled() &&
+            input.allowIsolation,
+          exclusiveOriginal: input.githubRepair !== undefined,
         });
         if (decision.kind !== "wait") {
           // The app's folder may have moved while this waited.
@@ -846,15 +861,38 @@ class ChatWorkspaceService {
             setWaiting(
               decision.reason === "original-integrating"
                 ? "Waiting for Dyad to finish merging another chat's work…"
-                : "Waiting for Dyad to finish checking this chat's combined changes…",
+                : decision.reason === "original-busy"
+                  ? input.githubRepair
+                    ? "Waiting for another chat to finish working in the app's folder…"
+                    : "Waiting for another chat to finish resolving Git conflicts in the app's folder…"
+                  : "Waiting for Dyad to finish checking this chat's combined changes…",
             );
             await chatWorkspaceRegistry.waitForChange(signal);
             continue;
           }
-          case "original":
-            return this.buildHandle(input, null, [], async () => {
+          case "original": {
+            const handle = this.buildHandle(input, null, [], async () => {
               chatWorkspaceRegistry.release(decision.reservation);
             });
+            if (!input.githubRepair) return handle;
+            try {
+              const completeGithubRepair = await prepareGithubConflictRepair({
+                appId,
+                signal,
+                repair: input.githubRepair,
+              });
+              return {
+                ...handle,
+                completeGithubRepair,
+                promptNotes: [
+                  "Repair the listed conflicts in the app checkout. Leave staging, committing and continuing the operation to Dyad. Preserve unrelated edits.",
+                ],
+              };
+            } catch (error) {
+              chatWorkspaceRegistry.release(decision.reservation);
+              throw error;
+            }
+          }
           case "existing-workspace": {
             const reservation = decision.reservation;
             try {

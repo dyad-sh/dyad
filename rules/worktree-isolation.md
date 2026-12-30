@@ -1,6 +1,6 @@
 # Worktree isolation (isolated chat workspaces)
 
-Opt-in (`enableWorktreeIsolation`). While it is on, every chat's first
+Opt-in (`enableWorktreeIsolation`). While it is on, an ordinary chat's first
 writable turn gives it its own linked Git worktree on `dyad/chat-<id>` (an
 app's first chat included), whether or not another chat is writing; Dyad
 later merges its finished work back. Claude Code chats require CLI 2.1.19 or
@@ -9,6 +9,12 @@ worktree use the app's original folder.
 
 ## Where a turn runs
 
+- GitHub's Resolve with AI turn uses the app checkout while the GitHub operations
+  actor assigns that chat to the repair. A fresh worktree at the same commit
+  would have its own index and miss the pending merge. The repair reserves the
+  app checkout exclusively (`exclusiveOriginal`), so it and other turns there
+  wait for each other: an ordinary turn's checkpoint would commit the
+  half-repaired merge.
 - `chat_stream_handlers.ts` calls `chatWorkspaceService.prepareTurnWorkspace`
   after the placeholder message is inserted and settles it in `finally`. The
   decision is one synchronous `chatWorkspaceRegistry.reserveWritableTurn` call;
@@ -174,7 +180,8 @@ worktree use the app's original folder.
   removal. Removal must claim first (`tryClaimWorkspaceForRemoval`); a "not
   busy" check alone races new turns.
 - With isolation off, chats without a worktree share the app's folder and
-  may write concurrently (the pre-isolation behavior). The concurrent-chat
+  may write concurrently (the pre-isolation behavior), except during a
+  Resolve with AI repair. The concurrent-chat
   banner counts only those writers: a chat that kept its worktree still
   writes there.
 

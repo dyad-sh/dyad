@@ -12,6 +12,8 @@
  * - A writable turn reserves either the original directory (isolation off) or
  *   an isolated workspace for its whole lifetime, and releases it in
  *   `finally`.
+ * - Resolve with AI reserves the original directory exclusively: another
+ *   turn's checkpoint there would commit the half-repaired merge.
  * - An isolated workspace is exclusive between "a turn is running there" and
  *   "integration is merging/validating there". Read-only turns register as
  *   readers so deleting a workspace never removes one they are reading.
@@ -23,7 +25,7 @@
  */
 
 export type WritableTurnPlacement =
-  | { kind: "original" }
+  | { kind: "original"; exclusive: boolean }
   | { kind: "isolated"; workspaceId: number | null };
 
 export interface WritableTurnReservation {
@@ -50,7 +52,8 @@ export type ReserveWritableTurnDecision =
       reason:
         | "workspace-integrating"
         | "workspace-busy"
-        | "original-integrating";
+        | "original-integrating"
+        | "original-busy";
     };
 
 export interface ReserveWritableTurnInput {
@@ -60,6 +63,8 @@ export interface ReserveWritableTurnInput {
   existingWorkspaceId: number | null;
   /** Whether new isolated workspaces may be created. */
   isolationEnabled: boolean;
+  /** Share the original directory with no other writable turn. */
+  exclusiveOriginal?: boolean;
 }
 
 type WorkspaceLock =
@@ -92,12 +97,14 @@ export class ChatWorkspaceRegistry {
    *   reserved, whether or not another chat is writing: every chat works on
    *   its own branch, including an app's first chat.
    * - With isolation disabled the original directory is shared, which
-   *   preserves the shared-directory behavior.
+   *   preserves the shared-directory behavior, unless this turn or one
+   *   already there needs it exclusively.
    */
   reserveWritableTurn(
     input: ReserveWritableTurnInput,
   ): ReserveWritableTurnDecision {
     const { appId, chatId, existingWorkspaceId, isolationEnabled } = input;
+    const exclusive = input.exclusiveOriginal ?? false;
     // A chat has one workspace: while another of its reservations (a turn
     // and a proposal approval at once) is creating it, wait and reuse it.
     // Checked before the existing workspace too: the new row turns active
@@ -145,8 +152,16 @@ export class ChatWorkspaceRegistry {
       if (this.originalIntegrationClaims.has(appId)) {
         return { kind: "wait", reason: "original-integrating" };
       }
+      const originalBusy = [
+        ...(this.writableTurns.get(appId)?.values() ?? []),
+      ].some(
+        ({ placement }) =>
+          placement.kind === "original" && (exclusive || placement.exclusive),
+      );
+      if (originalBusy) return { kind: "wait", reason: "original-busy" };
       const reservation = this.addReservation(appId, chatId, {
         kind: "original",
+        exclusive,
       });
       this.notify(appId);
       return { kind: "original", reservation };

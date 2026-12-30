@@ -2568,8 +2568,16 @@ export async function handleLocalAgentStream(
     const mergeOwnedByIntegration =
       ctx.isolatedWorkspace !== undefined && isMergeInProgress(appPath);
     if (!readOnly && !planModeOnly && !mergeOwnedByIntegration) {
-      // Commit all changes
-      const commitResult = await commitAllChanges(ctx, ctx.chatSummary);
+      // Resolve with AI owns a pending operation in the app checkout. An
+      // ordinary checkpoint would stage unrelated edits and partial repairs.
+      const commitResult = workspace?.completeGithubRepair
+        ? {
+            commitHash:
+              hitStepLimit || modelRefused
+                ? undefined
+                : await workspace.completeGithubRepair(),
+          }
+        : await commitAllChanges(ctx, ctx.chatSummary);
 
       if (commitResult.commitHash) {
         await db
@@ -2579,7 +2587,11 @@ export async function handleLocalAgentStream(
       }
 
       // Store Neon DB timestamp for version tracking / time-travel
-      if (ctx.neonProjectId && ctx.neonActiveBranchId) {
+      if (
+        ctx.neonProjectId &&
+        ctx.neonActiveBranchId &&
+        (!workspace?.completeGithubRepair || commitResult.commitHash)
+      ) {
         try {
           // The turn's own commit, in its worktree when it is isolated.
           await storeDbTimestampAtCurrentVersion({

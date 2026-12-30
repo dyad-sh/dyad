@@ -15,6 +15,7 @@ import {
   githubOpsDefinition,
 } from "@/ipc/services/github_ops_definition";
 import { githubOpsClientDefinition } from "./client_definition";
+import { GithubOpsActorService } from "@/ipc/services/github_ops_actor_service";
 import { MAX_GITHUB_OPS_VERIFICATION_ERROR_LENGTH } from "./error_message";
 import type { GithubOpsIgnoreReason } from "./state";
 import {
@@ -37,6 +38,7 @@ const service = vi.hoisted(() => ({
     vi.fn<
       () => Promise<{
         files: string[];
+        mergePending?: boolean;
         provider: "github" | "gitlab" | null;
       }>
     >(),
@@ -345,6 +347,29 @@ describe("main-hosted github_ops actor", () => {
       type: "conflicted",
       resolution: "resolving",
     });
+    const operations = new GithubOpsActorService(host);
+    expect(operations.getConflictResolution(8, 42)).toBeUndefined();
+    expect(operations.getConflictResolution(7, 43)).toBeUndefined();
+    const repair = operations.getConflictResolution(7, 42);
+    expect(repair?.files).toEqual(["src/conflicted.ts"]);
+    service.getConflicts.mockResolvedValueOnce({
+      files: [],
+      mergePending: true,
+      provider: "github",
+    });
+    // An empty index conflict list doesn't mean the merge commit succeeded.
+    repair!.finish();
+    await flush();
+    expect(repair!.isCurrent()).toBe(false);
+    expect(operations.getConflictResolution(7, 42)).toBeUndefined();
+    expect(actorA.getSnapshot().state).toMatchObject({
+      type: "conflicted",
+      resolution: "verification-failed",
+      verificationError: expect.stringContaining("pending merge"),
+    });
+    await actorA.dispatch({ type: "RETRY_CONFLICT_VERIFICATION" });
+    await flush();
+    expect(actorA.getSnapshot().state.type).toBe("idle");
   });
 
   it("continues a resolved rebase conflict before pushing", async () => {

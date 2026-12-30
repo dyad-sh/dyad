@@ -29,22 +29,18 @@ For each failed run, determine if it is **expected** or **actionable** by checki
 
 #### Expected failures (IGNORE these):
 
-1. **Nightly Runner Cleanup**: This workflow intentionally reboots self-hosted macOS runners, which kills the runner process mid-job. It will almost always show as "failed" even when working correctly. **Always skip this workflow entirely.**
-
-2. **Cascading failures from CI**: When the main CI workflow fails, these downstream workflows will also fail because they depend on CI artifacts (e.g. `html-report`, blob reports). This is noise, not an independent problem:
+1. **Cascading failures from CI**: When the main CI workflow fails, these downstream workflows will also fail because they depend on CI artifacts (e.g. `html-report`, blob reports). This is noise, not an independent problem:
    - Playwright Report Comment (fails with "artifact not found")
    - Upload to Flakiness.io (fails when no flakiness reports exist)
    - Merge PR when ready (skipped/fails when CI hasn't passed)
 
-3. **CLA Assistant**: Failures just mean a contributor hasn't signed the CLA yet. This resolves on its own.
+2. **CLA Assistant**: Failures just mean a contributor hasn't signed the CLA yet. This resolves on its own.
 
-4. **Cancelled runs**: Runs cancelled due to concurrency groups (newer push cancels older run) are normal.
+3. **Cancelled runs**: Runs cancelled due to concurrency groups (newer push cancels older run) are normal.
 
-5. **`action_required` / `neutral` conclusions**: Standard GitHub behavior for fork PRs or first-time contributors needing manual approval.
+4. **`action_required` / `neutral` conclusions**: Standard GitHub behavior for fork PRs or first-time contributors needing manual approval.
 
-6. **CI failures on non-main branches**: Individual PR CI failures are expected — contributors may have formatting issues, lockfile mismatches, test failures, etc. These are the contributor's responsibility.
-
-7. **Claude Deflake E2E**: This workflow is expected to sometimes have long runs or partial failures as it investigates flaky tests.
+5. **CI failures on non-main branches**: Individual PR CI failures are expected — contributors may have formatting issues, lockfile mismatches, test failures, etc. These are the contributor's responsibility.
 
 #### Actionable failures (FLAG these):
 
@@ -52,7 +48,7 @@ For each failed run, determine if it is **expected** or **actionable** by checki
 
 2. **Consistent CI failures on main branch**: If the CI workflow fails on 2+ consecutive pushes to main, something is likely broken. Check if different commits are failing for the same reason.
 
-3. **Infrastructure failures**: Self-hosted runners not coming back online (check if Nightly Runner Cleanup's verify steps are failing), runners consistently unavailable, disk space issues.
+3. **Infrastructure failures**: Runners are consistently unavailable or run out of disk space.
 
 4. **Repeated rate limiting**: If GitHub API rate limiting is causing the same workflow to fail across multiple runs (not just a one-off).
 
@@ -60,7 +56,7 @@ For each failed run, determine if it is **expected** or **actionable** by checki
 
 6. **Workflow configuration errors**: YAML syntax errors, invalid inputs, missing required secrets (distinct from permission issues).
 
-7. **Scheduled workflow failures**: If a scheduled/cron workflow (other than Nightly Runner Cleanup) fails consistently, it likely indicates a systemic issue.
+7. **Scheduled workflow failures**: If a scheduled/cron workflow fails consistently, it likely indicates a systemic issue.
 
 ### 3. Investigate actionable failures
 

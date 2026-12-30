@@ -38,6 +38,7 @@ export interface FakeVercelState {
 }
 
 const TEAM_ID = "team_guided_deployment";
+const TEAM = { id: TEAM_ID, slug: "test-team", name: "Test Team" };
 const USER_ID = "user_guided_deployment";
 
 /** Test builds already redirect the Vercel SDK to this server. */
@@ -92,11 +93,11 @@ export function registerFakeVercel(app: Express): void {
   });
   app.get(`${base}/v2/teams`, (_req, res) => {
     res.json({
-      teams: [{ id: TEAM_ID, slug: "test-team", name: "Test Team" }],
+      teams: [TEAM],
     });
   });
   app.get(`${base}/v2/teams/:id`, (_req, res) => {
-    res.json({ id: TEAM_ID, slug: "test-team", name: "Test Team" });
+    res.json(TEAM);
   });
   app.get(`${base}/v9/projects`, (req, res) => {
     res.json({
@@ -222,6 +223,7 @@ export function registerFakeVercel(app: Express): void {
         created: d.createdAt,
         createdAt: d.createdAt,
         creator: { uid: USER_ID },
+        team: TEAM,
         inspectorUrl: `https://vercel.com/test-team/${d.name}/${d.id}`,
         type: "LAMBDAS",
       })),

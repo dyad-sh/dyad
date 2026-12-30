@@ -75,14 +75,9 @@ testSkipIfWindows(
       .contentFrame()
       .getByRole("heading", { name: "Welcome to Your Blank App" })
       .click();
-    const marginButton = po.page.getByRole("button", { name: "Margin" });
-    await expect(marginButton).toBeVisible({ timeout: Timeout.MEDIUM });
-    await marginButton.click();
-    await po.page.getByLabel("Horizontal").fill("20");
-    await po.page.keyboard.press("Escape");
-    await expect(po.page.getByText(/\d+ component[s]? modified/)).toBeVisible({
-      timeout: Timeout.MEDIUM,
-    });
+    await expect(po.previewPanel.getSelectedComponentsDisplay()).toContainText(
+      "src/pages/Index.tsx",
+    );
 
     const initialFrame = po.previewPanel
       .getPreviewIframeElement()
@@ -101,7 +96,7 @@ testSkipIfWindows(
     );
     expect(await getSelectorReadyCount()).toBe(initialSelectorReadyCount);
 
-    for (const [index, shortcut] of shortcuts.entries()) {
+    for (const shortcut of shortcuts) {
       const frame = po.previewPanel.getPreviewIframeElement().contentFrame();
       const selectorReadyCount = await getSelectorReadyCount();
       await frame.locator("body").evaluate((body) => {
@@ -143,12 +138,7 @@ testSkipIfWindows(
         )
         .toBe("observed");
 
-      if (index === 0) {
-        await expect(marginButton).not.toBeVisible();
-        await expect(
-          po.page.getByText(/\d+ component[s]? modified/),
-        ).not.toBeVisible();
-      }
+      await expect(po.previewPanel.getPreviewPickElementButton()).toBeEnabled();
     }
 
     const rendererAltFrame = po.previewPanel

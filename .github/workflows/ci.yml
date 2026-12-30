@@ -24,9 +24,6 @@ jobs:
       should_run_tests: ${{ steps.check.outputs.should_run_tests }}
       should_run_schema_diff_tests: ${{ steps.check.outputs.should_run_schema_diff_tests }}
       should_run_schema_classifier_tests: ${{ steps.check.outputs.should_run_schema_classifier_tests }}
-      e2e_os: ${{ steps.matrix.outputs.e2e_os }}
-      e2e_shard: ${{ steps.matrix.outputs.e2e_shard }}
-      e2e_shard_total: ${{ steps.matrix.outputs.e2e_shard_total }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -95,67 +92,6 @@ jobs:
             echo "should_run_tests=true" >> $GITHUB_OUTPUT
             echo "Running tests: found files outside .claude/ and rules/:"
             echo "$NON_CONFIG_FILES"
-          fi
-
-      - name: Detect privileged author
-        id: author-check
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          AUTHOR=""
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            AUTHOR="${{ github.event.pull_request.user.login }}"
-          fi
-          echo "Author: $AUTHOR"
-          # Lowercase before matching so a login like "RyanGroch" matches the
-          # same lowercased allowlist used by the AI-review workflows.
-          AUTHOR_LC="${AUTHOR,,}"
-          case "$AUTHOR_LC" in
-            wwwillchen|keppo-bot|keppo-bot\[bot\]|dyad-assistant|azizmejri1|ryangroch)
-              echo "is_privileged=true" >> $GITHUB_OUTPUT
-              ;;
-            *)
-              echo "is_privileged=false" >> $GITHUB_OUTPUT
-              ;;
-          esac
-
-      # Sets the dynamic matrix for the build-e2e-artifacts and e2e-tests jobs based on the PR author.
-      # The "image" field is a JSON-encoded array string so that fromJSON() in runs-on
-      # can produce the correct label(s) for both GitHub-hosted and self-hosted runners.
-      #
-      # Privileged authors (wwwillchen, keppo-bot/keppo-bot[bot], dyad-assistant, azizmejri1, ryangroch):
-      #   - Build E2E artifact on self-hosted macOS ARM64.
-      #   - E2E on self-hosted macOS ARM64, 4 shards.
-      #   - Unit tests on GitHub-hosted macOS + Windows.
-      #
-      #   build-e2e-artifacts (macOS self-hosted) ──> e2e-tests (macOS self-hosted, shards 1-4) ──> merge-reports
-      #   unit-tests-macos (macOS GitHub-hosted)
-      #   unit-tests-windows (Windows GitHub-hosted)
-      #
-      # All other authors:
-      #   - Build E2E artifacts and run E2E on GitHub-hosted macOS + Windows, 4 shards each.
-      #   - Unit tests on GitHub-hosted macOS + Windows.
-      #
-      #   build-e2e-artifacts (macOS)   ──> e2e-tests (macOS shards 1-4)    ──┐
-      #   build-e2e-artifacts (Windows) ──> e2e-tests (Windows shards 1-4)  ──┼──> merge-reports
-      #                                                                       ┘
-      #   unit-tests-macos (macOS GitHub-hosted)
-      #   unit-tests-windows (Windows GitHub-hosted)
-      - name: Set CI matrix
-        id: matrix
-        run: |
-          if [ "${{ steps.author-check.outputs.is_privileged }}" = "true" ]; then
-            {
-              echo 'e2e_os=[{"name":"macos","image":"[\"self-hosted\",\"macOS\",\"ARM64\"]"}]'
-              echo 'e2e_shard=[1,2,3,4]'
-              echo 'e2e_shard_total=[4]'
-            } >> "$GITHUB_OUTPUT"
-          else
-            {
-              echo 'e2e_os=[{"name":"windows","image":"[\"windows-2022\"]"},{"name":"macos","image":"[\"macos-latest\"]"}]'
-              echo 'e2e_shard=[1,2,3,4]'
-              echo 'e2e_shard_total=[4]'
-            } >> "$GITHUB_OUTPUT"
           fi
 
   ts-pg-schema-diff-tests:
@@ -245,8 +181,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.check-changes.outputs.e2e_os) }}
-    runs-on: ${{ fromJSON(matrix.os.image) }}
+        os: &e2e-os
+          - name: windows
+            image: windows-2022
+          - name: macos
+            image: macos-latest
+    runs-on: ${{ matrix.os.image }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -297,9 +237,6 @@ jobs:
             scaffold/
             testing/fake-llm-server/
           retention-days: 1
-      - name: Cleanup (self-hosted macOS)
-        if: always() && contains(matrix.os.image, 'self-hosted')
-        run: bash scripts/ci-cleanup-macos.sh
 
   unit-tests-macos:
     needs: [check-changes]
@@ -453,10 +390,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.check-changes.outputs.e2e_os) }}
-        shard: ${{ fromJSON(needs.check-changes.outputs.e2e_shard) }}
-        shardTotal: ${{ fromJSON(needs.check-changes.outputs.e2e_shard_total) }}
-    runs-on: ${{ fromJSON(matrix.os.image) }}
+        os: *e2e-os
+        shard: [1, 2, 3, 4]
+        shardTotal: [4]
+    runs-on: ${{ matrix.os.image }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -511,11 +448,8 @@ jobs:
         env:
           # Socket Firewall's binary installer queries GitHub's release API.
           SFW_GITHUB_TOKEN: ${{ github.token }}
-          # Self-hosted macOS runners use fewer retries (1) vs GitHub-hosted CI (2)
-          PLAYWRIGHT_RETRIES: ${{ contains(matrix.os.image, 'self-hosted') && '1' || '2' }}
-          # Pilot two workers only on self-hosted macOS shards. Keep GitHub-hosted
-          # macOS and Windows serial while preview-heavy specs shake out.
-          PLAYWRIGHT_PARALLELISM: ${{ contains(matrix.os.image, 'self-hosted') && '2' || '1' }}
+          PLAYWRIGHT_RETRIES: "2"
+          PLAYWRIGHT_PARALLELISM: "1"
         # You can add debug logging to make it easier to see what's failing
         # by adding "DEBUG=pw:browser" in front.
         # Use blob reporter for sharding and merge capabilities
@@ -538,9 +472,6 @@ jobs:
           name: blob-report-${{ matrix.os.name }}-shard-${{ matrix.shard }}
           path: blob-report
           retention-days: 1
-      - name: Cleanup (self-hosted macOS)
-        if: always() && contains(matrix.os.image, 'self-hosted')
-        run: bash scripts/ci-cleanup-macos.sh
 
   merge-reports:
     # Merge reports after playwright-tests, even if some shards have failed

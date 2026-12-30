@@ -7,6 +7,7 @@ import {
   DYAD_INTERNAL_DIR_NAME,
   DYAD_PLANS_SUBDIR,
 } from "@/ipc/utils/media_path_utils";
+import { canonicalPlanSlug } from "@/shared/plan_slug";
 
 /** Shared current-draft selection for UI and acceptance. Immutable handoff
  * snapshots are references, not revisions of the editable plan. */
@@ -78,7 +79,7 @@ export function planDirForAppPath(appPath: string): string {
  * overwrite the same file instead of accumulating one file per keystroke/turn.
  */
 export function planSlugForChat(chatId: number): string {
-  const slug = `chat-${chatId}-plan`;
+  const slug = canonicalPlanSlug(chatId);
   validatePlanId(slug);
   return slug;
 }

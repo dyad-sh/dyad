@@ -23,6 +23,7 @@ import { showError } from "./lib/toast";
 import { ipc } from "./ipc/types";
 import { useStore } from "jotai";
 import { queryKeys } from "./lib/queryKeys";
+import { useRemovePlanQueriesOnChatDeleted } from "./hooks/usePlan";
 import {
   createExceptionFromTelemetry,
   getExceptionTelemetryContext,
@@ -213,6 +214,7 @@ function RendererServices() {
     [store],
   );
   useRegisterEntityDisposer("app", clearAppRuntime);
+  useRemovePlanQueriesOnChatDeleted();
 
   // Fetch user budget on app load
   useEffect(() => {

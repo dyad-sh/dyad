@@ -4,6 +4,7 @@
  */
 
 import { Request, Response } from "express";
+import { matchReviewerFixture } from "./reviewerFixture";
 import fs from "fs";
 import path from "path";
 import { CANNED_MESSAGE } from "./index";
@@ -341,16 +342,8 @@ export const createResponsesHandler =
       messageContent = generateDump(req);
     }
 
-    const isSubagentReviewerRequest =
-      lastUserText.includes("Review this exact diff.") &&
-      lastUserText.includes("Return JSON only, with this exact shape:");
-    if (isSubagentReviewerRequest) {
-      messageContent = JSON.stringify({
-        status: "no_findings",
-        findings: [],
-        summary: "No actionable defects found in the reviewed change.",
-      });
-    }
+    const review = matchReviewerFixture(lastUserText);
+    if (review) messageContent = review.content;
 
     // See testAssertionsFixtures.ts: code synthesis for assertions the user
     // edited before approving the card. The proposal itself is an agent tool
@@ -372,13 +365,7 @@ export const createResponsesHandler =
       }
     }
 
-    // Match the chat-completions fake route: keep Reviewer observably active
-    // long enough for E2E tests to verify that the authoritative queue remains
-    // paused while review is running.
-    if (isSubagentReviewerRequest) {
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
-      if (res.destroyed) return;
-    }
+    if (review && (await waitForDelayOrDisconnect(res, review.delayMs))) return;
 
     const responseId = `resp_${Date.now()}`;
     const createdAt = Math.floor(Date.now() / 1000);

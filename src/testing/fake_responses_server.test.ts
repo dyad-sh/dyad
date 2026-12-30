@@ -4,11 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  parseReviewResult,
+  STRUCTURED_REVIEW_INSTRUCTIONS,
+} from "@/pro/main/ipc/handlers/local_agent/subagents/review_result";
+import {
   startFakeLlmServer,
   type FakeLlmServerHandle,
 } from "../../testing/fake-llm-server/index";
 
-describe("fake Responses API routing", () => {
+describe("fake LLM response routing", () => {
   let server: FakeLlmServerHandle;
   let dumpDir: string;
 
@@ -42,6 +46,29 @@ describe("fake Responses API routing", () => {
       signal: AbortSignal.timeout(10_000),
     });
   }
+
+  it("returns a structured review through Anthropic Messages", async () => {
+    const text = `Review this exact diff. ${STRUCTURED_REVIEW_INSTRUCTIONS}\n\nFiles: src/example.ts\n+export const example = true;`;
+    const response = await fetch(`${server.url}/engine/v1/messages`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer testdyadkey",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-4-6",
+        messages: [{ role: "user", content: [{ type: "text", text }] }],
+      }),
+    });
+    expect(response.ok).toBe(true);
+    const { content } = await response.json();
+    expect(
+      parseReviewResult(content[0].text, ["src/example.ts"]),
+    ).toMatchObject({
+      status: "no_findings",
+      findingCount: 0,
+    });
+  });
 
   it("rejects invalid engine keys inside an HTTP 200 event stream", async () => {
     const response = await request(

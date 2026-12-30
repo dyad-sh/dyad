@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { matchReviewerFixture } from "./reviewerFixture";
 import fs from "fs";
 import path from "path";
 import { CANNED_MESSAGE, createStreamChunk } from "./index";
@@ -392,19 +393,11 @@ export const createChatCompletionHandler =
       messageContent += "\n\n" + generateDump(req);
     }
 
-    const isSubagentReviewerRequest =
-      userTextContent.includes("Review this exact diff.") &&
-      userTextContent.includes("Return JSON only, with this exact shape:");
-    if (isSubagentReviewerRequest) {
-      messageContent = JSON.stringify({
-        status: "no_findings",
-        findings: [],
-        summary: "No actionable defects found in the reviewed change.",
-      });
-    }
+    const review = matchReviewerFixture(userTextContent);
+    if (review) messageContent = review.content;
 
-    const responseDelayMs = isSubagentReviewerRequest
-      ? 1_500
+    const responseDelayMs = review
+      ? review.delayMs
       : userTextContent.includes("[sleep=long]")
         ? 30_000
         : userTextContent.includes("[sleep=medium]")

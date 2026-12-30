@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { matchReviewerFixture } from "./reviewerFixture";
 import fs from "fs";
 import path from "path";
 import {
@@ -285,6 +286,14 @@ export const createAnthropicMessagesHandler =
       : [];
     const lastUserMessage = getLastRealUserMessage(messages);
     const userTextContent = getTextContent(lastUserMessage);
+
+    const review = matchReviewerFixture(userTextContent);
+    if (review) {
+      await new Promise((resolve) => setTimeout(resolve, review.delayMs));
+      if (res.destroyed) return;
+      if (stream) return streamTextMessage(res, req, review.content);
+      return sendJsonMessage(res, req, review.content);
+    }
 
     let localAgentFixture = extractLocalAgentFixture(userTextContent);
     const lastMessage = Array.isArray(messages)
